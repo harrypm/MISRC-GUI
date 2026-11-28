@@ -2,3 +2,4 @@ option('modern_monitor_codecs', type: 'feature', value: 'auto', description: 'FF
 option('rtlsdr', type: 'feature', value: 'auto', description: 'RTL-SDR I/Q capture backend')
 option('windows_flac_affinity', type: 'feature', value: 'disabled', description: 'Windows FLAC writer and compression worker CPU affinity')
 option('popout_panels', type: 'feature', value: 'enabled', description: 'Pop-out panel windows (desktop GLFW); enabled fails if missing, disabled uses the in-app full-screen fallback. Always off on Android')
+option('mwadc', type: 'feature', value: 'auto', description: 'Magewell Pro Capture raw-ADC backend (Windows; loads mwadc_ffi.dll at run time). Builds mwadc_ffi.dll from third_party/mwadc when cargo is found; enabled fails without cargo')
