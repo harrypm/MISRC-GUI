@@ -1,5 +1,41 @@
 # MISRC GUI development notes
 
+## 2026-11-30 RF Preview: VHS levels follow vhs-decode; WFM + Parade show tbc-analyse's view (USER-VERIFIED)
+
+- harrypm sign-off 2026-11-30, real GUI against tbc-analyse v3.3.2 on the
+  Daimler NTSC SP tape: "Not 1:1 but within margin for real world use this
+  is now acceptable quality". Full log: prompt_video_field_view_readme.md.
+  Restore point: C:\Users\Harry\MISRC-GUI-restore-points\wfm-tbc-analyse-levels-2026-11-30.
+- Levels (signal/gui_rf_preview.c, rf_prepare_display_levels): VHS / S-VHS
+  use vhs-decode's rule: 0 IRE = the measured back porch per field, the
+  format's nominal Hz/IRE (vhsdecode/field.py hz_to_output, default
+  --ire0_adjust backporch). This replaces the 2026-11-28 sync-depth
+  calibration for VHS. SuperBeta, ED Beta and SECAM keep the sync-depth
+  calibration; Betamax and LaserDisc are unchanged.
+- Scopes (signal/gui_rf_scopes.c, rf_scopes_tbc_view): the WFM and Parade
+  feeds are mapped to how tbc-analyse draws a default vhs-decode TBC. The
+  default --level_adjust 0.1 stores the JSON black / white references x0.9 /
+  x1.1, so tbc-analyse shows NTSC 5.46 + 0.827x and PAL 3.67 + 0.842x. The
+  vectorscope is not rescaled. If vhs-decode's -L default or tbc-tools'
+  tbc_cvbs_conversion.h changes, RF_SCOPES_TBC_LEVEL_ADJUST must follow.
+- Parade (visualization/gui_histogram_panel.c): on an RF Preview channel it
+  reads the decoder's IRE / U / V (not the 8-bit picture, which clips at
+  ~104 IRE) and draws on the TBC code scale (NTSC sync 0x0400, 100 IRE
+  0xDC00; PAL 0x0100 / 0xD300), so it does not clip.
+- Picture brightness change (ACCEPTED by harrypm 2026-11-30, "this is fine"):
+  the RF Preview VHS picture uses the same porch-referenced levels, so on
+  tapes whose back porch sits above nominal it is darker than before
+  (Daimler: porch 66 kHz / ~9 IRE above nominal). The picture does not get
+  the -L 0.1 squeeze; only the scopes show tbc-analyse's view. This is the
+  intended behaviour, not a regression.
+- Test: gui_rf_preview "carrier-only +35kHz" now expects 0 offset (a uniform
+  carrier shift is cancelled by the porch reference, as in vhs-decode).
+- OPEN, optimisation (deferred by harrypm 2026-11-30, "we can tidy this up as
+  there is other optimisations left to be worked on"): the RF-fed Parade costs
+  ~+4% of one core over the picture-fed Parade (A/B 98.9% vs 103.3% total).
+  Candidate fix: update the Parade from every other field. Measure against a
+  baseline build before and after (no added CPU load rule).
+
 ## 2026-11-03 Player: per-channel transport icons on the timeline rows + waveform Res (Coarse/Fine point presets) + per-channel hold gates (USER-VERIFIED)
 
 - User request chain (all same-day, same session): "fix the player by

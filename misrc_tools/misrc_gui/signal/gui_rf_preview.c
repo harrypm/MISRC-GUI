@@ -2227,11 +2227,18 @@ static bool rf_level_measure(const gui_rf_decoder_t *d,uint64_t first,
  * mapping. Calibrate only when an actual field has passed its geometry check;
  * robust measured H tips and porches provide -40/0 IRE without picture extrema.
  * Keep the resulting affine mapping until loss/reacquisition, so fades, noisy
- * individual porches and ordinary picture changes cannot pump brightness. */
+ * individual porches and ordinary picture changes cannot pump brightness.
+ * VHS / S-VHS (harrypm 2026-11-28/30: the WFM must match tbc-analyse on
+ * vhs-decode TBCs): vhs-decode's own rule (vhsdecode/field.py hz_to_output,
+ * default --ire0_adjust backporch) - 0 IRE = the measured back porch, the
+ * format's nominal Hz/IRE, no sync-depth gain. Daimler NTSC SP: this tape's
+ * porch sits 66 kHz (9 IRE) above nominal; with the rule our sync / porch /
+ * flat-white p99 read -42.9 / 0 / 113.2 IRE, vhs-decode's TBC (its 16-bit
+ * out_scale undone) -42.0 / +0.6 / 112.9. Display scaling to tbc-analyse's
+ * view (--level_adjust) is the scopes' job (gui_rf_scopes.c). */
 static void rf_prepare_display_levels(gui_rf_decoder_t *d) {
-    if((d->profile!=GUI_RF_PROFILE_NTSC_SUPERBETA &&
-        d->profile!=GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI &&
-        d->profile!=GUI_RF_PROFILE_NTSC_ED_BETA && !rf_secam_fm(d)) ||
+    if((d->profile==GUI_RF_PROFILE_NTSC_BETAMAX ||
+        d->profile==GUI_RF_PROFILE_NTSC_BETAMAX_HIFI || rf_laserdisc(d)) ||
         d->display_levels_valid || !d->have_low ||
         d->low_last<d->display_level_search_after) return;
     uint64_t window=(uint64_t)(d->p.line_us*5.0*192.0);
@@ -2240,8 +2247,9 @@ static void rf_prepare_display_levels(gui_rf_decoder_t *d) {
     double tip,blank;
     if(!rf_level_measure(d,d->low_last-window,d->low_last,
                          (d->sync_est+d->blank_est)*.5,&tip,&blank)) return;
+    const bool vhs_rule=!d->p.beta_rotation && !rf_secam_fm(d);
     double sync_ire=rf_secam_fm(d) ? (d->p.blank_hz-d->p.sync_hz)/d->p.hz_ire : 40.0;
-    double hz_ire=(blank-tip)/sync_ire;
+    double hz_ire=vhs_rule ? d->p.hz_ire : (blank-tip)/sync_ire;
     /* Acquisition permits a wider slicer range than a trustworthy display
      * gain. Reject improbable scale changes instead of magnifying noise. */
     if(hz_ire<d->p.hz_ire*.5 || hz_ire>d->p.hz_ire*1.75) return;

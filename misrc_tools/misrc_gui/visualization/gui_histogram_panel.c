@@ -13,6 +13,7 @@
 #include "gui_text.h"
 #include "../signal/gui_cvbs.h"   // gui_video_channel_frame (Parade)
 #include "../signal/gui_rf_preview.h"   // RF_DISPLAY_BLACK_255 / WHITE_255
+#include "../signal/gui_rf_scopes.h"    // RF Preview levels (Parade)
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +61,7 @@ typedef struct {
     int parade_ch;                  // PARADE_CH_*
     bool parade_full;               // Area: false Active, true Full
     bool parade_10bit;              // Range: 8-bit 0..255 / 10-bit 0..1023 scale
+    bool parade_pal;                // 625-line source (TBC scale + graticule)
     Rectangle mode_rect, ch_rect, area_rect, range_rect;
     // Parade raster: counts [level 0..255][sections * cols], RGBA texture.
     uint32_t *counts;
@@ -86,6 +88,24 @@ static const char *const s_parade_ch_names[PARADE_CH_COUNT] = { "RGB", "R", "G",
 #define PARADE_WHITE_8 235
 #define PARADE_BLACK_10 64
 #define PARADE_WHITE_10 940
+
+// Parade code scale = the TBC / composite level space (harrypm 2026-11-28:
+// "10-bit range should not be able to clip", "option 2"): ld-decode /
+// tbc-tools 16-bit TBC levels - NTSC sync tip (-40 IRE) 0x0400, 100 IRE
+// 0xDC00; PAL sync tip (-300/7 IRE) 0x0100, 100 IRE 0xD300 (blanking
+// 0x4000, tbc-tools' PAL metadata) - in 10-bit (/64) or 8-bit (/256). The
+// whole composite signal fits with ~23 IRE of headroom above white.
+typedef struct { float sync_ire, c_sync, slope; } parade_scale_t;
+static parade_scale_t parade_scale(bool ten, bool pal) {
+    const float div = ten ? 64.0f : 256.0f;
+    const float sync_ire = pal ? -300.0f / 7.0f : -40.0f;
+    const float c_sync = (pal ? 256.0f : 1024.0f) / div;
+    const float c_white = (pal ? 54016.0f : 56320.0f) / div;
+    return (parade_scale_t){ sync_ire, c_sync, (c_white - c_sync) / (100.0f - sync_ire) };
+}
+static inline float parade_code(const parade_scale_t *k, float ire) {
+    return k->c_sync + (ire - k->sync_ire) * k->slope;
+}
 #define PARADE_MAX_COLS 512
 #define PARADE_UPDATE_S 0.04         // at most 25 raster updates per second
 
@@ -445,70 +465,14 @@ static int parade_rows(const histogram_panel_state_t *s, int plot_h) {
     return plot_h < 16 ? 16 : plot_h < levels ? plot_h : levels;
 }
 
-static void parade_build(histogram_panel_state_t *s, const gui_video_frame_view_t *v, int cols, int plot_h) {
-    const int sections = s->parade_ch == PARADE_CH_RGB ? 3 : 1;
-    const int rx = s->parade_full ? 0 : v->active_x;
-    const int ry = s->parade_full ? 0 : v->active_y;
-    const int rw = s->parade_full ? v->width : v->active_w;
-    const int rh = s->parade_full ? v->height : v->active_h;
-    if (cols > rw) cols = rw;
-    if (cols < 1 || rh < 1) return;
-    const int raster_w = sections * cols;
-    const int code_levels = s->parade_10bit ? PARADE_LEVELS_10 : PARADE_LEVELS_8;
-    const int levels = parade_rows(s, plot_h);   // raster rows
-    if (!parade_alloc(s, raster_w, levels, rw)) return;
-    s->raster_cols = cols;
-    memset(s->counts, 0, (size_t)raster_w * levels * sizeof(uint32_t));
-    // The decoders' display bytes are not code values: their active-area
-    // mapping puts 0 IRE black at RF_DISPLAY_BLACK_255 (10) and 100 IRE
-    // white at RF_DISPLAY_WHITE_255 (245). Undo it onto the standard scale:
-    // 8-bit black 16 / white 235, 10-bit 64 / 940 (harrypm 2026-11-26).
-    const bool ten = code_levels == PARADE_LEVELS_10;
-    const double c_black = ten ? PARADE_BLACK_10 : PARADE_BLACK_8;
-    const double c_span = ten ? PARADE_WHITE_10 - PARADE_BLACK_10 : PARADE_WHITE_8 - PARADE_BLACK_8;
-    const double d_span = RF_DISPLAY_WHITE_255 - RF_DISPLAY_BLACK_255;
-    uint16_t lv[256];
-    for (int c8 = 0; c8 < 256; c8++) {
-        int code = (int)lround(c_black + ((double)c8 - RF_DISPLAY_BLACK_255) * c_span / d_span);
-        if (code < 0) code = 0;
-        if (code > code_levels - 1) code = code_levels - 1;
-        lv[c8] = (uint16_t)(code * levels / code_levels);
-    }
-    // Luma (W) from the weighted sum (display byte * 256), same transfer.
-    const double w_scale = c_span / (d_span * 256.0);
-    const double w_off = c_black - RF_DISPLAY_BLACK_255 * 256.0 * w_scale + 0.5;
-    for (int x = 0; x < rw; x++) s->col_of_x[x] = (int)((int64_t)x * cols / rw);
-    uint32_t *counts = s->counts;
+// Counts -> RGBA raster + texture (shared by the picture and RF sources).
+static void parade_finish(histogram_panel_state_t *s, int cols, int levels, int raster_w,
+                          float per_col) {
+    const uint32_t *counts = s->counts;
+    (void)counts;
     const int ch = s->parade_ch;
-    for (int y = 0; y < rh; y++) {
-        const uint8_t *row = v->pixels + (size_t)(ry + y) * (size_t)v->stride + (size_t)rx * (size_t)v->bpp;
-        if (ch == PARADE_CH_RGB) {
-            for (int x = 0; x < rw; x++, row += v->bpp) {
-                const int c = s->col_of_x[x];
-                counts[(size_t)lv[row[0]] * raster_w + c]++;
-                counts[(size_t)lv[row[1]] * raster_w + cols + c]++;
-                counts[(size_t)lv[row[2]] * raster_w + 2 * cols + c]++;
-            }
-        } else if (ch == PARADE_CH_W) {
-            for (int x = 0; x < rw; x++, row += v->bpp) {
-                // Rec.601 luma (SD picture); the weighted sum keeps its
-                // fraction on the 10-bit scale.
-                const unsigned sum = 77u * row[0] + 150u * row[1] + 29u * row[2];   // 0..65280
-                int code = (int)(w_off + (double)sum * w_scale);
-                if (code < 0) code = 0;
-                if (code > code_levels - 1) code = code_levels - 1;
-                const unsigned l = (unsigned)code * (unsigned)levels / (unsigned)code_levels;
-                counts[(size_t)l * raster_w + s->col_of_x[x]]++;
-            }
-        } else {
-            const int off = ch - PARADE_CH_R;
-            for (int x = 0; x < rw; x++, row += v->bpp)
-                counts[(size_t)lv[row[off]] * raster_w + s->col_of_x[x]]++;
-        }
-    }
     // Brightness: a column whose pixels all sit on one level saturates; the
     // per-hit floor keeps single outliers visible.
-    const float per_col = (float)rh * (float)rw / (float)cols;
     const float k = 48.0f / per_col;
     for (int level = 0; level < levels; level++) {
         const uint32_t *src = counts + (size_t)level * raster_w;
@@ -542,6 +506,144 @@ static void parade_build(histogram_panel_state_t *s, const gui_video_frame_view_
     }
 }
 
+static void parade_build(histogram_panel_state_t *s, const gui_video_frame_view_t *v, int cols, int plot_h) {
+    const int sections = s->parade_ch == PARADE_CH_RGB ? 3 : 1;
+    const int rx = s->parade_full ? 0 : v->active_x;
+    const int ry = s->parade_full ? 0 : v->active_y;
+    const int rw = s->parade_full ? v->width : v->active_w;
+    const int rh = s->parade_full ? v->height : v->active_h;
+    if (cols > rw) cols = rw;
+    if (cols < 1 || rh < 1) return;
+    const int raster_w = sections * cols;
+    const int code_levels = s->parade_10bit ? PARADE_LEVELS_10 : PARADE_LEVELS_8;
+    const int levels = parade_rows(s, plot_h);   // raster rows
+    if (!parade_alloc(s, raster_w, levels, rw)) return;
+    s->raster_cols = cols;
+    memset(s->counts, 0, (size_t)raster_w * levels * sizeof(uint32_t));
+    // The decoders' display bytes are not levels: the active picture puts
+    // 0 IRE at RF_DISPLAY_BLACK_255 (10) and 100 IRE at RF_DISPLAY_WHITE_255
+    // (245); Full mode's surround uses the hybrid map (RF_HYBRID_*). Undo
+    // them to IRE, then onto the TBC code scale (parade_scale).
+    const bool ten = code_levels == PARADE_LEVELS_10;
+    const bool pal = v->height >= 560;   // 625-line frames are 576+ rows
+    s->parade_pal = pal;
+    const parade_scale_t ks = parade_scale(ten, pal);
+    const double hb = pal ? RF_HYBRID_BLACK_IRE_PAL : RF_HYBRID_BLACK_IRE_NTSC;
+    const double hs = pal ? RF_HYBRID_SPAN_IRE_PAL : RF_HYBRID_SPAN_IRE_NTSC;
+    const double d_span = RF_DISPLAY_WHITE_255 - RF_DISPLAY_BLACK_255;
+    uint16_t lv[2][256];   // [0] active map, [1] hybrid surround
+    for (int c8 = 0; c8 < 256; c8++) {
+        const double ire[2] = { ((double)c8 - RF_DISPLAY_BLACK_255) * 100.0 / d_span, hb + hs * c8 / 255.0 };
+        for (int m = 0; m < 2; m++) {
+            float code = parade_code(&ks, (float)ire[m]);
+            code = code < 0.0f ? 0.0f : code > (float)(code_levels - 1) ? (float)(code_levels - 1) : code;
+            lv[m][c8] = (uint16_t)((int)lrintf(code) * levels / code_levels);
+        }
+    }
+    for (int x = 0; x < rw; x++) s->col_of_x[x] = (int)((int64_t)x * cols / rw);
+    uint32_t *counts = s->counts;
+    const int ch = s->parade_ch;
+    const int ax0 = v->active_x - rx, ax1 = ax0 + v->active_w;
+    for (int y = 0; y < rh; y++) {
+        const uint8_t *row = v->pixels + (size_t)(ry + y) * (size_t)v->stride + (size_t)rx * (size_t)v->bpp;
+        const bool row_active = !s->parade_full ||
+            (ry + y >= v->active_y && ry + y < v->active_y + v->active_h);
+        for (int x = 0; x < rw; x++, row += v->bpp) {
+            const int m = (row_active && x >= ax0 && x < ax1) ? 0 : 1;
+            const uint16_t *map = lv[m];
+            const int c = s->col_of_x[x];
+            if (ch == PARADE_CH_RGB) {
+                counts[(size_t)map[row[0]] * raster_w + c]++;
+                counts[(size_t)map[row[1]] * raster_w + cols + c]++;
+                counts[(size_t)map[row[2]] * raster_w + 2 * cols + c]++;
+            } else if (ch == PARADE_CH_W) {
+                // Rec.601 luma (SD picture), rounded to the display byte.
+                const unsigned yb = (77u * row[0] + 150u * row[1] + 29u * row[2] + 128u) >> 8;
+                counts[(size_t)map[yb > 255u ? 255u : yb] * raster_w + c]++;
+            } else {
+                counts[(size_t)map[row[ch - PARADE_CH_R]] * raster_w + c]++;
+            }
+        }
+    }
+    parade_finish(s, cols, levels, raster_w, (float)rh * (float)rw / (float)cols);
+}
+
+// RF Preview source: the decoder's rows in IRE (gui_rf_scopes.h), so the
+// Parade shows the decoder's real levels - whites above the picture's
+// 104 IRE display ceiling included (harrypm 2026-11-28). 0 IRE = black
+// code (16 / 64), 100 IRE = white code (235 / 940), as the picture source.
+static void parade_build_rf(histogram_panel_state_t *s, const gui_rf_parade_view_t *v, int cols, int plot_h) {
+    const int sections = s->parade_ch == PARADE_CH_RGB ? 3 : 1;
+    uint64_t n = v->written < GUI_RF_PARADE_LINES ? v->written : GUI_RF_PARADE_LINES;
+    if ((uint64_t)v->frame_lines < n) n = (uint64_t)v->frame_lines;
+    const gui_rf_parade_line_t *last = &v->meta[(v->written - 1) % GUI_RF_PARADE_LINES];
+    const int rw = s->parade_full ? last->count : last->active_x1 - last->active_x0;
+    if (cols > rw) cols = rw;
+    if (cols < 1 || n == 0) return;
+    const int raster_w = sections * cols;
+    const int code_levels = s->parade_10bit ? PARADE_LEVELS_10 : PARADE_LEVELS_8;
+    const int levels = parade_rows(s, plot_h);
+    if (!parade_alloc(s, raster_w, levels, rw)) return;
+    s->raster_cols = cols;
+    memset(s->counts, 0, (size_t)raster_w * levels * sizeof(uint32_t));
+    // IRE -> raster row on the TBC code scale (parade_scale).
+    const bool ten = code_levels == PARADE_LEVELS_10;
+    const bool pal = v->frame_lines == 625;
+    s->parade_pal = pal;
+    const parade_scale_t ks = parade_scale(ten, pal);
+    const float to_row = (float)levels / (float)code_levels;
+    const float r0 = parade_code(&ks, 0.0f) * to_row;
+    const float r1 = ks.slope * to_row;
+    const float top = (float)(levels - 1);
+    int map_w = -1;
+    const int ch = s->parade_ch;
+    uint32_t *counts = s->counts;
+    int rows = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const unsigned slot = (unsigned)((v->written - 1 - i) % GUI_RF_PARADE_LINES);
+        const gui_rf_parade_line_t *m = &v->meta[slot];
+        if (!s->parade_full && !m->picture) continue;
+        const int x0 = s->parade_full ? 0 : m->active_x0;
+        const int x1 = s->parade_full ? m->count : m->active_x1;
+        const int w = x1 - x0;
+        if (w <= 0) continue;
+        rows++;
+        if (w != map_w) {   // column of each sample (rows share the width)
+            if (w > s->col_cap) {
+                int *mm = realloc(s->col_of_x, (size_t)w * sizeof(int));
+                if (!mm) return;
+                s->col_of_x = mm;
+                s->col_cap = w;
+            }
+            for (int x = 0; x < w; x++) s->col_of_x[x] = (int)((int64_t)x * cols / w);
+            map_w = w;
+        }
+        const float *py = v->yuv + (size_t)slot * 3u * GUI_RF_PARADE_W + (size_t)x0;
+        const float *pu = py + GUI_RF_PARADE_W, *pv = py + 2 * GUI_RF_PARADE_W;
+        const int *col = s->col_of_x;
+        // The picture's matrix (rf_render_rows) on IRE; U / V span units.
+#define PARADE_ROW(ire) ({ float r_ = r0 + (ire) * r1; (size_t)(r_ < 0.0f ? 0.0f : r_ > top ? top : r_); })
+        if (ch == PARADE_CH_W) {
+            for (int x = 0; x < w; x++) counts[PARADE_ROW(py[x]) * raster_w + col[x]]++;
+        } else if (ch == PARADE_CH_RGB) {
+            for (int x = 0; x < w; x++) {
+                const float y = py[x], u = pu[x] * 100.0f, vv = pv[x] * 100.0f;
+                counts[PARADE_ROW(y + 1.140f * vv) * raster_w + col[x]]++;
+                counts[PARADE_ROW(y - .395f * u - .581f * vv) * raster_w + cols + col[x]]++;
+                counts[PARADE_ROW(y + 2.032f * u) * raster_w + 2 * cols + col[x]]++;
+            }
+        } else {
+            const float ku = ch == PARADE_CH_G ? -.395f : ch == PARADE_CH_B ? 2.032f : 0.0f;
+            const float kv = ch == PARADE_CH_R ? 1.140f : ch == PARADE_CH_G ? -.581f : 0.0f;
+            for (int x = 0; x < w; x++)
+                counts[PARADE_ROW(py[x] + 100.0f * (ku * pu[x] + kv * pv[x])) * raster_w + col[x]]++;
+        }
+#undef PARADE_ROW
+    }
+    if (rows == 0) rows = 1;
+    parade_finish(s, cols, levels, raster_w, (float)rows * (float)rw / (float)cols);
+}
+
 static void parade_render(histogram_panel_state_t *s, gui_app_t *app, int channel, Rectangle b) {
     DrawRectangleRec(b, COLOR_METER_BG);
     const int sections = s->parade_ch == PARADE_CH_RGB ? 3 : 1;
@@ -555,9 +657,29 @@ static void parade_render(histogram_panel_state_t *s, gui_app_t *app, int channe
     const float sec_w = (plot.width - gap * (float)(sections - 1)) / (float)sections;
 
     gui_video_frame_view_t view;
-    const bool have = gui_video_channel_frame(app, channel, &view);
     const double now = GetTime();
-    if (have) {
+    // RF Preview on this channel: its real levels (as the WFM), else the
+    // Video panel's picture.
+    gui_rf_parade_view_t rfv;
+    const bool rf = gui_video_channel_rf_format(app, channel) >= 0 &&
+                    gui_rf_scopes_parade(channel, &rfv);
+    const bool have = rf || gui_video_channel_frame(app, channel, &view);
+    if (rf) {
+        int cols = (int)sec_w;
+        if (cols > PARADE_MAX_COLS) cols = PARADE_MAX_COLS;
+        if (cols < 16) cols = 16;
+        const gui_rf_parade_line_t *last = &rfv.meta[(rfv.written - 1) % GUI_RF_PARADE_LINES];
+        const int rw = s->parade_full ? last->count : last->active_x1 - last->active_x0;
+        const bool layout_changed = !s->tex_valid
+            || s->raster_levels != parade_rows(s, (int)plot.height)
+            || s->raster_w != sections * (cols > rw ? rw : cols);
+        const bool fresh = rfv.written != s->last_generation;
+        if (layout_changed || (fresh && now - s->last_update >= PARADE_UPDATE_S)) {
+            parade_build_rf(s, &rfv, cols, (int)plot.height);
+            s->last_update = now;
+            s->last_generation = rfv.written;
+        }
+    } else if (have) {
         int cols = (int)sec_w;
         if (cols > PARADE_MAX_COLS) cols = PARADE_MAX_COLS;
         if (cols < 16) cols = 16;
@@ -574,17 +696,19 @@ static void parade_render(histogram_panel_state_t *s, gui_app_t *app, int channe
     }
     s->have_frame = have;
 
-    // Graticule in standard code values (harrypm 2026-11-26): limits 0 /
-    // max, black 16 / 64 and white 235 / 940 (major, labelled), 25 / 50 /
-    // 75 % between black and white (minor; 50 % labelled).
+    // Graticule on the TBC code scale (harrypm 2026-11-28): limits 0 / max,
+    // sync tip (labelled), blanking 0 IRE and white 100 IRE (major,
+    // labelled), 25 / 50 / 75 IRE (minor; 50 labelled).
     const int code_max = s->parade_10bit ? 1023 : 255;
-    const int g_black = s->parade_10bit ? PARADE_BLACK_10 : PARADE_BLACK_8;
-    const int g_white = s->parade_10bit ? PARADE_WHITE_10 : PARADE_WHITE_8;
+    const parade_scale_t gk = parade_scale(s->parade_10bit, s->parade_pal);
+    const int g_sync = (int)lrintf(gk.c_sync);
+    const int g_black = (int)lrintf(parade_code(&gk, 0.0f));
+    const int g_white = (int)lrintf(parade_code(&gk, 100.0f));
     const struct { int code; bool major, label; } marks[] = {
-        { 0, false, true }, { g_black, true, true },
-        { g_black + (g_white - g_black) / 4, false, false },
-        { (g_black + g_white + 1) / 2, false, true },
-        { g_black + 3 * (g_white - g_black) / 4, false, false },
+        { 0, false, true }, { g_sync, false, true }, { g_black, true, true },
+        { (int)lrintf(parade_code(&gk, 25.0f)), false, false },
+        { (int)lrintf(parade_code(&gk, 50.0f)), false, true },
+        { (int)lrintf(parade_code(&gk, 75.0f)), false, false },
         { g_white, true, true }, { code_max, false, true },
     };
     const float min_gap = (float)FONT_SIZE_OSC_SCALE + 1.0f;
@@ -599,7 +723,7 @@ static void parade_render(histogram_panel_state_t *s, gui_app_t *app, int channe
         if (!marks[mi].label) continue;
         // The 0 / max limit labels give way to black / white when crowded.
         if (!marks[mi].major && (marks[mi].code == 0 || marks[mi].code == code_max)) {
-            const int near = marks[mi].code == 0 ? g_black : code_max - g_white;
+            const int near = marks[mi].code == 0 ? g_sync : code_max - g_white;
             if ((float)near * px_per_code < min_gap) continue;
         }
         char lbl[8];

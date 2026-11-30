@@ -40,4 +40,29 @@ gui_wfm_t *gui_rf_scopes_wfm(int channel);
  * to gui_video_set_rf_scope_provider). */
 const gui_rf_scope_sink_t *gui_rf_scopes_sink(int channel);
 
+/* Histogram Parade on the RF Preview (harrypm 2026-11-28: "apply this to
+ * the WFM histogram scope"): the decoder's own levels, not the 8-bit
+ * picture (which clips at 104 IRE). A ring of the last rendered rows as
+ * the decoder made them: Y in IRE, U / V in units of the 100 IRE white -
+ * blank span (0 without colour) - a plain copy, the Parade applies the
+ * picture's matrix. Filled only while a Parade uses it.
+ * The ring is written by the RF worker while it is read: a row may be
+ * mid-update (a scope, not a picture); never reallocated once made. */
+#define GUI_RF_PARADE_LINES 640
+#define GUI_RF_PARADE_W 768
+typedef struct {
+    uint16_t count;            /* samples in the row */
+    uint16_t active_x0, active_x1;   /* active picture window [x0, x1) */
+    uint8_t picture;           /* an active picture line */
+} gui_rf_parade_line_t;
+typedef struct {
+    const float *yuv;          /* [GUI_RF_PARADE_LINES][3][GUI_RF_PARADE_W] */
+    const gui_rf_parade_line_t *meta;   /* [GUI_RF_PARADE_LINES] */
+    uint64_t written;          /* rows written; newest at (written - 1) % LINES */
+    int frame_lines;           /* 525 / 625 */
+} gui_rf_parade_view_t;
+/* Main thread: this channel's Parade ring (marks it in use). false until
+ * allocated / nothing written. */
+bool gui_rf_scopes_parade(int channel, gui_rf_parade_view_t *out);
+
 #endif

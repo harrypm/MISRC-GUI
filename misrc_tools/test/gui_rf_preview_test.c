@@ -887,8 +887,10 @@ static void run_quality_format(gui_rf_format_t format) {
     rf=make_rf_signal(format,0.0,true,1.0,-1,TEST_V_NORMAL,&signal,&length);
     gui_rf_decoder_reset(decoder,format);frames.end_sample=0;frames.frames=0;
     process_fixture(decoder,rf,length,0,&frames);
-    double hz_ire=format==GUI_RF_PAL ? 7000.0 : 7142.857142857143;
-    check_quality_gray(&frames,"carrier-only +35kHz",35000.0/(100.0*hz_ire),.03,.012,.045);
+    /* VHS levels follow vhs-decode (0 IRE = the measured back porch,
+     * harrypm 2026-11-30): a carrier shift that moves sync, porch and
+     * picture together is cancelled, not shown as brightness. */
+    check_quality_gray(&frames,"carrier-only +35kHz",0.0,.03,.012,.045);
     free(rf);
 
     /* Keep the fixture inside the existing nominal +/-2-line V admission:
