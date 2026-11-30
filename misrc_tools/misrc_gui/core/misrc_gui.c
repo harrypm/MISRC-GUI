@@ -1793,6 +1793,7 @@ int main(int argc, char **argv) {
     Image app_icon = LoadImageFromMemory(".png", misrc_icon_png_data, misrc_icon_png_data_size);
     if (app_icon.data != NULL) {
         SetWindowIcon(app_icon);
+        gui_popout_set_icon(app_icon);   // pop-out windows: same icon
         UnloadImage(app_icon);
     }
     SetWindowMinSize(min_window_width, min_window_height);

@@ -190,6 +190,8 @@ const GLFWvidmode *glfwGetVideoMode(GLFWmonitor *monitor);
 void glfwSetWindowMonitor(GLFWwindow *window, GLFWmonitor *monitor, int x, int y, int w, int h, int refresh);
 GLFWmonitor *glfwGetWindowMonitor(GLFWwindow *window);
 int glfwGetWindowAttrib(GLFWwindow *window, int attrib);
+typedef struct { int width, height; unsigned char *pixels; } GLFWimage;
+void glfwSetWindowIcon(GLFWwindow *window, int count, const GLFWimage *images);
 #if defined(_WIN32)
 void *glfwGetWin32Window(GLFWwindow *window);   // HWND
 #endif
@@ -229,6 +231,9 @@ typedef struct {
 
 static popout_t s_po[GUI_POPOUT_SLOTS];
 static GLFWwindow *s_main;
+// App icon for the pop-out title bars / taskbar (harrypm 2026-11-30: the
+// pop-outs showed GLFW's default icon). RGBA8 copy set by main.
+static Image s_icon;
 static Shader s_blit;
 static bool s_blit_ok;
 static int s_blit_tex_loc = -1;
@@ -401,11 +406,18 @@ static bool popout_open_impl(gui_app_t *app, int channel, int side, bool use_sav
         return false;
     }
     glfwSetWindowPos(p->win, x, y);
-    glfwShowWindow(p->win);
+    if (s_icon.data) {
+        const GLFWimage gi = { s_icon.width, s_icon.height, (unsigned char *)s_icon.data };
+        glfwSetWindowIcon(p->win, 1, &gi);
+    }
 #if defined(_WIN32)
     // Its own title-bar drag runs a modal loop: keep every window drawing.
+    // Attached BEFORE the first show: attaching also sets the dark title
+    // bar, and a window shown first opened with a white caption
+    // (harrypm 2026-11-30: "inital popout is still white").
     gui_win32_modal_attach_window(glfwGetWin32Window(p->win));
 #endif
+    glfwShowWindow(p->win);
     glfwSetWindowUserPointer(p->win, p);
     glfwSetScrollCallback(p->win, popout_scroll_cb);
     glfwMakeContextCurrent(p->win);
@@ -438,10 +450,21 @@ void gui_popout_close(int channel, int side) {
     fprintf(stderr, "[POPOUT] %s panel returned\n", popout_slot_name(s));
 }
 
+void gui_popout_set_icon(Image icon) {
+    if (s_icon.data) UnloadImage(s_icon);
+    s_icon = (Image){0};
+    if (!icon.data) return;
+    s_icon = ImageCopy(icon);
+    if (s_icon.data && s_icon.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+        ImageFormat(&s_icon, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+}
+
 void gui_popout_shutdown(void) {
     for (int s = 0; s < GUI_POPOUT_SLOTS; s++) if (s_po[s].open) popout_destroy(&s_po[s]);
     if (s_blit_ok) UnloadShader(s_blit);
     s_blit_ok = false;
+    if (s_icon.data) UnloadImage(s_icon);
+    s_icon = (Image){0};
 }
 
 static void popout_slot_panel(gui_app_t *app, int s, panel_view_type_t *view, void **state) {

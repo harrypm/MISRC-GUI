@@ -52,6 +52,9 @@ void gui_popout_restore(struct gui_app *app);
 /* Write the open slots / geometry into the settings (before saving them). */
 void gui_popout_capture_settings(struct gui_app *app);
 void gui_popout_shutdown(void);
+/* Main thread, after InitWindow: keep a copy of the app icon so every
+ * pop-out window shows the MISRC icon instead of GLFW's default. */
+void gui_popout_set_icon(Image icon);
 
 /* --popout <a|b>:<left|right>[,...]: queued, opened after the window
  * exists. False + usage on a bad value. */
