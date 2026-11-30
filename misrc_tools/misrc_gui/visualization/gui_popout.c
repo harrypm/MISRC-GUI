@@ -730,6 +730,7 @@ void gui_popout_frame(struct gui_app *app) { fs_frame(app); }
 void gui_popout_restore(struct gui_app *app) { fs_restore(app); }
 void gui_popout_capture_settings(struct gui_app *app) { fs_capture_settings(app); }
 void gui_popout_shutdown(void) { fs_shutdown(); }
+void gui_popout_set_icon(Image icon) { (void)icon; }   // no pop-out windows
 void gui_popout_draw_button(int channel, int side, Rectangle b) { fs_draw_button(channel, side, b); }
 bool gui_popout_handle_grid_click(struct gui_app *app, int channel, int side, Vector2 click, Rectangle b) {
     return fs_handle_grid_click(app, channel, side, click, b);
