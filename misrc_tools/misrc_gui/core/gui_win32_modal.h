@@ -67,6 +67,22 @@ bool gui_win32_modal_attach_window(void *hwnd);
 void gui_win32_modal_detach_window(void *hwnd);
 bool gui_win32_modal_in_loop(void);
 
+// Dark title bar (+ the app's caption colour on Windows 11). The main
+// window is created hidden and shown after this, so the caption never
+// flashes light on launch. Install / attach also call it.
+void gui_win32_window_theme(void *hwnd);
+
+// App-drawn caption on the main window (title bar in the app's colours;
+// native drag / snap / resize kept). Needs gui_win32_modal_install() first.
+// Active = enabled and the window has a caption style (not F11 borderless).
+void gui_win32_caption_enable(bool on);
+bool gui_win32_caption_active(void);
+// Drawn strip height and the first caption button's x, in client pixels.
+void gui_win32_caption_set_layout(int height_px, int buttons_x0_px);
+bool gui_win32_caption_is_maximized(void);
+// 0 minimise, 1 maximise / restore, 2 close (posted as WM_SYSCOMMAND).
+void gui_win32_caption_command(int cmd);
+
 #else
 // Other platforms have no modal move/size loop (X11/Cocoa keep the app loop
 // running during live resize): the call sites compile to no-ops, and
@@ -90,6 +106,12 @@ static inline bool gui_win32_modal_take_drag_summary(char *dst, size_t cap)
 static inline bool gui_win32_modal_attach_window(void *hwnd) { (void)hwnd; return true; }
 static inline void gui_win32_modal_detach_window(void *hwnd) { (void)hwnd; }
 static inline bool gui_win32_modal_in_loop(void) { return false; }
+static inline void gui_win32_window_theme(void *hwnd) { (void)hwnd; }
+static inline void gui_win32_caption_enable(bool on) { (void)on; }
+static inline bool gui_win32_caption_active(void) { return false; }
+static inline void gui_win32_caption_set_layout(int h, int x0) { (void)h; (void)x0; }
+static inline bool gui_win32_caption_is_maximized(void) { return false; }
+static inline void gui_win32_caption_command(int cmd) { (void)cmd; }
 
 #endif
 

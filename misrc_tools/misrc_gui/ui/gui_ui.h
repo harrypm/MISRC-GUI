@@ -75,6 +75,10 @@ void gui_ui_sync_android_keyboard_state(void);
 // logical units while the renderer scales them into the window framebuffer.
 void gui_ui_set_scale_percent(int percent);
 float gui_ui_get_scale_factor(void);
+// Windows app-drawn title bar: title text + icon, and (after Clay_EndLayout)
+// publishing the drawn strip to the window hit test (gui_win32_modal.c).
+void gui_ui_set_window_caption(const char *title, Texture2D icon);
+void gui_ui_publish_caption_layout(void);
 // Physical framebuffer pixels per logical UI unit. This includes both the
 // application zoom and any OS backing scale such as macOS Retina.
 Vector2 gui_ui_get_render_scale(void);

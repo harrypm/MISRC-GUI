@@ -440,6 +440,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     
     // Auto naming defaults
     settings->auto_names_enabled = true;
+    settings->titlebar_app = true;   // Windows app-drawn title bar
     strcpy(settings->output_base_name, "capture");
 
     // Timestamp behavior
@@ -687,6 +688,7 @@ void gui_settings_save(const gui_settings_t *settings) {
     fprintf(f, "  \"device_index\": %d,\n", settings->device_index);
     gui_settings_write_string(f, "output_path", settings->output_path, true);
     fprintf(f, "  \"auto_names_enabled\": %s,\n", settings->auto_names_enabled ? "true" : "false");
+    fprintf(f, "  \"titlebar_app\": %s,\n", settings->titlebar_app ? "true" : "false");
     gui_settings_write_string(f, "output_base_name", settings->output_base_name, true);
     fprintf(f, "  \"append_timestamp_on_capture_start\": %s,\n", settings->append_timestamp_on_capture_start ? "true" : "false");
     fprintf(f, "  \"rf_preview_budget_percent\": %d,\n", settings->rf_preview_budget_percent);
@@ -1193,6 +1195,9 @@ void gui_settings_load(gui_settings_t *settings) {
     // Auto naming
     if ((value = find_value(content, "auto_names_enabled")) != NULL) {
         settings->auto_names_enabled = (strcmp(value, "true") == 0);
+    }
+    if ((value = find_value(content, "titlebar_app")) != NULL) {
+        settings->titlebar_app = (strcmp(value, "true") == 0);
     }
     if ((value = find_value(content, "output_base_name")) != NULL) {
         if (!gui_settings_load_string(settings->output_base_name, sizeof(settings->output_base_name), value))

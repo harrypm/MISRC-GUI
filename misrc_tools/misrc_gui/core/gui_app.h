@@ -224,6 +224,7 @@ typedef struct {
 
     // RF bit depth selection (per-channel)
     // FLAC supports 8/12/16; RAW supports 8/16 (12 is disabled in RAW UI).
+    bool titlebar_app;                         // Windows: app-drawn title bar (true) or system dark caption
     int rf_preview_budget_percent;            // Shared preview budget: 50..300% of one logical core (machine-scaled default).
     uint8_t rf_bits_a;
     uint8_t rf_bits_b;

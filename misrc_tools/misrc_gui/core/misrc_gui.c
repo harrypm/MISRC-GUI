@@ -196,6 +196,7 @@ static void print_usage(const char *program_name) {
             "           (the paused window; any subset; defaults horizontal,\n"
             "           heat, 1frame).\n"
             "--video-frame active|full  launch Frame of Video panels (default full)\n"
+            "--titlebar app|system      Windows title bar: app colours (default) or system dark\n"
             "--radio <key=value,...> Radio panel: tune=<Hz> (tuning line: offset\n"
             "           from the I/Q centre, or the frequency on a real input; k / M\n"
             "           suffixes), input=auto|iq|real (auto: I/Q on an SDR, else\n"
@@ -794,13 +795,19 @@ static int gui_parse_gen_format(const char *text)
 // Shared Clay layout build (the main loop + the Windows modal frames).
 // Extracted so the modal-loop render driver renders the SAME layout the
 // main loop renders, from one source of truth.
+// Windows title bar: --titlebar app|system overrides the saved setting
+// (settings.titlebar_app, Settings panel "Title bar" toggle). -1 = unset.
+static int s_titlebar_arg = -1;
+
 static Clay_RenderCommandArray app_build_render_commands(gui_app_t *app)
 {
     Clay_BeginLayout();
     gui_hifi34_update(app);   // before the routes: it may own the CH3/4 monitor source
     gui_video_update_rf_routes(app);
     gui_render_layout(app);
-    return Clay_EndLayout();
+    Clay_RenderCommandArray commands = Clay_EndLayout();
+    gui_ui_publish_caption_layout();   // Windows title bar hit test
+    return commands;
 }
 
 // One render-only frame driven from INSIDE the Windows modal move/size loop
@@ -1466,6 +1473,17 @@ int main(int argc, char **argv) {
             if (!gui_vectorscope_panel_apply_launch_arg(argv[++i])) return 1;
             continue;
         }
+        if (strcmp(a, "--titlebar") == 0) {
+            // --titlebar app|system: Windows caption drawn by the app in its
+            // own colours (default) or the system dark caption.
+            if (i + 1 >= argc || (strcmp(argv[i + 1], "app") && strcmp(argv[i + 1], "system"))) {
+                fprintf(stderr, "--titlebar requires app|system\n");
+                return 1;
+            }
+            s_titlebar_arg = strcmp(argv[++i], "app") == 0;
+            fprintf(stderr, "[AUTO] --titlebar: %s\n", s_titlebar_arg ? "app" : "system");
+            continue;
+        }
         if (strcmp(a, "--video-frame") == 0) {
             // --video-frame active|full: Frame of new Video panels (default Full).
             if (i + 1 >= argc) {
@@ -1820,6 +1838,10 @@ int main(int argc, char **argv) {
     if (getenv("MISRC_GL_RESCUE_ACTIVE") == NULL)
 #endif
         window_flags |= FLAG_MSAA_4X_HINT;
+#if defined(_WIN32)
+    // Created hidden, shown once the caption is themed (no light flash).
+    window_flags |= FLAG_WINDOW_HIDDEN;
+#endif
     SetConfigFlags(window_flags);
     // Keep defaults usable while fitting common laptop screens.
     const int default_window_width = 1425;
@@ -1847,8 +1869,20 @@ int main(int argc, char **argv) {
     if (app_icon.data != NULL) {
         SetWindowIcon(app_icon);
         gui_popout_set_icon(app_icon);   // pop-out windows: same icon
+#if defined(_WIN32)
+        gui_ui_set_window_caption(window_title, LoadTextureFromImage(app_icon));
+#endif
         UnloadImage(app_icon);
     }
+#if defined(_WIN32)
+    gui_win32_window_theme(GetWindowHandle());
+    // Subclass now (idempotent; the modal frame callback is set later) so
+    // the app-drawn caption is in place before the first show.
+    (void)gui_win32_modal_install();
+    if (s_titlebar_arg >= 0) app.settings.titlebar_app = s_titlebar_arg != 0;
+    gui_win32_caption_enable(app.settings.titlebar_app);
+    ClearWindowState(FLAG_WINDOW_HIDDEN);
+#endif
     SetWindowMinSize(min_window_width, min_window_height);
     SetTraceLogLevel(debug_view ? LOG_INFO : LOG_WARNING);
     SetTargetFPS(60);

@@ -29,7 +29,11 @@ typedef enum {
     CUSTOM_LAYOUT_ELEMENT_TYPE_PAUSE_ICON,      // Transport pause glyph (two bars)
     CUSTOM_LAYOUT_ELEMENT_TYPE_CUT_MARKER_ICON, // Cut markers glyph ([ | ], IN / OUT tinted when set)
     CUSTOM_LAYOUT_ELEMENT_TYPE_VERSION_ICON,    // Fixed left-side badge showing MISRC capture state
-    CUSTOM_LAYOUT_ELEMENT_TYPE_SCROLL_ICON      // Metadata page icon
+    CUSTOM_LAYOUT_ELEMENT_TYPE_SCROLL_ICON,     // Metadata page icon
+    CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MIN,     // App-drawn title bar: minimise
+    CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MAX,     //   maximise
+    CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_RESTORE, //   restore (window maximised)
+    CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_CLOSE    //   close
 } CustomLayoutElementType;
 
 //-----------------------------------------------------------------------------

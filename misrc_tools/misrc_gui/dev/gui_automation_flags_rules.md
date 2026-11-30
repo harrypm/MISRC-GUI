@@ -184,3 +184,5 @@ GUI autoload trigger flag.**
 - The M-Client remote settings table (`gui_monitor_settings.c`) does not
   include `video_system` / `gen_tape_format` — remote runs cannot set the
   Test Gen state remotely.
+- Windows title bar (harrypm 2026-11-30: "I want its colour to not be black but the same ... as the app like how vs-code is"):
+  - Flag: `--titlebar app|system`. `app` (default) = caption drawn by the app in the top bar's COLOR_TOOLBAR_BG with icon, title and min / max / close (gui_ui.c TitleBar, gui_win32_modal.c hit test: native drag / snap / double-click / resize kept). `system` = the Windows dark caption. Overrides the saved setting `titlebar_app` (Settings panel "Title bar: ON / OFF", Windows only; harrypm 2026-11-30: "make it an internal toggle"). Strip colour: uniform (40, 40, 47), a touch darker than the top bar. Logs `[AUTO] --titlebar`. Windows only; no effect elsewhere. [2026-11-30]

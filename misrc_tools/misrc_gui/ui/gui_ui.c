@@ -42,6 +42,7 @@
 #include "../core/gui_updater.h" // Manifest-driven updater: releases page + auto-patch manifest + confirmed self-update
 #include "version.h"
 #include "../visualization/gui_custom_elements.h"
+#include "../core/gui_win32_modal.h"   // app-drawn title bar
 #include "../../common/buffer_manager.h"
 #include "../../common/file_utils.h"
 #ifdef _WIN32
@@ -3547,6 +3548,95 @@ static CustomLayoutElement s_osc_b_element;
 static CustomLayoutElement s_vu_a_element;
 static CustomLayoutElement s_vu_b_element;
 static CustomLayoutElement s_settings_icon_element;
+// App-drawn Windows title bar (gui_win32_modal.c, gui_ui_render_caption).
+static CustomLayoutElement s_caption_min_element = { .type = CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MIN };
+static CustomLayoutElement s_caption_max_element = { .type = CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MAX };
+static CustomLayoutElement s_caption_restore_element = { .type = CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_RESTORE };
+static CustomLayoutElement s_caption_close_element = { .type = CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_CLOSE };
+static char s_caption_title[128];
+static Texture2D s_caption_icon;
+
+void gui_ui_set_window_caption(const char *title, Texture2D icon)
+{
+    snprintf(s_caption_title, sizeof(s_caption_title), "%s", title ? title : "");
+    s_caption_icon = icon;
+}
+
+// Title bar strip: icon + title, drag area, min / max / close. Same height
+// and layout as the Windows caption, one uniform colour a touch darker
+// than the top bar's COLOR_TOOLBAR_BG (50,50,58) (harrypm 2026-11-30: "add
+// a slight ... offset darker", "unbiform colour I ment").
+#define GUI_CAPTION_BG (Color){ 40, 40, 47, 255 }
+#define GUI_CAPTION_HEIGHT 30
+#define GUI_CAPTION_BUTTON_W 46
+static void gui_ui_render_caption(void)
+{
+    if (!gui_win32_caption_active()) return;
+    const bool maximized = gui_win32_caption_is_maximized();
+    CLAY(CLAY_ID("TitleBar"), {
+        .layout = {
+            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(GUI_CAPTION_HEIGHT) },
+            .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            .childAlignment = { .y = CLAY_ALIGN_Y_CENTER },
+            .padding = { .left = 8 },
+            .childGap = 8
+        },
+        .backgroundColor = to_clay_color(GUI_CAPTION_BG)
+    }) {
+        if (s_caption_icon.id) {
+            CLAY(CLAY_ID("TitleBarIcon"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(16), CLAY_SIZING_FIXED(16) } },
+                .image = { .imageData = &s_caption_icon }
+            }) {}
+        }
+        Clay_String title = { .length = (int32_t)strlen(s_caption_title), .chars = s_caption_title };
+        CLAY_TEXT(title, CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT) }));
+        CLAY(CLAY_ID("TitleBarSpacer"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } } }) {}
+        CLAY(CLAY_ID("TitleBarButtons"), {
+            .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_GROW(0) }, .layoutDirection = CLAY_LEFT_TO_RIGHT }
+        }) {
+            CLAY(CLAY_ID("TitleBarMin"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(GUI_CAPTION_BUTTON_W), CLAY_SIZING_GROW(0) } },
+                .backgroundColor = to_clay_color(Clay_Hovered() ? COLOR_BUTTON_HOVER : (Color){ 0, 0, 0, 0 })
+            }) {
+                CLAY(CLAY_ID("TitleBarMinGlyph"), {
+                    .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } },
+                    .custom = { .customData = &s_caption_min_element }
+                }) {}
+            }
+            CLAY(CLAY_ID("TitleBarMax"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(GUI_CAPTION_BUTTON_W), CLAY_SIZING_GROW(0) } },
+                .backgroundColor = to_clay_color(Clay_Hovered() ? COLOR_BUTTON_HOVER : (Color){ 0, 0, 0, 0 })
+            }) {
+                CLAY(CLAY_ID("TitleBarMaxGlyph"), {
+                    .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } },
+                    .custom = { .customData = maximized ? &s_caption_restore_element : &s_caption_max_element }
+                }) {}
+            }
+            CLAY(CLAY_ID("TitleBarClose"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(GUI_CAPTION_BUTTON_W), CLAY_SIZING_GROW(0) } },
+                .backgroundColor = to_clay_color(Clay_Hovered() ? (Color){ 196, 43, 28, 255 } : (Color){ 0, 0, 0, 0 })
+            }) {
+                CLAY(CLAY_ID("TitleBarCloseGlyph"), {
+                    .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } },
+                    .custom = { .customData = &s_caption_close_element }
+                }) {}
+            }
+        }
+    }
+}
+
+// After Clay_EndLayout: hand the drawn strip to the window's hit test.
+void gui_ui_publish_caption_layout(void)
+{
+    if (!gui_win32_caption_active()) { gui_win32_caption_set_layout(0, 0); return; }
+    const float scale = gui_ui_get_scale_factor();
+    Clay_ElementData bar = Clay_GetElementData(CLAY_ID("TitleBar"));
+    Clay_ElementData btn = Clay_GetElementData(CLAY_ID("TitleBarButtons"));
+    if (!bar.found || !btn.found) { gui_win32_caption_set_layout(0, 0); return; }
+    gui_win32_caption_set_layout((int)lroundf((bar.boundingBox.y + bar.boundingBox.height) * scale),
+                                 (int)lroundf(btn.boundingBox.x * scale));
+}
 static CustomLayoutElement s_record_limit_icon_element;
 static CustomLayoutElement s_version_icon_element;
 static CustomLayoutElement s_metadata_icon_element;
@@ -3782,6 +3872,19 @@ static void render_settings_panel(gui_app_t *app) {
             }
         }
 
+
+#if defined(_WIN32)
+        // Title bar (Windows): app-drawn in the app's colours, or the system
+        // dark caption (harrypm 2026-11-30: "make it an internal toggle").
+        CLAY_TEXT(CLAY_STRING("Title bar:"),
+            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+        CLAY(CLAY_ID("TitleBarToggleRow"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 10 } }) {
+            CLAY(CLAY_ID("ToggleTitleBarApp"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(app->settings.titlebar_app ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
+                CLAY_TEXT(app->settings.titlebar_app ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
+            }
+            CLAY_TEXT(CLAY_STRING("App colours (OFF = Windows caption)"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
+        }
+#endif
 
         // Auto naming (moved to top segment, above Output folder)
         CLAY_TEXT(CLAY_STRING("Auto naming:"),
@@ -9685,6 +9788,7 @@ void gui_render_layout(gui_app_t *app) {
             .layoutDirection = CLAY_TOP_TO_BOTTOM
         }
     }) {
+        gui_ui_render_caption();   // Windows app-drawn title bar (else nothing)
         // Apply cached hsdaoh status/errors at a low rate (2s)
         gui_capture_poll_hsdaoh_status(app);
 
@@ -10216,6 +10320,17 @@ void gui_handle_interactions(gui_app_t *app) {
     }
 
     // Handle clicks
+    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && gui_win32_caption_active()) {
+        const char *caption_ids[3] = { "TitleBarMin", "TitleBarMax", "TitleBarClose" };
+        for (int i = 0; i < 3; i++) {
+            if (Clay_PointerOver(Clay_GetElementId((Clay_String){ .length = (int32_t)strlen(caption_ids[i]), .chars = caption_ids[i] }))) {
+                gui_dropdown_close_all();
+                gui_win32_caption_command(i);
+                gui_ui_set_click_consumed();
+                return;
+            }
+        }
+    }
     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
         if(s_monitor_folder_open&&(app->settings.net_mode==GUI_NET_MODE_MONITOR_CLIENT)){
             if(gui_ui_is_text_field_active(UI_TEXT_FIELD_MONITOR_SERVER_BROWSER_PATH) &&
@@ -11723,6 +11838,15 @@ void gui_handle_interactions(gui_app_t *app) {
 #endif // ENABLE_RTLSDR
 
             // Auto naming controls
+#if defined(_WIN32)
+            if (Clay_PointerOver(CLAY_ID("ToggleTitleBarApp"))) {
+                app->settings.titlebar_app = !app->settings.titlebar_app;
+                gui_win32_caption_enable(app->settings.titlebar_app);
+                gui_settings_save(&app->settings);
+                gui_ui_set_click_consumed();
+                return;
+            }
+#endif
             if (Clay_PointerOver(CLAY_ID("ToggleAutoNames"))) {
                 app->settings.auto_names_enabled = !app->settings.auto_names_enabled;
                 if (!app->settings.output_base_name[0]) {

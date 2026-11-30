@@ -193,6 +193,31 @@ void Clay_Raylib_Render(Clay_RenderCommandArray renderCommands, Font* fonts)
                                         vu->is_clipping_neg, vu->channel_color);
                         break;
                     }
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MIN:
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MAX:
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_RESTORE:
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_CLOSE: {
+                        // Title bar glyphs (Windows caption style, 10 x 10).
+                        const float cx = roundf(boundingBox.x + boundingBox.width * 0.5f);
+                        const float cy = roundf(boundingBox.y + boundingBox.height * 0.5f);
+                        const float h = 5.0f;
+                        const Color col = COLOR_TEXT;
+                        if (customElement->type == CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MIN) {
+                            DrawLineEx((Vector2){cx - h, cy + 0.5f}, (Vector2){cx + h, cy + 0.5f}, 1.0f, col);
+                        } else if (customElement->type == CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MAX) {
+                            DrawRectangleLinesEx((Rectangle){cx - h, cy - h, 2 * h, 2 * h}, 1.0f, col);
+                        } else if (customElement->type == CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_RESTORE) {
+                            DrawRectangleLinesEx((Rectangle){cx - h, cy - h + 2, 2 * h - 2, 2 * h - 2}, 1.0f, col);
+                            DrawLineEx((Vector2){cx - h + 2, cy - h + 2}, (Vector2){cx - h + 2, cy - h}, 1.0f, col);
+                            DrawLineEx((Vector2){cx - h + 2, cy - h + 0.5f}, (Vector2){cx + h, cy - h + 0.5f}, 1.0f, col);
+                            DrawLineEx((Vector2){cx + h - 0.5f, cy - h}, (Vector2){cx + h - 0.5f, cy + h - 2}, 1.0f, col);
+                            DrawLineEx((Vector2){cx + h - 2, cy + h - 2.5f}, (Vector2){cx + h, cy + h - 2.5f}, 1.0f, col);
+                        } else {
+                            DrawLineEx((Vector2){cx - h, cy - h}, (Vector2){cx + h, cy + h}, 1.2f, col);
+                            DrawLineEx((Vector2){cx - h, cy + h}, (Vector2){cx + h, cy - h}, 1.2f, col);
+                        }
+                        break;
+                    }
                     case CUSTOM_LAYOUT_ELEMENT_TYPE_SETTINGS_ICON: {
                         // Simple gear icon drawn with primitives (no font dependency)
                         float cx = boundingBox.x + boundingBox.width * 0.5f;
