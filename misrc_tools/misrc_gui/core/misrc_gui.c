@@ -2607,9 +2607,12 @@ int main(int argc, char **argv) {
             if (level > 0.8f)      level = 0.8f;
             if (sustain_s < 0.1f)  sustain_s = 0.1f;
 
-            // Peak is stored as unsigned magnitude (0..full_scale). Use the larger of pos/neg on channel A.
-            uint16_t peak_pos = (uint16_t)atomic_load(&app.peak_a_pos);
-            uint16_t peak_neg = (uint16_t)atomic_load(&app.peak_a_neg);
+            // Peak is stored as unsigned magnitude (0..full_scale). Use the larger of
+            // pos/neg on the trigger channel (A/B box, harrypm 2026-11-30: "A/B box to
+            // select channel for trigger targeting for auto level trigger stop").
+            const bool trig_b = app.settings.level_autostop_channel == 1;
+            uint16_t peak_pos = (uint16_t)atomic_load(trig_b ? &app.peak_b_pos : &app.peak_a_pos);
+            uint16_t peak_neg = (uint16_t)atomic_load(trig_b ? &app.peak_b_neg : &app.peak_a_neg);
             uint16_t peak = (peak_pos > peak_neg) ? peak_pos : peak_neg;
 
             // Threshold counts = level * active backend's peak full scale.
@@ -2634,7 +2637,8 @@ int main(int argc, char **argv) {
                         // Reset low_signal state so a future recording re-arms
                         // only after a real signal is seen again.
                         gui_record_log_capture_event(&app, "INFO",
-                            "Level autostop: sustained low signal (tape end); stopping recording",
+                            trig_b ? "Level autostop: sustained low signal on CH B (tape end); stopping recording"
+                                   : "Level autostop: sustained low signal on CH A (tape end); stopping recording",
                             GUI_ERROR_CLASS_NONE, 0);
                         gui_app_stop_recording(&app);
                         app.low_signal_time = 0.0f;

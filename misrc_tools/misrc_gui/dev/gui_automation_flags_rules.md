@@ -176,7 +176,7 @@ GUI autoload trigger flag.**
   OSD/Levels/Sync selectors (decoder mode: `--video` since 2026-11-27): per-panel
   runtime state, no launch key today (rule 6 exemption). [Res/Range added
   2026-11-03, playback device only]
-- Player Link mode + per-file transport (PlaybackLinkToggle /
+- Player Link mode + per-file transport (PlaybackLinkToggle - in the toolbar next to the Player mode button since 2026-11-30, no longer in Settings /
   PlaybackPauseBtn/PlaybackLoopBtn next to the file input rows): per-session
   runtime state (atomics, no settings key) — rule 6 exemption. [added
   2026-11-03; a `--config` key would be required the moment these persist]
@@ -185,4 +185,5 @@ GUI autoload trigger flag.**
   include `video_system` / `gen_tape_format` — remote runs cannot set the
   Test Gen state remotely.
 - Windows title bar (harrypm 2026-11-30: "I want its colour to not be black but the same ... as the app like how vs-code is"):
-  - Flag: `--titlebar app|system`. `app` (default) = caption drawn by the app in the top bar's COLOR_TOOLBAR_BG with icon, title and min / max / close (gui_ui.c TitleBar, gui_win32_modal.c hit test: native drag / snap / double-click / resize kept). `system` = the Windows dark caption. Overrides the saved setting `titlebar_app` (Settings panel "Title bar: ON / OFF", Windows only; harrypm 2026-11-30: "make it an internal toggle"). Strip colour: uniform (40, 40, 47), a touch darker than the top bar. Logs `[AUTO] --titlebar`. Windows only; no effect elsewhere. [2026-11-30]
+  - Flag: `--titlebar app|system`. `app` (default) = caption drawn by the app in the top bar's COLOR_TOOLBAR_BG with icon, title and min / max / close (gui_ui.c TitleBar, gui_win32_modal.c hit test: native drag / snap / double-click / resize kept). `system` = the Windows dark caption. Overrides the saved setting `titlebar_app` (config key only, default true; internal toggle with NO Settings menu option: harrypm 2026-11-30 "remove the added menu option for title bar, I wanted the code kept internal"). Strip colour: uniform (40, 40, 47), a touch darker than the top bar. Logs `[AUTO] --titlebar`. Windows only; no effect elsewhere. [2026-11-30]
+- Level autostop trigger channel (harrypm 2026-11-30: "Add small on the left side A/B box to select channel for trigger targeting for auto level trigger stop"): A/B box `LevelAutostopChannel` on the left of the Trigger Level / Trigger Time row in the record-limit (timer) window; settings key `level_autostop_channel` (0 = A default, 1 = B) via `--config`, also in the M-Client remote settings table. Clickable only while Level autostop is ON. [2026-11-30]

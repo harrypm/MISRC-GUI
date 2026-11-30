@@ -587,6 +587,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     strcpy(settings->level_autostop_duration_str, "30");
     settings->level_autostop_vpp = 2.0f;
     settings->level_autostop_vpp_hsdaoh = 2.0f;
+    settings->level_autostop_channel = 0;   // trigger on channel A
     
     // Display settings
     settings->show_grid = true;
@@ -741,6 +742,7 @@ void gui_settings_save(const gui_settings_t *settings) {
     gui_settings_write_string(f, "level_autostop_duration_str", settings->level_autostop_duration_str, true);
     fprintf(f, "  \"level_autostop_vpp\": %.3f,\n", settings->level_autostop_vpp);
     fprintf(f, "  \"level_autostop_vpp_hsdaoh\": %.3f,\n", settings->level_autostop_vpp_hsdaoh);
+    fprintf(f, "  \"level_autostop_channel\": %d,\n", settings->level_autostop_channel);
     gui_settings_write_string(f, "ingest_project", settings->ingest_project, true);
     gui_settings_write_string(f, "ingest_tape_id", settings->ingest_tape_id, true);
     gui_settings_write_string(f, "ingest_tape_format", settings->ingest_tape_format, true);
@@ -1509,6 +1511,9 @@ void gui_settings_load(gui_settings_t *settings) {
     if ((value = find_value(content, "level_autostop_vpp_hsdaoh")) != NULL) {
         settings->level_autostop_vpp_hsdaoh = (float)atof(value);
         if (!(settings->level_autostop_vpp_hsdaoh > 0.1f)) settings->level_autostop_vpp_hsdaoh = 2.0f;
+    }
+    if ((value = find_value(content, "level_autostop_channel")) != NULL) {
+        settings->level_autostop_channel = atoi(value) == 1 ? 1 : 0;
     }
     if ((value = find_value(content, "ingest_project")) != NULL) {
         gui_settings_load_string(settings->ingest_project, sizeof(settings->ingest_project), value);

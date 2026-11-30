@@ -224,7 +224,7 @@ typedef struct {
 
     // RF bit depth selection (per-channel)
     // FLAC supports 8/12/16; RAW supports 8/16 (12 is disabled in RAW UI).
-    bool titlebar_app;                         // Windows: app-drawn title bar (true) or system dark caption
+    bool titlebar_app;                         // Windows: app-drawn title bar (true) or system dark caption; internal (config key / --titlebar), no menu option
     int rf_preview_budget_percent;            // Shared preview budget: 50..300% of one logical core (machine-scaled default).
     uint8_t rf_bits_a;
     uint8_t rf_bits_b;
@@ -323,6 +323,7 @@ typedef struct {
     // restores the user's physical jumper value.
     float level_autostop_vpp;                  // Effective ADC full-scale Vpp (e.g. 2.0)
     float level_autostop_vpp_hsdaoh;           // hsdaoh hardware 1/2 Vpp jumper memory (1.0 or 2.0)
+    int level_autostop_channel;                // Trigger channel: 0 = A, 1 = B (A/B box in the timer window)
 
     // Per-channel audio labels (for auto naming, e.g. "linear", "baseband")
     char audio_1ch_labels[4][32];

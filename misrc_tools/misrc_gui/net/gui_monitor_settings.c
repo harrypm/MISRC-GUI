@@ -28,6 +28,7 @@ static const desc_t fields[]={
     {"audio_monitor_playback",offsetof(gui_settings_t,audio_monitor_playback),sizeof(((gui_settings_t*)0)->audio_monitor_playback),'B',0,1},
     {"audio_monitor_ch34",offsetof(gui_settings_t,audio_monitor_ch34),sizeof(((gui_settings_t*)0)->audio_monitor_ch34),'B',0,1},
     {"level_autostop_enabled",offsetof(gui_settings_t,level_autostop_enabled),sizeof(((gui_settings_t*)0)->level_autostop_enabled),'B',0,1},
+    {"level_autostop_channel",offsetof(gui_settings_t,level_autostop_channel),sizeof(((gui_settings_t*)0)->level_autostop_channel),'I',0,1},
     {"enable_audio_1ch_1",offsetof(gui_settings_t,enable_audio_1ch[0]),sizeof(((gui_settings_t*)0)->enable_audio_1ch[0]),'B',0,1},
     {"enable_audio_1ch_2",offsetof(gui_settings_t,enable_audio_1ch[1]),sizeof(((gui_settings_t*)0)->enable_audio_1ch[1]),'B',0,1},
     {"enable_audio_1ch_3",offsetof(gui_settings_t,enable_audio_1ch[2]),sizeof(((gui_settings_t*)0)->enable_audio_1ch[2]),'B',0,1},

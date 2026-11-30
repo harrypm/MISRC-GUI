@@ -500,6 +500,14 @@ static bool gui_ui_map_cxadc_channel_to_card(const gui_app_t *app, int channel, 
     }
     return true;
 }
+// The Test Gen device ("[Simulated] Test Signal").
+static bool gui_ui_selected_device_is_test_gen(const gui_app_t *app)
+{
+    if (!app) return false;
+    if (app->selected_device < 0 || app->selected_device >= app->device_count) return false;
+    return app->devices[app->selected_device].type == DEVICE_TYPE_SIMULATED;
+}
+
 static bool gui_ui_selected_device_is_playback(const gui_app_t *app)
 {
     if (!app) return false;
@@ -3852,7 +3860,17 @@ static void render_settings_panel(gui_app_t *app) {
                 .childGap = 8
             }
         }) {
-            CLAY_TEXT(CLAY_STRING("Settings"),
+            // Title centred over the panel (harrypm 2026-11-30: "Move settings
+            // to center of top ... rename to Capture Settings"): a 28 px
+            // placeholder balances the close button on the right.
+            CLAY(CLAY_ID("SettingsHeaderBalance"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(28), CLAY_SIZING_FIXED(28) } }
+            }) {}
+            CLAY(CLAY_ID("SettingsHeaderSpacerL"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
+            }) {}
+
+            CLAY_TEXT(CLAY_STRING("Capture Settings"),
                 CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_TITLE, .textColor = to_clay_color(COLOR_TEXT) }));
 
             CLAY(CLAY_ID("SettingsHeaderSpacer"), {
@@ -3872,19 +3890,6 @@ static void render_settings_panel(gui_app_t *app) {
             }
         }
 
-
-#if defined(_WIN32)
-        // Title bar (Windows): app-drawn in the app's colours, or the system
-        // dark caption (harrypm 2026-11-30: "make it an internal toggle").
-        CLAY_TEXT(CLAY_STRING("Title bar:"),
-            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
-        CLAY(CLAY_ID("TitleBarToggleRow"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 10 } }) {
-            CLAY(CLAY_ID("ToggleTitleBarApp"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(app->settings.titlebar_app ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
-                CLAY_TEXT(app->settings.titlebar_app ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
-            }
-            CLAY_TEXT(CLAY_STRING("App colours (OFF = Windows caption)"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
-        }
-#endif
 
         // Auto naming (moved to top segment, above Output folder)
         CLAY_TEXT(CLAY_STRING("Auto naming:"),
@@ -4641,19 +4646,6 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                     CLAY_TEXT(CLAY_STRING("Playback files (RF / audio; drag and drop):"),
                         CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
 
-                    // Player link mode: Synced = one shared transport (legacy
-                    // behaviour); Separate = per-file Play/Pause + Loop on the
-                    // rows below. Only rendered for the Playback device.
-                    if (gui_ui_selected_device_is_playback(app)) {
-                        bool link_sep = gui_playback_get_link_separate(app);
-                        CLAY(CLAY_ID("PlaybackLinkRow"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 6 } }) {
-                            CLAY(CLAY_ID("PlaybackLinkToggle"), { .layout = { .sizing = { CLAY_SIZING_FIXED(120), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(link_sep ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
-                                CLAY_TEXT(link_sep ? CLAY_STRING("Link: Separate") : CLAY_STRING("Link: Synced"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT) }));
-                            }
-                            CLAY_TEXT(make_string(link_sep ? "per-file transport" : "shared transport"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
-                        }
-                    }
-
                     // Channel A playback file
                     CLAY(CLAY_ID("PlaybackFileARow"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 6 } }) {
                         CLAY(CLAY_ID("PlaybackFileBrowseA"), { .layout = { .sizing = { CLAY_SIZING_FIXED(70), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(COLOR_BUTTON), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
@@ -4781,7 +4773,17 @@ static void render_record_limit_window(gui_app_t *app)
                 .childGap = 8
             }
         }) {
-            CLAY_TEXT(CLAY_STRING("Record time limit"),
+            // Title centred over the window (harrypm 2026-11-30: "\"Record
+            // Control\" - Rename the menu top text and center it also"); a
+            // 28 px placeholder balances the close button on the right.
+            CLAY(CLAY_ID("RecordLimitHeaderBalance"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(28), CLAY_SIZING_FIXED(28) } }
+            }) {}
+            CLAY(CLAY_ID("RecordLimitHeaderSpacerL"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
+            }) {}
+
+            CLAY_TEXT(CLAY_STRING("Record Control"),
                 CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_TITLE, .textColor = to_clay_color(COLOR_TEXT) }));
 
             CLAY(CLAY_ID("RecordLimitHeaderSpacer"), {
@@ -4867,12 +4869,27 @@ static void render_record_limit_window(gui_app_t *app)
             .layout = {
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
                 .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                .childAlignment = { .y = CLAY_ALIGN_Y_TOP }
             }
         }) {
             CLAY(CLAY_ID("RecordLimitTimecodeCenterSpacerLeft"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }
             }) {}
+
+            // "Timer" label left of the timecode (harrypm 2026-11-30: "Add
+            // \"Timer\" infront of Timecode text line to the left"), centred on
+            // the field's height; a same-width blank on the right keeps the
+            // timecode itself centred in the window.
+            CLAY(CLAY_ID("RecordLimitTimerLabel"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_FIXED(64), CLAY_SIZING_FIXED(record_limit_timecode_height) },
+                    .childAlignment = { .x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_CENTER },
+                    .padding = { 0, 10, 0, 0 }
+                }
+            }) {
+                CLAY_TEXT(CLAY_STRING("Timer"),
+                    CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_HEADING, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+            }
 
             CLAY(CLAY_ID("RecordLimitTimecodeBlock"), {
                 .layout = {
@@ -4939,6 +4956,9 @@ static void render_record_limit_window(gui_app_t *app)
                 }
             }
 
+            CLAY(CLAY_ID("RecordLimitTimerBalance"), {
+                .layout = { .sizing = { CLAY_SIZING_FIXED(64), CLAY_SIZING_FIXED(1) } }
+            }) {}
             CLAY(CLAY_ID("RecordLimitTimecodeCenterSpacerRight"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }
             }) {}
@@ -4994,6 +5014,18 @@ static void render_record_limit_window(gui_app_t *app)
                 .childGap = 6
             }
         }) {
+            // Trigger channel: small A/B box on the left (click toggles).
+            CLAY(CLAY_ID("LevelAutostopChannel"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_FIXED(32), CLAY_SIZING_FIXED(32) },
+                    .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = to_clay_color(las_enabled ? COLOR_BUTTON_ACTIVE : ui_disabled_color(COLOR_BUTTON)),
+                .cornerRadius = CLAY_CORNER_RADIUS(4)
+            }) {
+                CLAY_TEXT(app->settings.level_autostop_channel == 1 ? CLAY_STRING("B") : CLAY_STRING("A"),
+                    CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(las_box_fg) }));
+            }
             CLAY(CLAY_ID("LevelAutostopBoxesPadLeft"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
             CLAY_TEXT(CLAY_STRING("Trigger Level:"),
                 CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
@@ -6263,7 +6295,10 @@ static void render_toolbar_connection_group(bool control_capturing,
                                             int mode_toggle_width,
                                             Color mode_bg,
                                             Color mode_fg,
-                                            const char *mode_label)
+                                            const char *mode_label,
+                                            int link_width,
+                                            bool link_separate,
+                                            const char *link_label)
 {
     CLAY(CLAY_ID("ToolbarConnectionGroup"), {
         .layout = {
@@ -6306,6 +6341,26 @@ static void render_toolbar_connection_group(bool control_capturing,
                     .textColor = to_clay_color(control_starting ? COLOR_TEXT_DIM : mode_fg),
                     .wrapMode = CLAY_TEXT_WRAP_NONE
                 }));
+        }
+
+        // Player mode: file Link (Synced = shared transport, Separate =
+        // per-file transport), moved here from the Settings panel.
+        if (link_width > 0) {
+            CLAY(CLAY_ID("PlaybackLinkToggle"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_FIXED(link_width), CLAY_SIZING_FIXED(32) },
+                    .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = to_clay_color(link_separate ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON),
+                .cornerRadius = CLAY_CORNER_RADIUS(4)
+            }) {
+                CLAY_TEXT(make_string(link_label),
+                    CLAY_TEXT_CONFIG({
+                        .fontSize = toolbar_text_size,
+                        .textColor = to_clay_color(COLOR_TEXT),
+                        .wrapMode = CLAY_TEXT_WRAP_NONE
+                    }));
+            }
         }
     }
 }
@@ -6475,7 +6530,8 @@ static const char *gui_ui_toolbar_mode_label(bool mode_misrc,
                                              bool ddd_clockgen_mode,
                                              int tier,
                                              bool player,
-                                             bool sdr)
+                                             bool sdr,
+                                             bool test_gen)
 {
     // An RTL-SDR has a fixed I/Q mapping (CH1 = I, CH2 = Q); the MISRC /
     // HSDAOH A/B swap does not apply (harrypm 2026-11-27: "MODE should say
@@ -6485,6 +6541,10 @@ static const char *gui_ui_toolbar_mode_label(bool mode_misrc,
     // The playback device is a player, not a capture mode (harrypm
     // 2026-11-19: "mode selector should say Player ... in player mode").
     if (player) return tier >= GUI_UI_TOOLBAR_TIER_TINY ? "Play" : "Player";
+    // The Test Gen device is its own mode, not a MISRC / HSDAOH capture
+    // (harrypm 2026-11-30: "stock capture mode sould be mode MISRC and mode
+    // Should be Test Gen in test mode").
+    if (test_gen) return tier >= GUI_UI_TOOLBAR_TIER_TINY ? "Gen" : "Test Gen";
     if (tier >= GUI_UI_TOOLBAR_TIER_TINY) {
         if (cxadc_mode) {
             return cxadc_clockgen_mode
@@ -6520,6 +6580,24 @@ static const char *gui_ui_toolbar_mode_label(bool mode_misrc,
         return ddd_clockgen_mode ? "Mode: DdD Clockgen" : "Mode: DdD";
     }
     return mode_misrc ? "Mode: MISRC" : "Mode: HSDAOH";
+}
+
+// Player Link toggle in the toolbar (harrypm 2026-11-30: "Put file link
+// control in the top bar in player mode not in the setting tab"). The
+// width is the wider of both states so toggling never re-tiers the bar.
+static const char *gui_ui_player_link_label(bool separate, int tier)
+{
+    if (tier >= GUI_UI_TOOLBAR_TIER_TINY) return separate ? "Sep" : "Sync";
+    if (tier >= GUI_UI_TOOLBAR_TIER_VERY_NARROW) return separate ? "Separate" : "Synced";
+    return separate ? "Link: Separate" : "Link: Synced";
+}
+
+static int gui_ui_player_link_width(gui_app_t *app, int tier, int text_size)
+{
+    if (!gui_ui_selected_device_is_playback(app)) return 0;
+    int a = gui_ui_measure_button_width(app, gui_ui_player_link_label(true, tier), text_size, 6, 16, 0, 400);
+    int b = gui_ui_measure_button_width(app, gui_ui_player_link_label(false, tier), text_size, 6, 16, 0, 400);
+    return a > b ? a : b;
 }
 
 static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
@@ -6632,7 +6710,8 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                                                ddd_clockgen_mode,
                                                                tier,
             gui_ui_selected_device_is_playback(app),
-            gui_ui_selected_device_is_sdr(app));
+            gui_ui_selected_device_is_sdr(app),
+            gui_ui_selected_device_is_test_gen(app));
             int mode_w = gui_ui_measure_button_width(app,
                                                      tier_label,
                                                      p.text_size,
@@ -6643,8 +6722,9 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
             int dev_label_w = p.show_device_label
                 ? gui_ui_measure_button_width(app, "Device:", p.text_size, 0, 0, 0, 200)
                 : 0;
+            const int link_w = gui_ui_player_link_width(app, tier, p.text_size);
             int tier_required = gui_ui_toolbar_required_width(&p, dev_label_w,
-                p.dd_min_width, mode_w, toolbar_compact);
+                p.dd_min_width, mode_w + (link_w > 0 ? link_w + p.gap : 0), toolbar_compact);
             if (toolbar_compact && tier_required > toolbar_width) {
                 int min_connect_width = gui_ui_toolbar_connection_width(app, true,
                     control_capturing, p.text_size);
@@ -6750,7 +6830,8 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                                        ddd_clockgen_mode,
                                                        chosen_tier,
             gui_ui_selected_device_is_playback(app),
-            gui_ui_selected_device_is_sdr(app));
+            gui_ui_selected_device_is_sdr(app),
+            gui_ui_selected_device_is_test_gen(app));
     int mode_toggle_width = gui_ui_measure_button_width(app,
                                                         mode_label,
                                                         toolbar_text_size,
@@ -6758,10 +6839,13 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                                         16,
                                                         mode_toggle_min_width,
                                                         mode_toggle_max_width);
+    const int link_toggle_width = gui_ui_player_link_width(app, chosen_tier, toolbar_text_size);
+    const bool link_separate = link_toggle_width > 0 && gui_playback_get_link_separate(app);
+    const char *link_label = gui_ui_player_link_label(link_separate, chosen_tier);
     if (toolbar_two_rows && toolbar_tiny) {
-        int secondary_gaps = toolbar_gap * (mode_toggle_width > 0 ? 5 : 4);
+        int secondary_gaps = toolbar_gap * ((mode_toggle_width > 0 ? 5 : 4) + (link_toggle_width > 0 ? 1 : 0));
         int secondary_width = toolbar_padding_h * 2 + secondary_gaps +
-            connect_button_width + mode_toggle_width +
+            connect_button_width + mode_toggle_width + link_toggle_width +
             audio_mon_width + audio_ch_width + audio_bars_panel_width;
         if (secondary_width > toolbar_width) {
             // At the minimum viewport, give the complete connection caption
@@ -6776,7 +6860,8 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                 toolbar_audio_channel_label(app, cxadc_mode, true),
                 toolbar_text_size, 4, 0, 32, audio_ch_width);
             int meter_space = toolbar_width - toolbar_padding_h * 2 - secondary_gaps -
-                connect_button_width - mode_toggle_width - audio_mon_width - audio_ch_width;
+                connect_button_width - mode_toggle_width - link_toggle_width -
+                audio_mon_width - audio_ch_width;
             audio_meter_col_width = gui_ui_clamp_int(
                 (meter_space - 8 - audio_meter_gap * 3) / 4, 8, audio_meter_col_width);
             audio_meter_width = audio_meter_col_width - 4;
@@ -6873,7 +6958,10 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                             mode_toggle_width,
                                             mode_bg,
                                             mode_fg,
-                                            mode_label);
+                                            mode_label,
+                                            link_toggle_width,
+                                            link_separate,
+                                            link_label);
         }
 
         // Spacer
@@ -7017,7 +7105,10 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                                 mode_toggle_width,
                                                 mode_bg,
                                                 mode_fg,
-                                                mode_label);
+                                                mode_label,
+                                                link_toggle_width,
+                                                link_separate,
+                                                link_label);
 
                 CLAY(CLAY_ID("ToolbarSecondarySpacer"), {
                     .layout = {
@@ -10919,6 +11010,16 @@ void gui_handle_interactions(gui_app_t *app) {
                 gui_ui_set_click_consumed();
                 return;
             }
+            if (Clay_PointerOver(CLAY_ID("LevelAutostopChannel")) && app->settings.level_autostop_enabled) {
+                s_record_limit_timecode_edit = false;
+                app->settings.level_autostop_channel = app->settings.level_autostop_channel == 1 ? 0 : 1;
+                gui_settings_save(&app->settings);
+                gui_app_set_status(app, app->settings.level_autostop_channel == 1
+                    ? "Level autostop triggers on CH B"
+                    : "Level autostop triggers on CH A");
+                gui_ui_set_click_consumed();
+                return;
+            }
             if (Clay_PointerOver(CLAY_ID("LevelAutostopLevelField"))) {
                 s_record_limit_timecode_edit = false;
                 gui_ui_begin_text_edit(app, UI_TEXT_FIELD_LEVEL_AUTOSTOP_LEVEL, CLAY_ID("LevelAutostopLevelField"), 6.0f, 6.0f);
@@ -11065,6 +11166,18 @@ void gui_handle_interactions(gui_app_t *app) {
                     ? "CH B length is unknown; seeking unavailable"
                     : "No playback file loaded for CH B");
             }
+            gui_ui_set_click_consumed();
+            return;
+        }
+        // Player link mode (toolbar, player mode): Synced = shared transport,
+        // Separate = per-file transport (user request 2026-11-03; moved from
+        // Settings to the toolbar 2026-11-30). Scrub stays per-timeline.
+        if (gui_ui_selected_device_is_playback(app) &&
+            Clay_PointerOver(CLAY_ID("PlaybackLinkToggle"))) {
+            bool sep = !gui_playback_get_link_separate(app);
+            gui_playback_set_link_separate(app, sep);
+            gui_app_set_status(app, sep ? "Player link: Separate (per-file transport)"
+                                        : "Player link: Synced (shared transport)");
             gui_ui_set_click_consumed();
             return;
         }
@@ -11838,15 +11951,6 @@ void gui_handle_interactions(gui_app_t *app) {
 #endif // ENABLE_RTLSDR
 
             // Auto naming controls
-#if defined(_WIN32)
-            if (Clay_PointerOver(CLAY_ID("ToggleTitleBarApp"))) {
-                app->settings.titlebar_app = !app->settings.titlebar_app;
-                gui_win32_caption_enable(app->settings.titlebar_app);
-                gui_settings_save(&app->settings);
-                gui_ui_set_click_consumed();
-                return;
-            }
-#endif
             if (Clay_PointerOver(CLAY_ID("ToggleAutoNames"))) {
                 app->settings.auto_names_enabled = !app->settings.auto_names_enabled;
                 if (!app->settings.output_base_name[0]) {
@@ -12129,16 +12233,6 @@ void gui_handle_interactions(gui_app_t *app) {
             if (Clay_PointerOver(CLAY_ID("PlaybackFileClearAudio"))) {
                 app->settings.playback_audio_file[0] = '\0';
                 gui_settings_save(&app->settings);
-                gui_ui_set_click_consumed();
-            }
-            // Player link mode: Synced = shared transport, Separate = per-file
-            // transport (user request 2026-11-03). Scrub stays per-timeline in
-            // both modes (the timeline rows are per channel).
-            if (Clay_PointerOver(CLAY_ID("PlaybackLinkToggle"))) {
-                bool sep = !gui_playback_get_link_separate(app);
-                gui_playback_set_link_separate(app, sep);
-                gui_app_set_status(app, sep ? "Player link: Separate (per-file transport)"
-                                            : "Player link: Synced (shared transport)");
                 gui_ui_set_click_consumed();
             }
         }
