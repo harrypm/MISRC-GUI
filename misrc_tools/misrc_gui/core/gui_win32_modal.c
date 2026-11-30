@@ -130,6 +130,32 @@ static void gui_win32_snap_track_cursor(void)
     }
 }
 
+// Dark title bar (harrypm 2026-11-30: "fix top bar theme to darkmode for
+// windows"): the app is dark-themed, but Windows draws the caption in the
+// light system theme. DWMWA_USE_IMMERSIVE_DARK_MODE is 20 from Windows 10
+// 20H1 and 19 on 1809..1909; older builds reject both and keep the light
+// bar. dwmapi.dll is loaded at runtime so the link line does not change.
+// SWP_FRAMECHANGED repaints a caption that is already on screen.
+typedef HRESULT (WINAPI *gui_dwm_set_attr_fn)(HWND, DWORD, LPCVOID, DWORD);
+
+static void gui_win32_dark_title_bar(HWND hwnd)
+{
+    static gui_dwm_set_attr_fn set_attr = NULL;
+    static bool loaded = false;
+    if (!hwnd) return;
+    if (!loaded) {
+        loaded = true;
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm) set_attr = (gui_dwm_set_attr_fn)(VOID *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    }
+    if (!set_attr) return;
+    BOOL on = TRUE;
+    if (FAILED(set_attr(hwnd, 20, &on, sizeof(on))) &&
+        FAILED(set_attr(hwnd, 19, &on, sizeof(on)))) return;
+    SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 // Extra windows (pop-out panels): only the render timer, no snap logic.
 #define GUI_WIN32_MODAL_EXTRA 8
 static struct { HWND hwnd; WNDPROC orig; bool in_loop; } s_extra[GUI_WIN32_MODAL_EXTRA];
@@ -164,6 +190,7 @@ bool gui_win32_modal_attach_window(void *window)
 {
     HWND hwnd = (HWND)window;
     if (!hwnd) return false;
+    gui_win32_dark_title_bar(hwnd);
     int free_slot = -1;
     for (int i = 0; i < GUI_WIN32_MODAL_EXTRA; i++) {
         if (s_extra[i].hwnd == hwnd) return true;
@@ -354,6 +381,7 @@ bool gui_win32_modal_install(void)
     HWND hwnd = (HWND)GetWindowHandle();
     if (!hwnd) return false;
     if (s_hwnd == hwnd) return true;    // already installed
+    gui_win32_dark_title_bar(hwnd);
     s_orig_proc = (WNDPROC)(VOID *)SetWindowLongPtrW(
         hwnd, GWLP_WNDPROC, (LONG_PTR)(VOID *)gui_win32_modal_proc);
     if (!s_orig_proc) return false;
