@@ -69,6 +69,22 @@ Interface 4 - HIDDevice
 </details>
 
 <details closed>
+<summary>Install Linux (udev device permissions)</summary>
+<br>
+
+For `misrc_capture` and the GUI to open the MS2130 or MS2131 over libusb without root, the device needs the hsdaoh udev rule. The AppImage installs `71-hsdaoh.rules` automatically on first GUI launch (one-time password prompt; opt out with `MISRC_GUI_NO_UDEV=1`). For source builds, `scripts/build-deps-unix.sh` installs it when it can, or run it manually:
+
+```bash
+sudo install -m 0644 third_party/hsdaoh/71-hsdaoh.rules /etc/udev/rules.d/71-hsdaoh.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Verify with `misrc_capture --devices` (the MS2130 should be listed), then reconnect the device if it was plugged in before the rule was installed.
+
+</details>
+
+<details closed>
 <summary>Linux CXADC/Clockgen Setup</summary>
 <br>
 
@@ -550,6 +566,20 @@ Capture stability CI (requires a capture device or skips timed capture):
 ```bash
 bash misrc_tools/test/capture_stability_ci.sh misrc_gui misrc_extract /tmp/ci-artifacts
 ```
+
+</details>
+
+## Troubleshooting
+
+<details closed>
+<summary>Window never opens on ARM SBCs (RockPro64, Raspberry Pi, Panfrost/Mali/V3D)</summary>
+<br>
+
+If the app exits immediately and the console shows `GLFW: Error: 65543 ... GLX: Failed to create context: GLXBadFBConfig`, the board's GPU driver cannot supply the requested desktop OpenGL context (many ARM SBC drivers cap desktop GL below 3.3). The GUI handles this automatically: the first launch attempt is supervised, and if the GL context cannot be created the app restarts itself once with software rendering (Mesa llvmpipe). Affected boards run fine, just with CPU-rendered frames. Related knobs:
+
+- `MISRC_GL_RESCUE_ACTIVE=1` - skip the supervised first attempt (disables the automatic retry).
+- `LIBGL_ALWAYS_SOFTWARE=1` - force software OpenGL yourself, any time.
+- AppImage arm64 builds now compile raylib at OpenGL 2.1 to match the GUI's ARM64 shader path (same selection as source builds in `scripts/build-deps-unix.sh`).
 
 </details>
 

@@ -176,5 +176,26 @@ log "hsdaoh: $(pkg-config --modversion hsdaoh)"
 log "raylib: $(pkg-config --modversion raylib) (built vendored with internal GLFW)"
 log "fftw3f: $(pkg-config --modversion fftw3f)"
 
+# --- udev rules for MS2130/MS2131 (libusb access without root) ------------
+# The AppImage's AppRun installs these on first GUI launch; for source builds
+# install them here when elevation is available, otherwise print the command.
+# Never fatal.
+HS_UDEV_SRC="$REPO_ROOT/third_party/hsdaoh/71-hsdaoh.rules"
+HS_UDEV_DST="/etc/udev/rules.d/71-hsdaoh.rules"
+if [ -f "$HS_UDEV_SRC" ] && { [ ! -f "$HS_UDEV_DST" ] || ! cmp -s "$HS_UDEV_SRC" "$HS_UDEV_DST"; }; then
+  if [ "$(id -u)" -eq 0 ] && install -m 0644 "$HS_UDEV_SRC" "$HS_UDEV_DST" 2>/dev/null; then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger 2>/dev/null || true
+    log "udev rules installed to $HS_UDEV_DST"
+  elif sudo -n install -m 0644 "$HS_UDEV_SRC" "$HS_UDEV_DST" 2>/dev/null; then
+    sudo -n udevadm control --reload-rules 2>/dev/null || true
+    sudo -n udevadm trigger 2>/dev/null || true
+    log "udev rules installed to $HS_UDEV_DST (sudo)"
+  else
+    log "NOTE: MS2130/MS2131 capture devices need udev rules; run once:"
+    log "  sudo install -m 0644 $HS_UDEV_SRC $HS_UDEV_DST && sudo udevadm control --reload-rules && sudo udevadm trigger"
+  fi
+fi
+
 compute_stamp > "$stamp_file"
 log "OK: deps installed to $DEPS_PREFIX"

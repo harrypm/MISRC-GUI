@@ -302,6 +302,10 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
         state->sync.in_order_cnt = 0;
         if (state->sync.stream_synced) {
             result.sync_result = FRAME_SYNC_MISSED;
+            /* Remember the expected value this check actually compared
+             * against, so reports print the real gap instead of a value
+             * re-derived after last_frame_cnt was updated. */
+            state->sync.last_miss_expected = expected;
             /* A framecounter gap breaks CRC and idle running-state continuity.
              * Re-prime validators and suppress line-error counting for this frame. */
             frame_crc_init(&state->crc);
@@ -309,6 +313,10 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
             state->line_validation_reprime_frames = 1;
         }
     }
+
+    /* Debug: record arrival order of non-duplicate counters. */
+    state->sync.recent_fcnt[state->sync.recent_fcnt_count % 8] = meta->framecounter;
+    state->sync.recent_fcnt_count++;
 
     state->sync.last_frame_cnt = meta->framecounter;
     suppress_line_errors = (state->line_validation_reprime_frames > 0);

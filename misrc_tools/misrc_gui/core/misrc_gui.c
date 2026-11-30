@@ -24,6 +24,12 @@
 #include "../assets/misrc_icon_png_data.h"
 #include "../assets/space_mono_font_data.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <stdio.h>             // fprintf (GPU rescue supervisor)
+#include <sys/wait.h>          // waitpid (GPU rescue supervisor)
+#include <time.h>              // nanosleep (GPU rescue supervisor)
+#include <unistd.h>            // fork, execv (GPU rescue supervisor)
+#endif
 #include "gui_app.h"
 #include "gui_updater.h"
 #if !defined(__ANDROID__)
@@ -1765,8 +1771,55 @@ int main(int argc, char **argv) {
     // Capture limit should not persist across relaunches.
     app.settings.capture_limit_seconds = 0;
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* GPU rescue: several ARM SBC GPU drivers (Panfrost/Mali, Pi-class V3D)
+     * cannot provide the desktop OpenGL context raylib requests, and raylib
+     * 5.5 dies inside InitWindow() on GLFW error 65543 (GLXBadFBConfig)
+     * before control returns, so the failure cannot be detected after the
+     * call. Supervise the first attempt in a forked child instead: if it
+     * exits nonzero within the grace window, re-exec once with llvmpipe
+     * software rendering and MSAA disabled (see window_flags below). The
+     * MISRC_GL_RESCUE_ACTIVE env guard prevents retry loops, and the
+     * supervisor exits 0 once the child survives early init, so healthy
+     * systems only lose this short-lived parent process. */
+    if (getenv("DISPLAY") != NULL && getenv("MISRC_GL_RESCUE_ACTIVE") == NULL)
+    {
+        pid_t rescue_child = fork();
+        if (rescue_child > 0)
+        {
+            int rescue_status = 0;
+            bool rescue_dead = false;
+            for (int rescue_waited_ms = 0; rescue_waited_ms < 2000; rescue_waited_ms += 50)
+            {
+                if (waitpid(rescue_child, &rescue_status, WNOHANG) == rescue_child)
+                {
+                    rescue_dead = true;
+                    break;
+                }
+                const struct timespec rescue_nap = { .tv_sec = 0, .tv_nsec = 50000000 };
+                nanosleep(&rescue_nap, NULL);
+            }
+            if (rescue_dead && rescue_status != 0)
+            {
+                fprintf(stderr, "misrc_gui: hardware OpenGL unavailable - retrying with software rendering\n");
+                setenv("MISRC_GL_RESCUE_ACTIVE", "1", 1);
+                setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+                execv("/proc/self/exe", argv);
+                fprintf(stderr, "misrc_gui: GPU rescue re-exec failed\n");
+                _exit(127);
+            }
+            _exit(0);
+        }
+        /* Child (or failed fork) falls through to the real init below. */
+    }
+#endif
+
     // Initialize raylib window
-    unsigned int window_flags = FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT;
+    unsigned int window_flags = FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT;
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (getenv("MISRC_GL_RESCUE_ACTIVE") == NULL)
+#endif
+        window_flags |= FLAG_MSAA_4X_HINT;
     SetConfigFlags(window_flags);
     // Keep defaults usable while fitting common laptop screens.
     const int default_window_width = 1425;

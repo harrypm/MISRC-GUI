@@ -147,8 +147,18 @@ build_native() {
     fi
   done
 
+  # Match build-deps-unix.sh: Pi 5/V3D and other Linux ARM64 boards need the
+  # OpenGL 2.1 path. The GUI meson build defines GRAPHICS_API_OPENGL_21 on
+  # linux/aarch64; raylib must be built to match or window creation fails at
+  # runtime (GLFW 65543 GLXBadFBConfig on Panfrost/Mali/V3D drivers).
+  RAYLIB_OPENGL_VERSION="${RAYLIB_OPENGL_VERSION:-3.3}"
+  if [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; then
+    RAYLIB_OPENGL_VERSION="2.1"
+  fi
+
   cmake -S "$DEPS_SRC_DIR/raylib" -B "$DEPS_SRC_DIR/raylib/build" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DOPENGL_VERSION="$RAYLIB_OPENGL_VERSION" \
     -DBUILD_EXAMPLES=OFF \
     -DBUILD_GAMES=OFF \
     -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
@@ -199,6 +209,12 @@ build_native() {
   # ~/.local/share/applications only; it never writes ~/Desktop.
   install -m 0755 "$REPO_ROOT/assets/appimage/AppRun" "$appdir/AppRun"
   install -m 0644 "$REPO_ROOT/assets/appimage/misrc_gui.desktop" "$appdir/misrc_gui.desktop"
+
+  # udev rules for the MS2130/MS2131 sticks: bundled here, installed
+  # system-wide by AppRun on first GUI launch (one-time elevation) so libusb
+  # can open the devices without root.
+  mkdir -p "$appdir/usr/share/misrc"
+  install -m 0644 "$REPO_ROOT/third_party/hsdaoh/71-hsdaoh.rules" "$appdir/usr/share/misrc/71-hsdaoh.rules"
 
   local icon_src="$REPO_ROOT/assets/Icons/MISRC_Icon.png"
   [[ -f "$icon_src" ]] || fail "Icon not found: $icon_src"

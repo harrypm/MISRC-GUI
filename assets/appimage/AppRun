@@ -134,6 +134,34 @@ misrc_gui_create_desktop_icon() {
     return 0
 }
 
+# Install the MS2130/MS2131 udev rules system-wide so libusb/hsdaoh can open
+# the capture sticks without root (71-hsdaoh.rules, bundled at
+# usr/share/misrc/). One-time: skipped when the installed copy already
+# matches. Elevation order: already root, pkexec (desktop prompt), sudo with
+# a terminal, passwordless sudo; otherwise the exact command is printed.
+# Opt out with MISRC_GUI_NO_UDEV=1 (mirrors MISRC_GUI_NO_INTEGRATION).
+misrc_gui_udev_rules() {
+    [ -z "${MISRC_GUI_NO_UDEV:-}" ] || return 0
+    local src="${HERE}/usr/share/misrc/71-hsdaoh.rules"
+    local dst="/etc/udev/rules.d/71-hsdaoh.rules"
+    [ -f "${src}" ] || return 0
+    if [ -f "${dst}" ] && cmp -s "${src}" "${dst}"; then return 0; fi
+    local install_cmd="install -m 0644 '${src}' '${dst}' && udevadm control --reload-rules && udevadm trigger"
+    if [ "$(id -u)" -eq 0 ] && sh -c "${install_cmd}" >/dev/null 2>&1; then
+        echo "MISRC GUI: udev rules installed to ${dst}" >&2
+    elif command -v pkexec >/dev/null 2>&1 && pkexec sh -c "${install_cmd}" >/dev/null 2>&1; then
+        echo "MISRC GUI: udev rules installed to ${dst} (pkexec)" >&2
+    elif [ -t 0 ] && sudo sh -c "${install_cmd}" >/dev/null 2>&1; then
+        echo "MISRC GUI: udev rules installed to ${dst} (sudo)" >&2
+    elif sudo -n sh -c "${install_cmd}" >/dev/null 2>&1; then
+        echo "MISRC GUI: udev rules installed to ${dst} (passwordless sudo)" >&2
+    else
+        echo "MISRC GUI: capture devices need udev rules; install once with:" >&2
+        echo "  sudo install -m 0644 '${src}' '${dst}' && sudo udevadm control --reload-rules && sudo udevadm trigger" >&2
+    fi
+    return 0
+}
+
 if [ "${1:-}" = "--create-shortcut" ]; then
     if ! misrc_gui_integrate force; then
         echo "MISRC GUI: --create-shortcut needs to run from the AppImage file itself" >&2
@@ -157,6 +185,7 @@ esac
 
 if misrc_gui_is_gui_launch "$@"; then
     misrc_gui_integrate || true
+    misrc_gui_udev_rules || true
 fi
 
 exec "${HERE}/usr/bin/misrc_gui" "$@"

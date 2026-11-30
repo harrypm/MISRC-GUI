@@ -56,6 +56,9 @@ typedef struct {
     unsigned int in_order_cnt;  /* Consecutive in-order frames */
     bool stream_synced;         /* True when synchronized */
     unsigned int non_sync_cnt;  /* Frames received without sync */
+    uint16_t last_miss_expected;      /* Expected counter at the last miss (pre-update value) */
+    uint16_t recent_fcnt[8];          /* Debug: last 8 non-duplicate counters in arrival order */
+    unsigned int recent_fcnt_count;   /* Debug: total pushes; ring position = count % 8 */
 } frame_sync_state_t;
 
 /* Initialize frame sync state */

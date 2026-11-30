@@ -434,20 +434,6 @@ void gui_capture_request_dropout_stop(gui_app_t *app, gui_dropout_reason_t reaso
     atomic_store(&app->dropout_stop_requested, true);
 }
 
-// Request a capture stop unconditionally, bypassing the stop_on_dropout
-// toggle. Used for frame-level errors that are always dropout-worthy
-// (parser frame-error bursts and persistent missed-frame bursts) so they
-// halt capture even when the user has not enabled stop-on-dropout. Other
-// dropout events (callback gap, device error, backpressure) keep using
-// the gated gui_capture_request_dropout_stop() helper.
-static void gui_capture_force_dropout_stop(gui_app_t *app, gui_dropout_reason_t reason)
-{
-    if (!app) return;
-    gui_record_mark_source_loss();
-    atomic_store(&app->dropout_stop_reason, (uint32_t)reason);
-    atomic_store(&app->dropout_stop_requested, true);
-}
-
 // Generic SDR live-retune dispatch. Device-agnostic: callers (Demod panel,
 // Settings UI) call this without knowing which SDR backend is active.
 // Dispatches to the active SDR backend's set-frequency and persists the value.
@@ -882,12 +868,13 @@ static void gui_sync_event_cb(void *user_ctx, frame_sync_result_t result,
                 atomic_fetch_add(&app->missed_frame_count, 1);
                 s_capture_missed_burst_reported = true;
                 // Log as ERROR (not WARN) so the burst increments
-                // system_error_count + error_count via gui_record_log_capture_event,
-                // and force a dropout stop so missed-frame bursts always halt
-                // capture regardless of the stop_on_dropout toggle.
+                // system_error_count + error_count via gui_record_log_capture_event.
+                // Report-and-continue: the stop request goes through the
+                // stop_on_dropout toggle, so users who disabled stop-on-dropout
+                // keep capturing while the errors stream into the log.
                 gui_record_log_capture_event(app, "ERROR", "Persistent missed-frame burst detected",
                                              GUI_ERROR_CLASS_SYSTEM, 1);
-                gui_capture_force_dropout_stop(app, GUI_DROPOUT_MISSED_FRAME);
+                gui_capture_request_dropout_stop(app, GUI_DROPOUT_MISSED_FRAME);
             }
             break;
         case FRAME_SYNC_ACQUIRED:
@@ -1035,12 +1022,12 @@ void gui_capture_callback(void *data_info_ptr) {
             fprintf(stderr, "[CB] %d frame errors, %u frames since last error\n",
                     result.error_count, s_capture_handler.frame_state.frames_since_error);
         }
-        // Frame errors are always dropout-worthy: force a stop regardless of
-        // the stop_on_dropout toggle so parser frame-error bursts always halt
-        // capture (the user explicitly wants frame errors to count and stop).
+        // Frame-error bursts report-and-continue: errors are logged and
+        // counted, and the stop request honors the stop_on_dropout toggle
+        // so users who disabled stop-on-dropout keep capturing.
         // Tolerated CRC-only frames (report_errors == false) are still not
         // counted/dropped, per the MISRC frame-mode tolerated-frame rule.
-        gui_capture_force_dropout_stop(app, GUI_DROPOUT_FRAME_ERROR);
+        gui_capture_request_dropout_stop(app, GUI_DROPOUT_FRAME_ERROR);
         return;  // Discard frame with errors
     }
 
@@ -1497,7 +1484,6 @@ void gui_app_enumerate_devices(gui_app_t *app) {
     atomic_fetch_add(&app->net_device_catalogue_generation, 1u);
 #endif
     app->device_count = 0;
-    fprintf(stderr, "[GUI] enumerate_devices: count=%d\n", app->device_count); //debugging
     // Use shared device enumeration (hsdaoh + simple_capture + optionally FX3)
     misrc_device_list_t devices;
     misrc_device_list_init(&devices);
@@ -1517,6 +1503,8 @@ void gui_app_enumerate_devices(gui_app_t *app) {
 #endif
         return;
     }
+
+    fprintf(stderr, "[GUI] enumerate_devices: found %d\n", count); //debugging
 
 #ifdef ENABLE_DDD
     bool ddd_device_added = false;

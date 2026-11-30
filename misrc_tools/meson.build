@@ -113,6 +113,13 @@ if host_system == 'darwin'
   cflags += ['-D_DARWIN_C_SOURCE']
 endif
 
+if host_system == 'linux'
+  # Expose GNU extensions (cpu_set_t / CPU_* macros, sched_setaffinity,
+  # pthread_attr_setaffinity_np) used by the big.LITTLE thread affinity
+  # path in common/threading.h.
+  cflags += ['-D_GNU_SOURCE']
+endif
+
 if host_system != 'windows' and host_system != 'cygwin'
   # Expose POSIX APIs like clock_gettime/nanosleep and types like ssize_t.
   cflags += ['-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE']

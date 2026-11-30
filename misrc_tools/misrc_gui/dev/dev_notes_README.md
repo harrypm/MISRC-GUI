@@ -61,6 +61,18 @@
   (limits.conf rtprio / CAP_SYS_NICE) or whether the GUI should stop trying.
   Never use whole-process chrt SCHED_FIFO (2026-11-29: the app never syncs).
 
+### arm64 patch merged to main (cfb8f29 rebased)
+
+- harrypm 2026-11-30: "pull from the rockpro, rebase push and merge into main".
+  Committed on the board (branch arm64-gui-open-fix), fetched over SSH,
+  rebased onto 6fdd537 (no-op). Windows build OK, suite 65/66 (update_cli),
+  Windows GUI opens (GPU path).
+- README.md approval (HARD RULE, readme_hands_off_rules.md): harrypm saw the
+  exact README hunks and approved them with one change: "text info should be
+  in a dropdwon". Both additions ship as <details> dropdowns: "Install Linux
+  (udev device permissions)" and, under ## Troubleshooting, "Window never
+  opens on ARM SBCs".
+
 ### Rebuild on 8279d77 (13:11-13:18)
 
 - Board repo fast-forwarded e458dd3 -> 8279d77; the uncommitted arm64 patch
