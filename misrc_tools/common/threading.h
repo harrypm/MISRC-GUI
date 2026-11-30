@@ -140,6 +140,16 @@
   #include <dirent.h>
   #include <sys/syscall.h>
 #endif
+/* Big.LITTLE thread pinning (common/threading.h users): needs glibc's GNU
+ * affinity API (cpu_set_t / CPU_SET, sched_setaffinity,
+ * pthread_attr_setaffinity_np). meson defines _GNU_SOURCE on Linux; a
+ * compile without it (CI guard harnesses) or Android bionic (no
+ * pthread_attr_setaffinity_np) keeps the default affinity. */
+#if defined(__linux__) && !defined(__ANDROID__) && defined(CPU_SET)
+#define MISRC_THRD_BIG_CORE_AFFINITY 1
+#else
+#define MISRC_THRD_BIG_CORE_AFFINITY 0
+#endif
 
   typedef pthread_t thrd_t;
 
@@ -163,7 +173,7 @@
   #define THRD_PRIORITY_ABOVE     1
   #define THRD_PRIORITY_HIGH      2
   #define THRD_PRIORITY_CRITICAL  3
-#if defined(__linux__)
+#if MISRC_THRD_BIG_CORE_AFFINITY
 /* Detect the big CPU cluster once: the CPUs with the highest max frequency
  * (e.g. RK3399 A72s). Returns the cluster size, or 0 when the SoC is
  * symmetric or detection fails, in which case callers keep the default
@@ -251,7 +261,7 @@ static inline int thrd_big_core_mask(cpu_set_t *mask) {
     (void)pthread_attr_destroy(&attr);
     return rc;
 #else
-#if defined(__linux__)
+#if MISRC_THRD_BIG_CORE_AFFINITY
     /* Linux big.LITTLE: mirror the Apple Silicon QoS work - pin ABOVE+
      * threads to the big cluster at creation. No privileges required. */
     pthread_attr_t attr;
@@ -670,7 +680,7 @@ static inline int thrd_big_core_mask(cpu_set_t *mask) {
       thrd_log_priority_failure_once("Thread QoS", priority, qos_rc, 0);
     }
 #endif
-#if defined(__linux__)
+#if MISRC_THRD_BIG_CORE_AFFINITY
     /* Linux big.LITTLE: the capture hot path (USB callback, ringbuffer
      * writer, parser) spends most wall time blocked, so energy-aware
      * schedulers migrate it to the little cluster - the same failure the
