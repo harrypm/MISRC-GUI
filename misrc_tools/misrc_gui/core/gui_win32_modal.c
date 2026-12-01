@@ -42,6 +42,7 @@
 #undef CloseWindow
 
 #include "gui_win32_modal.h"
+#include "gui_caption_logic.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -312,18 +313,18 @@ static bool gui_win32_caption_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LR
     }
     if (msg == WM_NCHITTEST) {
         LRESULT hit = CallWindowProcW(s_orig_proc, hwnd, msg, wp, lp);
-        if (hit != HTCLIENT) { *out = hit; return true; }
         POINT pt = { (SHORT)LOWORD(lp), (SHORT)HIWORD(lp) };
         ScreenToClient(hwnd, &pt);
         RECT rc; GetClientRect(hwnd, &rc);
-        const int border = gui_win32_frame_px(hwnd);
-        if (!IsZoomed(hwnd) && pt.y < border) {
-            *out = pt.x < border * 2 ? HTTOPLEFT
-                 : pt.x >= rc.right - border * 2 ? HTTOPRIGHT : HTTOP;
-            return true;
+        switch (gui_caption_hit(hit == HTCLIENT, pt.x, pt.y, rc.right, gui_win32_frame_px(hwnd),
+                                IsZoomed(hwnd) != 0, s_caption_h_px, s_caption_buttons_x0)) {
+            case GUI_CAPTION_HIT_CLIENT:   *out = HTCLIENT; break;
+            case GUI_CAPTION_HIT_CAPTION:  *out = HTCAPTION; break;
+            case GUI_CAPTION_HIT_TOP:      *out = HTTOP; break;
+            case GUI_CAPTION_HIT_TOPLEFT:  *out = HTTOPLEFT; break;
+            case GUI_CAPTION_HIT_TOPRIGHT: *out = HTTOPRIGHT; break;
+            default:                       *out = hit; break;
         }
-        if (pt.y < s_caption_h_px && pt.x < s_caption_buttons_x0) { *out = HTCAPTION; return true; }
-        *out = HTCLIENT;
         return true;
     }
     return false;

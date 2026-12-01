@@ -912,6 +912,14 @@ if raylib_dep.found()
     )
     test('gui_waveform_overlay', waveform_overlay_test)
 
+    # App-drawn title bar decisions (core/gui_caption_logic.h): buttons act on
+    # release (v1.2.8 broke them by acting on the press) + WM_NCHITTEST mapping.
+    caption_logic_test = executable('gui_caption_logic_test',
+      ['test/gui_caption_logic_test.c'],
+      c_args: gui_cflags,
+    )
+    test('gui_caption_logic', caption_logic_test)
+
     fft_label_test = executable('gui_fft_label_test',
       ['test/gui_fft_label_harness.c', 'misrc_gui/ui/gui_chrome_hide.c',
        'misrc_gui/visualization/gui_text.c'],

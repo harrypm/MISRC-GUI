@@ -2538,6 +2538,7 @@ int main(int argc, char **argv) {
 #if defined(__ANDROID__)
         gui_android_viewport_update();
 #endif
+        gui_ui_debug_caption_click_begin();   // MISRC_DEBUG_CAPTION_CLICK
         // Update Clay mouse state
         Vector2 mouse_pos = gui_ui_get_mouse_position();
         Clay_SetPointerState((Clay_Vector2){ mouse_pos.x, mouse_pos.y },
@@ -2854,6 +2855,7 @@ int main(int argc, char **argv) {
 
         // Handle Clay interactions
         gui_handle_interactions(&app);
+        gui_ui_debug_caption_click_end();
         gui_ui_sync_android_keyboard_state();
         if (!was_capturing && app.is_capturing) {
             gui_set_reconnect_target_from_selected(&app, &reconnect_target);

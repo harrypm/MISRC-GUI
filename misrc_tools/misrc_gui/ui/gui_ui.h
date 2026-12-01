@@ -79,6 +79,10 @@ float gui_ui_get_scale_factor(void);
 // publishing the drawn strip to the window hit test (gui_win32_modal.c).
 void gui_ui_set_window_caption(const char *title, Texture2D icon);
 void gui_ui_publish_caption_layout(void);
+// MISRC_DEBUG_CAPTION_CLICK=<min|max|close>@<s>: one simulated title-bar
+// button press (begin before the pointer update, end after interactions).
+void gui_ui_debug_caption_click_begin(void);
+void gui_ui_debug_caption_click_end(void);
 // Physical framebuffer pixels per logical UI unit. This includes both the
 // application zoom and any OS backing scale such as macOS Retina.
 Vector2 gui_ui_get_render_scale(void);
@@ -91,6 +95,8 @@ void gui_ui_set_mouse_override(bool active, Vector2 logical_pos);
 // Pop-out windows: that window's buttons (bit = raylib MouseButton) while
 // the override is active. Panels read buttons through these, not raylib.
 void gui_ui_set_mouse_override_buttons(unsigned down_mask, unsigned pressed_mask);
+void gui_ui_set_mouse_override_released(unsigned released_mask);
+bool gui_ui_mouse_button_released(int button);
 bool gui_ui_mouse_button_pressed(int button);
 bool gui_ui_mouse_button_down(int button);
 

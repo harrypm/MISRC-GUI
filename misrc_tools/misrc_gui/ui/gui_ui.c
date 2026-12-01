@@ -43,6 +43,7 @@
 #include "version.h"
 #include "../visualization/gui_custom_elements.h"
 #include "../core/gui_win32_modal.h"   // app-drawn title bar
+#include "../core/gui_caption_logic.h"  // title-bar click / hit decisions (unit-tested)
 #include "../../common/buffer_manager.h"
 #include "../../common/file_utils.h"
 #ifdef _WIN32
@@ -191,6 +192,17 @@ Vector2 gui_ui_get_render_scale(void)
 static bool s_mouse_override;
 static Vector2 s_mouse_override_pos;
 static unsigned s_override_down, s_override_pressed;   // bit = raylib MouseButton
+static unsigned s_override_released;                  // (title-bar debug click only)
+void gui_ui_set_mouse_override_released(unsigned released_mask)
+{
+    s_override_released = released_mask;
+}
+
+bool gui_ui_mouse_button_released(int button)
+{
+    if (s_mouse_override) return button >= 0 && button < 8 && ((s_override_released >> button) & 1u);
+    return IsMouseButtonReleased(button);
+}
 void gui_ui_set_mouse_override_buttons(unsigned down_mask, unsigned pressed_mask)
 {
     s_override_down = down_mask;
@@ -3632,6 +3644,59 @@ static void gui_ui_render_caption(void)
             }
         }
     }
+}
+
+// Diagnostics / tests: MISRC_DEBUG_CAPTION_CLICK=<min|max|close>@<seconds>
+// clicks (press frame, then release frame) that title-bar button once
+// through the normal click path (the
+// pop-out mouse override: logical position + pressed mask), with no OS
+// input. begin() runs before the pointer update, end() after the
+// interactions.
+static int s_caption_debug_state;   // 0 unparsed, 1 armed, 2 pressed, 4 release next, 5 releasing, 3 done
+static Vector2 s_caption_debug_pos;
+void gui_ui_debug_caption_click_begin(void)
+{
+    static int button = -1;
+    static double at = 0.0;
+    if (s_caption_debug_state == 0) {
+        const char *env = getenv("MISRC_DEBUG_CAPTION_CLICK");
+        const char *amp = env ? strchr(env, '@') : NULL;
+        s_caption_debug_state = 3;
+        if (!amp) return;
+        const size_t n = (size_t)(amp - env);
+        button = n == 3 && !strncmp(env, "min", 3) ? 0 : n == 3 && !strncmp(env, "max", 3) ? 1
+               : n == 5 && !strncmp(env, "close", 5) ? 2 : -1;
+        if (button < 0) { fprintf(stderr, "[CAPTION] MISRC_DEBUG_CAPTION_CLICK: use min|max|close@<s>\n"); return; }
+        at = GetTime() + atof(amp + 1);
+        s_caption_debug_state = 1;
+    }
+    if (s_caption_debug_state == 4) {   // second frame: release over the same spot
+        gui_ui_set_mouse_override(true, s_caption_debug_pos);
+        gui_ui_set_mouse_override_buttons(0u, 0u);
+        gui_ui_set_mouse_override_released(1u);
+        s_caption_debug_state = 5;
+        return;
+    }
+    if (s_caption_debug_state != 1 || GetTime() < at) return;
+    static const char *ids[3] = { "TitleBarMin", "TitleBarMax", "TitleBarClose" };
+    Clay_ElementData e = Clay_GetElementData(Clay_GetElementId((Clay_String){ .length = (int32_t)strlen(ids[button]), .chars = ids[button] }));
+    if (!e.found) { fprintf(stderr, "[CAPTION] debug: %s not on screen\n", ids[button]); s_caption_debug_state = 3; return; }
+    const Vector2 at_pos = { e.boundingBox.x + e.boundingBox.width * 0.5f, e.boundingBox.y + e.boundingBox.height * 0.5f };
+    fprintf(stderr, "[CAPTION] debug press %s at %.0f,%.0f\n", ids[button], at_pos.x, at_pos.y);
+    s_caption_debug_pos = at_pos;
+    gui_ui_set_mouse_override(true, at_pos);
+    gui_ui_set_mouse_override_buttons(1u, 1u);
+    gui_ui_set_mouse_override_released(0u);
+    s_caption_debug_state = 2;
+}
+
+void gui_ui_debug_caption_click_end(void)
+{
+    if (s_caption_debug_state != 2 && s_caption_debug_state != 5) return;
+    gui_ui_set_mouse_override_buttons(0u, 0u);
+    gui_ui_set_mouse_override_released(0u);
+    gui_ui_set_mouse_override(false, (Vector2){ 0 });
+    s_caption_debug_state = s_caption_debug_state == 2 ? 4 : 3;
 }
 
 // After Clay_EndLayout: hand the drawn strip to the window's hit test.
@@ -10411,15 +10476,29 @@ void gui_handle_interactions(gui_app_t *app) {
     }
 
     // Handle clicks
-    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && gui_win32_caption_active()) {
-        const char *caption_ids[3] = { "TitleBarMin", "TitleBarMax", "TitleBarClose" };
+    // Title-bar buttons: arm on press, act on release over the same button
+    // (gui_caption_logic.h; acting on the press was dropped by Windows while
+    // the button-down still held mouse capture - harrypm 2026-12-01).
+    if (gui_win32_caption_active()) {
+        static gui_caption_click_t caption_click = GUI_CAPTION_CLICK_INIT;
+        static const char *caption_ids[3] = { "TitleBarMin", "TitleBarMax", "TitleBarClose" };
+        int over = GUI_CAPTION_BUTTON_NONE;
         for (int i = 0; i < 3; i++) {
-            if (Clay_PointerOver(Clay_GetElementId((Clay_String){ .length = (int32_t)strlen(caption_ids[i]), .chars = caption_ids[i] }))) {
-                gui_dropdown_close_all();
-                gui_win32_caption_command(i);
-                gui_ui_set_click_consumed();
-                return;
-            }
+            if (Clay_PointerOver(Clay_GetElementId((Clay_String){ .length = (int32_t)strlen(caption_ids[i]), .chars = caption_ids[i] }))) over = i;
+        }
+        const bool pressed = gui_ui_mouse_button_pressed(MOUSE_LEFT_BUTTON);
+        const int fire = gui_caption_click_step(&caption_click, pressed,
+                                                gui_ui_mouse_button_released(MOUSE_LEFT_BUTTON), over);
+        if (fire != GUI_CAPTION_BUTTON_NONE) {
+            fprintf(stderr, "[CAPTION] %s\n", caption_ids[fire]);
+            gui_dropdown_close_all();
+            gui_win32_caption_command(fire);
+            gui_ui_set_click_consumed();
+            return;
+        }
+        if (pressed && over != GUI_CAPTION_BUTTON_NONE) {   // armed: nothing else takes this click
+            gui_ui_set_click_consumed();
+            return;
         }
     }
     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
