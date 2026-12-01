@@ -74,15 +74,18 @@ pub fn apply(bus: &mut dyn RegBus, steps: &[Step], level: Level) -> Result<()> {
     Ok(())
 }
 
+/// A flat register file for tests: every 8-bit address holds 256 bytes, unset bytes read 0.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::adv7842::{FrontEnd, Recipe};
+pub(crate) mod mock {
+    use super::RegBus;
+    use anyhow::Result;
     use std::collections::HashMap;
 
     #[derive(Default)]
-    struct MockBus {
-        i2c: HashMap<(u8, u8), u8>,
+    pub struct MockBus {
+        pub i2c: HashMap<(u8, u8), u8>,
+        /// Every write, in order: (address, register, bytes).
+        pub writes: Vec<(u8, u8, Vec<u8>)>,
     }
 
     impl RegBus for MockBus {
@@ -96,12 +99,20 @@ mod tests {
             for (i, &b) in data.iter().enumerate() {
                 self.i2c.insert((dev8, reg.wrapping_add(i as u8)), b);
             }
+            self.writes.push((dev8, reg, data.to_vec()));
             Ok(())
         }
         fn bar0_read(&mut self, _off: u32) -> Result<u32> {
             Ok(0)
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adv7842::{FrontEnd, Recipe};
+    use super::mock::MockBus;
 
     #[test]
     fn apply_keeps_unmasked_bits() {

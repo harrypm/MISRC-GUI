@@ -14,12 +14,11 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Result};
 
 use mwadc_core::adv7842::AA_FC_MHZ;
-use mwadc_core::calib::{Levels, Store};
 use mwadc_core::config::{CaptureConfig, KEYS};
 use mwadc_core::fourcc::Format;
 use mwadc_core::log::{self, Level};
 
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 9;
 
 /// `mwadc_audio_start` flag: deliver the line-in locked to the RF clock (API 4).
 pub const AUDIO_LOCK_RF: u32 = 1;
@@ -34,6 +33,10 @@ pub struct DeviceInfo {
     pub product_id: u16,
     pub serial: [c_char; 32],
     pub product: [c_char; 64],
+    /// API 6: the product, plus "Ch n" for the second channel of a dual card.
+    pub name: [c_char; 64],
+    /// API 6: 1 when the card has an analog line-in.
+    pub line_in: u32,
 }
 
 #[repr(C)]
@@ -58,8 +61,6 @@ pub struct StreamInfo {
     pub frame_bytes: u32,
     pub sample_rate_hz: f64,
     pub field: [Field; 3],
-    pub clamp: i32,
-    pub calibrated: i32,
     pub aa_enable: u32,
     pub aa_mhz: u32,
 }
@@ -73,21 +74,6 @@ pub struct Frame {
     pub start_100ns: i64,
     pub torn: u32,
     pub read_us: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct CalResult {
-    pub adc: u32,
-    pub pin: u32,
-    pub clamp: u32,
-    pub min_code: u32,
-    pub max_code: u32,
-    pub rest: f64,
-    pub tau_s: f64,
-    pub noise_rms: f64,
-    pub centre: u16,
-    pub gain: u16,
 }
 
 #[repr(C)]
@@ -121,7 +107,6 @@ pub struct AudioBlock {
 pub type LogFn = Option<unsafe extern "C" fn(*mut c_void, c_int, *const c_char)>;
 pub type FrameFn = Option<unsafe extern "C" fn(*mut c_void, *const Frame)>;
 pub type AudioFn = Option<unsafe extern "C" fn(*mut c_void, *const AudioBlock)>;
-pub type ProgressFn = Option<unsafe extern "C" fn(*mut c_void, f64, *const f64, *const f64)>;
 
 /// `mwadc_config`
 pub struct Config(CaptureConfig);
@@ -243,7 +228,7 @@ pub extern "C" fn mwadc_config_keys() -> *const c_char {
         .as_ptr()
 }
 
-fn fill_info(cfg: &CaptureConfig, levels: Option<&Levels>, clamp: bool, fe: Option<mwadc_core::adv7842::FrontEnd>) -> Result<StreamInfo> {
+fn fill_info(cfg: &CaptureConfig, fe: Option<mwadc_core::adv7842::FrontEnd>) -> Result<StreamInfo> {
     cfg.validate()?;
     let plan = cfg.plan()?;
     let format = cfg.format;
@@ -251,18 +236,20 @@ fn fill_info(cfg: &CaptureConfig, levels: Option<&Levels>, clamp: bool, fe: Opti
     let cx = plan.pll_div as usize;
     let cy = plan.lines as usize;
     let stride = format.min_stride(cx);
-    let fe = fe.unwrap_or_else(|| cfg.front_end(levels));
+    let fe = fe.unwrap_or_else(|| cfg.front_end());
     let pins = cfg.active_adc();
     let mut info = StreamInfo {
-        format: if format == Format::Y16 { 1 } else { 0 },
+        format: match format {
+            Format::Rgb10 => 0,
+            Format::Y16 => 1,
+            Format::Rgb24 => 2,
+        },
         bytes_per_sample: bps as u32,
         cx: cx as u32,
         cy: cy as u32,
         stride: stride as u32,
         frame_bytes: (stride * cy) as u32,
         sample_rate_hz: plan.sample_rate_hz,
-        clamp: clamp as i32,
-        calibrated: levels.is_some() as i32,
         aa_enable: fe.aa_enable.iter().enumerate().map(|(i, &e)| (e as u32) << i).sum(),
         aa_mhz: AA_FC_MHZ[fe.aa_bw as usize & 15] as u32,
         ..Default::default()
@@ -275,7 +262,8 @@ fn fill_info(cfg: &CaptureConfig, levels: Option<&Levels>, clamp: bool, fe: Opti
                 pin: pins[adc] as u32,
                 lsb: fl.lsb,
                 bits: fl.bits,
-                step: if adc == 0 { 1 } else { 2 },
+                // Output codes (10-bit scale) per ADC step: ADC1/ADC2 carry 9 bits; 8-bit fields 4.
+                step: if fl.bits < 10 { 1 << (10 - fl.bits) } else if adc == 0 { 1 } else { 2 },
                 gain: fe.gain[adc],
                 centre: fe.centre[adc],
             };
@@ -288,39 +276,11 @@ fn fill_info(cfg: &CaptureConfig, levels: Option<&Levels>, clamp: bool, fe: Opti
 pub unsafe extern "C" fn mwadc_config_describe(cfg: *const Config, info: *mut StreamInfo) -> c_int {
     guard(-1, || {
         let c = cfg.as_ref().ok_or_else(|| anyhow!("config is NULL"))?;
-        let i = fill_info(&c.0, None, c.0.clamp_on(), None)?;
+        let i = fill_info(&c.0, None)?;
         if let Some(o) = info.as_mut() {
             *o = i;
         }
         Ok(0)
-    })
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct CalInfo {
-    pub active: u32,
-    pub matched: u32,
-    pub updated: [c_char; 24],
-    pub gain: [u16; 3],
-    pub centre: [u16; 3],
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn mwadc_calibration_lookup(serial: *const c_char, cfg: *const Config, out: *mut CalInfo) -> c_int {
-    guard(-1, || {
-        let serial = req_str(serial, "serial")?;
-        let c = &cfg.as_ref().ok_or_else(|| anyhow!("config is NULL"))?.0;
-        let l = Store::load_default()?.lookup(serial.trim(), c.active_adc(), c.clamp_on(), c.afe_gain, c.input_offset);
-        if let Some(o) = out.as_mut() {
-            *o = CalInfo { active: l.active, matched: l.matched, ..Default::default() };
-            copy_cstr(&mut o.updated, &l.updated);
-            if let Some(lv) = l.levels {
-                o.gain = lv.gain;
-                o.centre = lv.centre;
-            }
-        }
-        Ok(l.complete() as c_int)
     })
 }
 
@@ -329,12 +289,17 @@ pub unsafe extern "C" fn mwadc_config_max_rate(cfg: *const Config) -> f64 {
     guard(-1.0, || Ok(cfg.as_ref().ok_or_else(|| anyhow!("config is NULL"))?.0.max_rate_hz()))
 }
 
+/// Share of the card's PCIe delivery a stream of `format` (MWADC_FORMAT_*) at `rate_hz` needs; -1 for
+/// an unknown format.
 #[no_mangle]
-pub extern "C" fn mwadc_calibration_path() -> *const c_char {
-    static P: Mutex<Option<CString>> = Mutex::new(None);
-    let mut g = P.lock().unwrap_or_else(|e| e.into_inner());
-    *g = CString::new(Store::default_path().to_string_lossy().into_owned()).ok();
-    g.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null())
+pub extern "C" fn mwadc_link_load(format: u32, rate_hz: f64) -> f64 {
+    let f = match format {
+        0 => Format::Rgb10,
+        1 => Format::Y16,
+        2 => Format::Rgb24,
+        _ => return -1.0,
+    };
+    f.link_load(rate_hz)
 }
 
 // ---------------------------------------------------------------- device (Windows)
@@ -342,10 +307,25 @@ pub extern "C" fn mwadc_calibration_path() -> *const c_char {
 #[cfg(windows)]
 mod dev {
     use super::*;
-    use mwadc_core::win::{self, calibrate::Progress, AudioSink, AudioStream, CalibrateOptions, Device, FrameRef, LockedSink, Selector, Stream, StreamOptions};
+    use mwadc_core::win::sdk::Channel;
+    use mwadc_core::win::{self, AudioSink, AudioStream, Device, DeviceInfo as Info, FrameRef, LockedSink, Selector, Stream, StreamOptions};
+    use std::sync::Arc;
+
+    fn fill_device(o: &mut DeviceInfo, d: &Info) {
+        o.index = d.index;
+        o.board = d.board;
+        o.channel = d.channel;
+        o.product_id = d.product_id;
+        copy_cstr(&mut o.serial, &d.serial);
+        copy_cstr(&mut o.product, &d.product);
+        copy_cstr(&mut o.name, &d.name());
+        o.line_in = d.model.is_some_and(|m| m.has_line_in()) as u32;
+    }
 
     pub struct Handle {
         inner: Mutex<Inner>,
+        /// The SDK channel outside the lock, for queries that must not wait for an arm (seconds).
+        ch: Arc<Channel>,
     }
 
     struct Inner {
@@ -381,13 +361,7 @@ mod dev {
             let devs = win::list(dll.as_deref())?;
             if !out.is_null() {
                 for (i, d) in devs.iter().take(max.max(0) as usize).enumerate() {
-                    let o = &mut *out.add(i);
-                    o.index = d.index;
-                    o.board = d.board;
-                    o.channel = d.channel;
-                    o.product_id = d.product_id;
-                    copy_cstr(&mut o.serial, &d.serial);
-                    copy_cstr(&mut o.product, &d.product);
+                    fill_device(&mut *out.add(i), d);
                 }
             }
             Ok(devs.len() as c_int)
@@ -395,16 +369,17 @@ mod dev {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mwadc_open(sdk_dll: *const c_char, board: c_int, sdk_index: c_int) -> *mut Handle {
+    pub unsafe extern "C" fn mwadc_open(sdk_dll: *const c_char, board: c_int, channel: c_int, sdk_index: c_int) -> *mut Handle {
         guard(std::ptr::null_mut(), || {
             let dll = opt_str(sdk_dll)?.map(PathBuf::from);
             let sel = Selector {
                 board: (board >= 0).then_some(board as u8),
-                channel: 0,
+                channel: channel.max(0) as u8,
                 device: (board < 0 && sdk_index >= 0).then_some(sdk_index),
             };
             let dev = Device::open(&sel, dll.as_deref())?;
-            Ok(Box::into_raw(Box::new(Handle { inner: Mutex::new(Inner { stream: None, audio: None, dev }) })))
+            let ch = dev.shared_channel();
+            Ok(Box::into_raw(Box::new(Handle { inner: Mutex::new(Inner { stream: None, audio: None, dev }), ch })))
         })
     }
 
@@ -421,19 +396,14 @@ mod dev {
             let g = lock(handle(d)?);
             let i = g.dev.info();
             let o = out.as_mut().ok_or_else(|| anyhow!("out is NULL"))?;
-            o.index = i.index;
-            o.board = i.board;
-            o.channel = i.channel;
-            o.product_id = i.product_id;
-            copy_cstr(&mut o.serial, &i.serial);
-            copy_cstr(&mut o.product, &i.product);
+            fill_device(o, i);
             Ok(0)
         })
     }
 
     fn armed_info(g: &Inner) -> Result<StreamInfo> {
         let a = g.dev.armed().ok_or_else(|| anyhow!("not armed"))?;
-        fill_info(&a.cfg, a.calibration.as_ref(), a.recipe.fe.clamp, Some(a.recipe.fe))
+        fill_info(&a.cfg, Some(a.recipe.fe))
     }
 
     #[no_mangle]
@@ -461,6 +431,15 @@ mod dev {
     #[no_mangle]
     pub unsafe extern "C" fn mwadc_is_armed(d: *mut Handle) -> c_int {
         guard(-1, || Ok(lock(handle(d)?).dev.armed().is_some() as c_int))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mwadc_temperature(d: *mut Handle, celsius: *mut f64) -> c_int {
+        guard(-1, || {
+            let t = handle(d)?.ch.temperature()?;
+            *celsius.as_mut().ok_or_else(|| anyhow!("celsius is NULL"))? = t;
+            Ok(0)
+        })
     }
 
     #[no_mangle]
@@ -520,6 +499,9 @@ mod dev {
             let h = handle(d)?;
             let f = f.ok_or_else(|| anyhow!("audio callback is NULL"))?;
             let mut g = lock(h);
+            if let Some(m) = g.dev.info().model.filter(|m| !m.has_line_in()) {
+                bail!("the {} has no analog line-in", m.name());
+            }
             if let Some(a) = g.audio.take() {
                 if a.is_running() {
                     g.audio = Some(a);
@@ -589,54 +571,6 @@ mod dev {
         })
     }
 
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe extern "C" fn mwadc_calibrate(
-        d: *mut Handle,
-        cfg: *const Config,
-        seconds: f64,
-        save: c_int,
-        progress: ProgressFn,
-        user: *mut c_void,
-        out: *mut CalResult,
-        max: c_int,
-    ) -> c_int {
-        guard(-1, || {
-            let h = handle(d)?;
-            let c = &cfg.as_ref().ok_or_else(|| anyhow!("config is NULL"))?.0;
-            let mut g = lock(h);
-            if g.stream.as_ref().is_some_and(|s| s.is_running()) {
-                bail!("stop the stream before calibrating");
-            }
-            g.stream = None;
-            let opts = CalibrateOptions { seconds: if seconds > 0.0 { seconds } else { 40.0 }, save: save != 0, ..Default::default() };
-            let prog: Option<Progress> = progress.map(|p| {
-                let u = SendPtr(user);
-                Box::new(move |frac: f64, st: &mwadc_core::calib::FrameStats| {
-                    let u = &u;
-                    unsafe { p(u.0, frac, st.mean.as_ptr(), st.rms.as_ptr()) }
-                }) as Progress
-            });
-            let res = win::calibrate(&mut g.dev, c, &opts, prog)?;
-            if !out.is_null() {
-                for (i, r) in res.iter().take(max.max(0) as usize).enumerate() {
-                    *out.add(i) = CalResult {
-                        adc: r.adc as u32,
-                        pin: r.pin as u32,
-                        clamp: r.clamp as u32,
-                        min_code: r.min,
-                        max_code: r.max,
-                        rest: r.settling.rest,
-                        tau_s: r.settling.tau,
-                        noise_rms: r.noise_rms,
-                        centre: r.centre,
-                        gain: r.gain,
-                    };
-                }
-            }
-            Ok(res.len() as c_int)
-        })
-    }
 }
 
 #[cfg(not(windows))]
@@ -656,11 +590,15 @@ mod dev {
         unsupported(-1)
     }
     #[no_mangle]
-    pub extern "C" fn mwadc_open(_: *const c_char, _: c_int, _: c_int) -> *mut Handle {
+    pub extern "C" fn mwadc_open(_: *const c_char, _: c_int, _: c_int, _: c_int) -> *mut Handle {
         unsupported(std::ptr::null_mut())
     }
     #[no_mangle]
     pub extern "C" fn mwadc_close(_: *mut Handle) {}
+    #[no_mangle]
+    pub extern "C" fn mwadc_temperature(_: *mut Handle, _: *mut f64) -> c_int {
+        unsupported(-1)
+    }
 }
 
 #[cfg(test)]
@@ -691,11 +629,10 @@ mod tests {
     #[test]
     fn layout_matches_header() {
         // Sizes the C header implies (x86_64): keep in sync with mwadc.h.
-        assert_eq!(std::mem::size_of::<DeviceInfo>(), 4 + 4 + 32 + 64);
+        assert_eq!(std::mem::size_of::<DeviceInfo>(), 4 + 4 + 32 + 64 + 64 + 4);
         assert_eq!(std::mem::size_of::<Field>(), 20);
-        assert_eq!(std::mem::size_of::<StreamInfo>(), 6 * 4 + 8 + 3 * 20 + 4 * 4 + 4 /* tail padding */);
+        assert_eq!(std::mem::size_of::<StreamInfo>(), 6 * 4 + 8 + 3 * 20 + 3 * 4);
         assert_eq!(std::mem::size_of::<Frame>(), 8 + 4 + 4 + 8 + 8 + 4 + 4);
-        assert_eq!(std::mem::size_of::<CalResult>(), 5 * 4 + 4 + 3 * 8 + 2 + 2 + 4);
         assert_eq!(std::mem::size_of::<AudioInfo>(), 5 * 4);
         assert_eq!(std::mem::size_of::<AudioBlock>(), 8 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + 8 + 8 + 8 + 8);
     }

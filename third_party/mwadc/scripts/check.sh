@@ -6,4 +6,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo check --workspace --target x86_64-pc-windows-msvc
 cargo test --workspace
-echo "ok: Windows type-check and portable tests pass (export also runs here)"
+echo "ok: Windows type-check and portable tests pass"

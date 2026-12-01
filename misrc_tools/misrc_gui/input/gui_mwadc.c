@@ -1,5 +1,5 @@
 /*
- * MISRC GUI - Magewell Pro Capture HDMI / DVI / AIO raw-ADC backend (mwadc)
+ * MISRC GUI - Magewell Pro Capture HDMI / DVI / Dual DVI / AIO raw-ADC backend (mwadc)
  *
  * Maintained in the mwadc repository (https://github.com/JonasCz/mwadc, misrc-gui/)
  * and copied here by its scripts/build-all.ps1: make changes there.
@@ -48,6 +48,7 @@ extern __declspec(dllimport) void *__stdcall LoadLibraryW(const wchar_t *);
 extern __declspec(dllimport) void *__stdcall GetProcAddress(void *, const char *);
 extern __declspec(dllimport) void __stdcall AcquireSRWLockExclusive(void *);
 extern __declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(void *);
+extern __declspec(dllimport) unsigned char __stdcall TryAcquireSRWLockExclusive(void *);
 
 //-----------------------------------------------------------------------------
 // Tables
@@ -57,18 +58,18 @@ extern __declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(void *);
 // in UI order: by jack, then by ADC. The index is the saved setting, so new rows go at the end.
 // A saved input the card does not have falls back to the card's first input (CH A) or off (CH B).
 #define MW_HDMI_AIO (MWADC_CARD_HDMI | MWADC_CARD_AIO)
-#define MW_DVI_AIO  (MWADC_CARD_DVI | MWADC_CARD_AIO)
+#define MW_DVI_AIO  (MWADC_CARD_DVI | MWADC_CARD_DUAL_DVI | MWADC_CARD_AIO)
 const mwadc_gui_input_t gui_mwadc_inputs[] = {
-    { "CVBS (\xE2\x86\x92 ADC0)",         0, "cvbs",    MW_HDMI_AIO },
-    { "CVBS (\xE2\x86\x92 ADC1)",         1, "cvbs",    MW_HDMI_AIO },
-    { "Component Y (\xE2\x86\x92 ADC0)",  0, "comp-y",  MW_HDMI_AIO },
-    { "Component Y (\xE2\x86\x92 ADC1)",  1, "comp-y",  MW_HDMI_AIO },
-    { "Component Y (\xE2\x86\x92 ADC2)",  2, "comp-y",  MW_HDMI_AIO },
-    { "Component Pb (\xE2\x86\x92 ADC2)", 2, "comp-pb", MW_HDMI_AIO },
-    { "Component Pr (\xE2\x86\x92 ADC1)", 1, "comp-pr", MW_HDMI_AIO },
-    { "Component Pr (\xE2\x86\x92 ADC2)", 2, "comp-pr", MW_HDMI_AIO },
-    { "S-video Y (\xE2\x86\x92 ADC0)",    0, "yc-y",    MW_HDMI_AIO },
-    { "S-video C (\xE2\x86\x92 ADC2)",    2, "yc-c",    MW_HDMI_AIO },
+    { "CVBS (\xE2\x86\x92 ADC0)",         0, "composite",    MW_HDMI_AIO },
+    { "CVBS (\xE2\x86\x92 ADC1)",         1, "composite",    MW_HDMI_AIO },
+    { "Component Y (\xE2\x86\x92 ADC0)",  0, "component-y",  MW_HDMI_AIO },
+    { "Component Y (\xE2\x86\x92 ADC1)",  1, "component-y",  MW_HDMI_AIO },
+    { "Component Y (\xE2\x86\x92 ADC2)",  2, "component-y",  MW_HDMI_AIO },
+    { "Component Pb (\xE2\x86\x92 ADC2)", 2, "component-pb", MW_HDMI_AIO },
+    { "Component Pr (\xE2\x86\x92 ADC1)", 1, "component-pr", MW_HDMI_AIO },
+    { "Component Pr (\xE2\x86\x92 ADC2)", 2, "component-pr", MW_HDMI_AIO },
+    { "S-video Y (\xE2\x86\x92 ADC0)",    0, "svideo-y",    MW_HDMI_AIO },
+    { "S-video C (\xE2\x86\x92 ADC2)",    2, "svideo-c",    MW_HDMI_AIO },
     { "VGA G (\xE2\x86\x92 ADC0)",        0, "vga-g",   MW_DVI_AIO  },
     { "VGA R (\xE2\x86\x92 ADC1)",        1, "vga-r",   MW_DVI_AIO  },
     { "VGA B (\xE2\x86\x92 ADC2)",        2, "vga-b",   MW_DVI_AIO  },
@@ -81,11 +82,16 @@ const int gui_mwadc_input_offset_choice_count = 4;
 
 const int gui_mwadc_aa_choice_count = (int)(sizeof(gui_mwadc_aa_choices) / sizeof(gui_mwadc_aa_choices[0]));
 
-// Up to 100 MSPS with two channels (RG10, all three ADCs in 4 bytes/sample: the PCIe Gen2 x1 limit);
-// 120-160 MSPS only for one channel on ADC0 (Y16, 2 bytes/sample). mwadc docs/11 §4.
-const uint32_t gui_mwadc_rate_choices[] = { 20000000u, 28636363u, 35795454u, 40000000u, 50000000u, 64000000u,
-                                            80000000u, 100000000u, 120000000u, 140000000u, 160000000u };
-const int gui_mwadc_rate_choice_count = (int)(sizeof(gui_mwadc_rate_choices) / sizeof(gui_mwadc_rate_choices[0]));
+// Up to 100 MSPS with two channels at 10 bits (RG10, all three ADCs in 4 bytes/sample: the PCIe Gen2 x1
+// limit), 120 MSPS at 8 bits (RGB24, 3 bytes/sample); 140-160 MSPS only for one channel on ADC0 (Y16,
+// 2 bytes/sample). 8-bit options where two channels at 10 bits come close to the link's limit or
+// exceed it. mwadc docs/11 §4.
+const gui_mwadc_rate_option_t gui_mwadc_rate_options[] = {
+    { 20000000u, 10 }, { 28636363u, 10 }, { 35795454u, 10 }, { 40000000u, 10 }, { 50000000u, 10 },
+    { 64000000u, 10 }, { 80000000u, 10 }, { 80000000u, 8 },  { 100000000u, 10 }, { 100000000u, 8 },
+    { 120000000u, 10 }, { 120000000u, 8 }, { 140000000u, 10 }, { 160000000u, 10 },
+};
+const int gui_mwadc_rate_option_count = (int)(sizeof(gui_mwadc_rate_options) / sizeof(gui_mwadc_rate_options[0]));
 
 //-----------------------------------------------------------------------------
 // DLL loading
@@ -100,7 +106,7 @@ static struct {
     mwadc_config *(*config_new)(void);
     void         (*config_free)(mwadc_config *);
     int          (*config_set)(mwadc_config *, const char *, const char *);
-    mwadc_device *(*open)(const char *, int, int);
+    mwadc_device *(*open)(const char *, int, int, int);
     void         (*close)(mwadc_device *);
     int          (*arm)(mwadc_device *, const mwadc_config *, mwadc_stream_info *);
     int          (*start)(mwadc_device *, uint32_t, mwadc_frame_fn, void *);
@@ -108,6 +114,8 @@ static struct {
     int          (*restore)(mwadc_device *);
     int          (*audio_start)(mwadc_device *, uint32_t, mwadc_audio_fn, void *, mwadc_audio_info *);
     int          (*audio_stop)(mwadc_device *);
+    double       (*link_load)(uint32_t, double);
+    int          (*temperature)(mwadc_device *, double *);
 } mw;
 
 static int s_load_state = 0; // 0 = not tried, 1 = loaded, -1 = unavailable
@@ -147,6 +155,8 @@ bool gui_mwadc_available(void) {
     MW_LOAD(restore, "mwadc_restore");
     MW_LOAD(audio_start, "mwadc_audio_start");
     MW_LOAD(audio_stop, "mwadc_audio_stop");
+    MW_LOAD(link_load, "mwadc_link_load");
+    MW_LOAD(temperature, "mwadc_temperature");
 #undef MW_LOAD
     if (mw.api_version() != MWADC_API_VERSION) {
         fprintf(stderr, "[MWADC] mwadc_ffi.dll API %u, expected %u\n", mw.api_version(), MWADC_API_VERSION);
@@ -164,7 +174,7 @@ bool gui_mwadc_available(void) {
 
 static void *s_lock;               // SRWLOCK (pointer-sized, zero = unlocked)
 static mwadc_device *s_dev;        // open card (kept armed between captures)
-static int s_dev_board = -1;
+static int s_dev_board = -1; // device key of s_dev: rotary switch | channel << 4
 static atomic_bool s_running;
 static atomic_bool s_audio_running;
 // When the card was last fully armed (inputs / rate / format), for the settling hint: inputs with
@@ -178,6 +188,7 @@ static int s_adc_a = 0, s_adc_b = -1;
 // Input / rate settings the running stream was armed with (live updates keep them).
 static int s_run_input_a, s_run_input_b;
 static uint32_t s_run_rate_hz;
+static int s_run_bits;
 static gui_app_t *s_app;
 
 // Line-in, RF-locked by the DLL (MWADC_AUDIO_LOCK_RF): locked sample n belongs to RF sample
@@ -209,14 +220,15 @@ static void unlock(void) { ReleaseSRWLockExclusive(&s_lock); }
 static void pump_lock(void) { AcquireSRWLockExclusive(&s_pump_lock); }
 static void pump_unlock(void) { ReleaseSRWLockExclusive(&s_pump_lock); }
 
-// Card kind (MWADC_CARD_*) of each rotary-switch number, from the last enumeration.
-static unsigned s_card_of_board[16];
+// Card kind (MWADC_CARD_*) of each device key (rotary switch | channel << 4), from the last enumeration.
+static unsigned s_card_of_board[32];
 
 unsigned gui_mwadc_card_of_product(unsigned product_id) {
     switch (product_id) {
     case 0x104: return MWADC_CARD_HDMI;
     case 0x103: return MWADC_CARD_DVI;
     case 0x102: return MWADC_CARD_AIO;
+    case 0x107: return MWADC_CARD_DUAL_DVI; // each channel listed as a card of its own
     default:    return 0; // no ADV7842 analog front end
     }
 }
@@ -239,7 +251,7 @@ void gui_mwadc_show_sdk_missing(void) {
     gui_popup_info("Magewell runtime not installed", msg);
 }
 
-// A supported Magewell card (PCI 1CD7:0002/0003/0004) on the bus, found without the SDK from the
+// A supported Magewell card (PCI 1CD7:0002/0003/0004/0007) on the bus, found without the SDK from the
 // Windows device tree (cfgmgr32; only the driver is needed). Writes its model name; false if none.
 static bool pci_find_card(char *name, size_t n) {
     void *h = LoadLibraryW(L"cfgmgr32.dll");
@@ -263,7 +275,7 @@ static bool pci_find_card(char *name, size_t n) {
             unsigned dev;
             if (strncmp(id, "PCI\\VEN_1CD7&DEV_", 17) != 0 || sscanf(id + 17, "%4x", &dev) != 1) continue;
             const char *model = dev == 4 ? "Pro Capture HDMI" : dev == 3 ? "Pro Capture DVI"
-                              : dev == 2 ? "Pro Capture AIO" : NULL;
+                              : dev == 2 ? "Pro Capture AIO" : dev == 7 ? "Pro Capture Dual DVI" : NULL;
             if (!model) continue;
             snprintf(name, n, "%s", model);
             found = true;
@@ -273,6 +285,9 @@ static bool pci_find_card(char *name, size_t n) {
     free(buf);
     return found;
 }
+
+// Listing position of a device key: by rotary switch, then channel.
+static int list_order(int key) { return (key & 15) << 1 | key >> 4; }
 
 int gui_mwadc_enumerate(mwadc_gui_device_t *devices, int max_devices) {
     s_sdk_missing = false;
@@ -292,18 +307,24 @@ int gui_mwadc_enumerate(mwadc_gui_device_t *devices, int max_devices) {
     int out = 0;
     for (int i = 0; i < n && i < 8 && out < max_devices; i++) {
         const unsigned card = gui_mwadc_card_of_product(info[i].product_id);
-        if (!card) continue; // Pro Capture HDMI, DVI and AIO only (ADV7842)
-        s_card_of_board[info[i].board & 15] = card;
+        if (!card || info[i].channel > 1) continue; // Pro Capture HDMI, DVI, Dual DVI and AIO only (ADV7842)
+        // A Dual DVI's channels are two cards to the GUI: key = rotary switch | channel << 4.
+        const int key = (info[i].board & 15) | info[i].channel << 4;
+        s_card_of_board[key] = card;
         mwadc_gui_device_t *d = &devices[out++];
-        d->board = info[i].board;
+        d->board = key;
         d->card = card;
         d->sdk_index = info[i].index;
-        snprintf(d->name, sizeof(d->name), "%s (board %X)", info[i].product, info[i].board);
-        snprintf(d->serial, sizeof(d->serial), "MWADC_%s", info[i].serial);
+        snprintf(d->name, sizeof(d->name), "%s (board %X)", info[i].name, info[i].board);
+        // Both channels of a dual card may report the card's serial: keep their settings apart.
+        if (info[i].channel)
+            snprintf(d->serial, sizeof(d->serial), "MWADC_%.20s_CH%u", info[i].serial, (unsigned)info[i].channel);
+        else
+            snprintf(d->serial, sizeof(d->serial), "MWADC_%s", info[i].serial);
     }
-    // The SDK's enumeration order is not stable between calls: list by board number.
+    // The SDK's enumeration order is not stable between calls: list by board number, then channel.
     for (int i = 1; i < out; i++)
-        for (int j = i; j > 0 && devices[j - 1].board > devices[j].board; j--) {
+        for (int j = i; j > 0 && list_order(devices[j - 1].board) > list_order(devices[j].board); j--) {
             mwadc_gui_device_t t = devices[j];
             devices[j] = devices[j - 1];
             devices[j - 1] = t;
@@ -315,8 +336,8 @@ int gui_mwadc_enumerate(mwadc_gui_device_t *devices, int max_devices) {
 // Configuration from settings
 //-----------------------------------------------------------------------------
 
-static unsigned card_of_board(int board) {
-    const unsigned c = (board >= 0 && board < 16) ? s_card_of_board[board] : 0;
+static unsigned card_of_board(int key) {
+    const unsigned c = (key >= 0 && key < 32) ? s_card_of_board[key] : 0;
     return c ? c : MWADC_CARD_HDMI;
 }
 
@@ -336,24 +357,50 @@ static int clamp_input(int i, unsigned card) {
     return (i >= 0 && i < gui_mwadc_input_count && (gui_mwadc_inputs[i].cards & card)) ? i : -1;
 }
 
-// Effective CH A / CH B input indexes on `card` (B = -1 when off, not on the card, or on the same
-// ADC as A; A falls back to the card's first input).
+bool gui_mwadc_inputs_clash(int i, int j) {
+    if (i < 0 || j < 0 || i >= gui_mwadc_input_count || j >= gui_mwadc_input_count) return false;
+    return gui_mwadc_inputs[i].adc == gui_mwadc_inputs[j].adc || strcmp(gui_mwadc_inputs[i].pin, gui_mwadc_inputs[j].pin) == 0;
+}
+
+// Effective CH A / CH B input indexes on `card` (B = -1 when off, not on the card, or clashing with
+// A: the same ADC or the same jack; A falls back to the card's first input).
 static void effective_inputs(unsigned card, const gui_settings_t *s, int *ia, int *ib) {
     *ia = clamp_input(s->mwadc_input_a, card);
     for (int i = 0; *ia < 0 && i < gui_mwadc_input_count; i++) *ia = clamp_input(i, card);
     if (*ia < 0) *ia = 0;
     *ib = clamp_input(s->mwadc_input_b, card);
-    if (*ib >= 0 && gui_mwadc_inputs[*ib].adc == gui_mwadc_inputs[*ia].adc) *ib = -1;
+    if (gui_mwadc_inputs_clash(*ia, *ib)) *ib = -1;
 }
 
 void gui_mwadc_effective_inputs(const gui_app_t *app, int *ia, int *ib) {
     effective_inputs(current_card(app), &app->settings, ia, ib);
 }
 
-static uint32_t max_rate_of(unsigned card, const gui_settings_t *s) {
+// One channel on ADC0 travels as Y16 (2 bytes/sample) at every rate: the card is read in about
+// half the frame period, so it catches up after a stall far sooner than with RG10 (4 bytes), and
+// 8 bits would be no faster (the card's 1-2 byte formats are limited by samples/s, not bytes).
+static bool y16_of(unsigned card, const gui_settings_t *s) {
     int ia, ib;
     effective_inputs(card, s, &ia, &ib);
-    return (ib < 0 && gui_mwadc_inputs[ia].adc == 0) ? 160000000u : 100000000u;
+    return ib < 0 && gui_mwadc_inputs[ia].adc == 0;
+}
+
+// MWADC_FORMAT_* for `bits` with these inputs.
+static uint32_t format_of(unsigned card, const gui_settings_t *s, int bits) {
+    if (y16_of(card, s)) return MWADC_FORMAT_Y16;
+    return bits == 8 ? MWADC_FORMAT_RGB24 : MWADC_FORMAT_RGB10;
+}
+
+static uint32_t format_max_rate(uint32_t format) {
+    return format == MWADC_FORMAT_Y16 ? 160000000u : format == MWADC_FORMAT_RGB24 ? 120000000u : 100000000u;
+}
+
+static int bits_of(unsigned card, const gui_settings_t *s) {
+    return !y16_of(card, s) && s->mwadc_bits == 8 ? 8 : 10;
+}
+
+static uint32_t max_rate_of(unsigned card, const gui_settings_t *s) {
+    return format_max_rate(format_of(card, s, bits_of(card, s)));
 }
 
 static uint32_t effective_rate_of(unsigned card, const gui_settings_t *s) {
@@ -364,6 +411,32 @@ static uint32_t effective_rate_of(unsigned card, const gui_settings_t *s) {
 
 uint32_t gui_mwadc_max_rate(const gui_app_t *app) { return max_rate_of(current_card(app), &app->settings); }
 uint32_t gui_mwadc_effective_rate(const gui_app_t *app) { return effective_rate_of(current_card(app), &app->settings); }
+int gui_mwadc_link_bits(const gui_app_t *app) { return bits_of(current_card(app), &app->settings); }
+
+bool gui_mwadc_rate_option_shown(const gui_app_t *app, int i) {
+    if (i < 0 || i >= gui_mwadc_rate_option_count) return false;
+    return gui_mwadc_rate_options[i].bits == 10 || !y16_of(current_card(app), &app->settings);
+}
+
+bool gui_mwadc_rate_option_usable(const gui_app_t *app, int i) {
+    if (!gui_mwadc_rate_option_shown(app, i)) return false;
+    const gui_mwadc_rate_option_t *o = &gui_mwadc_rate_options[i];
+    return o->hz <= format_max_rate(format_of(current_card(app), &app->settings, o->bits));
+}
+
+double gui_mwadc_rate_option_link_load(const gui_app_t *app, int i) {
+    if (i < 0 || i >= gui_mwadc_rate_option_count || !mw.link_load) return 0.0;
+    const gui_mwadc_rate_option_t *o = &gui_mwadc_rate_options[i];
+    return mw.link_load(format_of(current_card(app), &app->settings, o->bits), (double)o->hz);
+}
+
+int gui_mwadc_rate_option_current(const gui_app_t *app) {
+    const uint32_t hz = gui_mwadc_effective_rate(app);
+    const int bits = gui_mwadc_link_bits(app);
+    for (int i = 0; i < gui_mwadc_rate_option_count; i++)
+        if (gui_mwadc_rate_options[i].hz == hz && gui_mwadc_rate_options[i].bits == bits) return i;
+    return -1;
+}
 
 #define MW_LINES "2048"
 
@@ -404,15 +477,13 @@ static mwadc_config *build_config(const gui_app_t *app, const gui_settings_t *se
     const uint32_t rate = effective_rate_of(card, setup);
     snprintf(v, sizeof(v), "%u", rate);
     ok |= mw.config_set(c, "rate", v);
-    // Above 100 MSPS only ADC0 alone fits the PCIe link: Y16 format (2 bytes/sample).
-    ok |= mw.config_set(c, "format", rate > 100000000u ? "y16" : "rgb10");
+    // Y16 for one channel on ADC0 (y16_of), else RG10, or RGB24 at 8 bits (mwadc docs/11 §4).
+    const uint32_t fmt = format_of(card, setup, bits_of(card, setup));
+    ok |= mw.config_set(c, "format", fmt == MWADC_FORMAT_Y16 ? "y16" : fmt == MWADC_FORMAT_RGB24 ? "rgb24" : "rgb10");
     // 2048 lines, the card's maximum: the 8-slot framestore then holds the most time (~840 ms at
     // 40 MSPS, 105 ms frames of 16.8 MB) for a DMA thread that the system holds up. Costs coarser
     // display updates; the line-in does not wait for frames (see line_pump), so A/V stays aligned.
     ok |= mw.config_set(c, "lines", MW_LINES);
-    ok |= mw.config_set(c, "clamp", "off"); // always: on distorts low frequencies (docs/14 §5a)
-    // Levels are set by hand (settings sliders); stored calibrations are ignored.
-    ok |= mw.config_set(c, "calibration", "off");
     if (s->mwadc_aa_mhz > 0) {
         snprintf(v, sizeof(v), "%d", s->mwadc_aa_mhz);
         ok |= mw.config_set(c, "aa_bw", v);
@@ -440,21 +511,21 @@ static mwadc_config *build_config(const gui_app_t *app, const gui_settings_t *se
     return c;
 }
 
-static int ensure_open(gui_app_t *app, int board) {
-    if (s_dev && s_dev_board == board) return 0;
+static int ensure_open(gui_app_t *app, int key) {
+    if (s_dev && s_dev_board == key) return 0;
     if (s_dev) {
         mw.close(s_dev);
         s_dev = NULL;
     }
     atomic_store(&s_armed_ms, 0); // a newly opened card is armed (and settles) from scratch
-    s_dev = mw.open(NULL, board, -1);
+    s_dev = mw.open(NULL, key & 15, key >> 4, -1);
     if (!s_dev) {
         char msg[200];
         snprintf(msg, sizeof(msg), "Magewell: %s", mw.last_error());
         gui_app_set_status(app, msg);
         return -1;
     }
-    s_dev_board = board;
+    s_dev_board = key;
     return 0;
 }
 
@@ -532,6 +603,9 @@ static void mwadc_frame_cb(void *user, const mwadc_frame *f) {
     const uint32_t sa = fa->lsb, ma = (1u << fa->bits) - 1;
     const uint32_t sb = fb ? fb->lsb : 0, mb = fb ? (1u << fb->bits) - 1 : 0;
     const bool y16 = si->format == MWADC_FORMAT_Y16;
+    const bool rgb24 = si->format == MWADC_FORMAT_RGB24;
+    // RGB24: a byte per ADC, the top 8 bits of its 10-bit code.
+    const size_t oa = sa / 8, ob = sb / 8;
 
     size_t line = 0;
     while (line < cy) {
@@ -553,6 +627,13 @@ static void mwadc_frame_cb(void *user, const mwadc_frame *f) {
                 for (size_t x = 0; x < cx; x++) {
                     int a = ((int)(p[x] >> 6) - 512) * 4; // 10-bit code -> 12-bit signed
                     *o++ = pack(a, 0);
+                }
+            } else if (rgb24) {
+                for (size_t x = 0; x < cx; x++) {
+                    const uint8_t *p = row + x * 3;
+                    int a = ((int)p[oa] * 4 - 512) * 4; // 8-bit code -> 10-bit -> 12-bit signed
+                    int b = fb ? ((int)p[ob] * 4 - 512) * 4 : 0;
+                    *o++ = swap ? pack(b, a) : pack(a, b);
                 }
             } else {
                 const uint32_t *p = (const uint32_t *)row;
@@ -738,14 +819,9 @@ static void reset_counters(gui_app_t *app) {
     atomic_store(&app->stream_synced, false);
 }
 
-int gui_mwadc_start(gui_app_t *app, int board) {
-    if (board < 0) { // card listed without the SDK runtime (gui_mwadc_sdk_missing)
-        gui_mwadc_show_sdk_missing();
-        return -1;
-    }
-    if (!app || !gui_mwadc_available()) return -1;
+static int start_blocking(gui_app_t *app, int key) {
     lock();
-    if (ensure_open(app, board) < 0) {
+    if (ensure_open(app, key) < 0) {
         unlock();
         return -1;
     }
@@ -773,11 +849,12 @@ int gui_mwadc_start(gui_app_t *app, int board) {
     s_run_input_a = app->settings.mwadc_input_a;
     s_run_input_b = app->settings.mwadc_input_b;
     s_run_rate_hz = app->settings.mwadc_rate_hz;
-    {   // A different input / rate re-locks the card: its inputs settle anew.
+    s_run_bits = app->settings.mwadc_bits;
+    {   // A different input / rate / bit depth re-locks the card: its inputs settle anew.
         const gui_settings_t *s = &app->settings;
         char key[64];
-        snprintf(key, sizeof(key), "%d|%d|%d|%u", s_dev_board, s->mwadc_input_a, s->mwadc_input_b,
-                 (unsigned)effective_rate_of(card_of_board(s_dev_board), s));
+        snprintf(key, sizeof(key), "%d|%d|%d|%u|%d", s_dev_board, s->mwadc_input_a, s->mwadc_input_b,
+                 (unsigned)effective_rate_of(card_of_board(s_dev_board), s), bits_of(card_of_board(s_dev_board), s));
         if (strcmp(key, s_arm_key) != 0 || !atomic_load(&s_armed_ms)) {
             snprintf(s_arm_key, sizeof(s_arm_key), "%s", key);
             atomic_store(&s_armed_ms, get_time_ms());
@@ -825,14 +902,72 @@ int gui_mwadc_start(gui_app_t *app, int board) {
         unlock();
         return -1;
     }
-    // The line-in always runs; the GUI's audio outputs decide what gets written.
-    start_line_audio(app, effective_rate_of(card_of_board(s_dev_board), &app->settings));
+    // The line-in always runs (the Dual DVI has none); the GUI's audio outputs decide what gets written.
+    const bool has_line_in = card_of_board(s_dev_board) != MWADC_CARD_DUAL_DVI;
+    if (has_line_in) start_line_audio(app, effective_rate_of(card_of_board(s_dev_board), &app->settings));
     unlock();
     char msg[160];
-    snprintf(msg, sizeof(msg), "Magewell capture: %.3f MSPS%s", info.sample_rate_hz / 1e6,
-             atomic_load(&s_audio_running) ? ", line-in on" : ", line-in failed");
+    snprintf(msg, sizeof(msg), "Magewell capture: %.3f MSPS, %s%s", info.sample_rate_hz / 1e6,
+             info.format == MWADC_FORMAT_RGB24 ? "8-bit" : "10-bit",
+             !has_line_in ? ", no line-in on this card" : atomic_load(&s_audio_running) ? ", line-in on" : ", line-in failed");
     gui_app_set_status(app, msg);
     return 0;
+}
+
+// Opening and arming the card takes seconds, so it runs on a worker: the UI thread keeps drawing
+// (the app-drawn window close button needs frames). gui_mwadc_poll_start() collects the result.
+static atomic_bool s_starting;
+static atomic_int s_start_rc;
+static thrd_t s_start_thr;
+static bool s_start_joinable;
+static gui_app_t *s_start_app;
+static int s_start_key;
+
+static void *start_thread(void *arg) {
+    (void)arg;
+    atomic_store(&s_start_rc, start_blocking(s_start_app, s_start_key));
+    atomic_store(&s_starting, false);
+    return NULL;
+}
+
+int gui_mwadc_start(gui_app_t *app, int key) {
+    if (key < 0) { // card listed without the SDK runtime (gui_mwadc_sdk_missing)
+        gui_mwadc_show_sdk_missing();
+        return -1;
+    }
+    if (!app || !gui_mwadc_available()) return -1;
+    if (s_start_joinable) return 0; // already starting (or finished, not yet collected)
+    s_start_app = app;
+    s_start_key = key;
+    atomic_store(&s_start_rc, -1);
+    atomic_store(&s_starting, true);
+    gui_app_set_status(app, "Magewell: opening the card...");
+    if (thrd_create(&s_start_thr, start_thread, NULL) != thrd_success) {
+        atomic_store(&s_starting, false);
+        return start_blocking(app, key);
+    }
+    s_start_joinable = true;
+    return 0;
+}
+
+bool gui_mwadc_is_starting(void) {
+    return s_start_joinable;
+}
+
+// 0 = nothing finished, 1 = started, -1 = failed (status already set).
+int gui_mwadc_poll_start(gui_app_t *app) {
+    (void)app;
+    if (!s_start_joinable || atomic_load(&s_starting)) return 0;
+    thrd_join(s_start_thr, NULL);
+    s_start_joinable = false;
+    return atomic_load(&s_start_rc) == 0 ? 1 : -1;
+}
+
+// Waits for a start in progress (app exit, release).
+static void wait_start(void) {
+    if (!s_start_joinable) return;
+    thrd_join(s_start_thr, NULL);
+    s_start_joinable = false;
 }
 
 void gui_mwadc_stop(gui_app_t *app) {
@@ -872,10 +1007,12 @@ int gui_mwadc_apply_settings(gui_app_t *app) {
     live.mwadc_input_a = s_run_input_a;
     live.mwadc_input_b = s_run_input_b;
     live.mwadc_rate_hz = s_run_rate_hz;
+    live.mwadc_bits = s_run_bits;
+    const unsigned card = card_of_board(s_dev_board);
     const bool pending = app->settings.mwadc_input_a != s_run_input_a ||
                          app->settings.mwadc_input_b != s_run_input_b ||
-                         effective_rate_of(card_of_board(s_dev_board), &app->settings) !=
-                             effective_rate_of(card_of_board(s_dev_board), &live);
+                         effective_rate_of(card, &app->settings) != effective_rate_of(card, &live) ||
+                         bits_of(card, &app->settings) != bits_of(card, &live);
     lock();
     int adc_a, adc_b;
     mwadc_config *c = build_config(app, &live, &adc_a, &adc_b);
@@ -952,18 +1089,20 @@ void gui_mwadc_adc_window(int adc, int gain, int centre, double *lo, double *hi)
 // Analog noise of the front end in ADC10 steps rms (docs/14 §2: the slope of noise against gain).
 #define MW_NOISE_LSB 0.56
 
-void gui_mwadc_effective_bits(int adc, int gain, int centre, double *span, double *code_bits, double *enob) {
+void gui_mwadc_effective_bits(int adc, int gain, int centre, int link_bits, double *span, double *code_bits, double *enob) {
     const double g = gain / 256.0;
     double lo, hi;
     gui_mwadc_adc_window(adc, gain, centre, &lo, &hi);
     const double s = hi > lo ? hi - lo : 0.0;
     // The CP works on 12-bit data (0.25 ADC10 steps) and outputs one code per 1/g steps (ADC1/ADC2:
     // their 2v - 1024 output keeps every CP code, at two output codes each).
-    const double step = 1.0 / (g < 4.0 ? g : 4.0); // input step that still makes a new code
+    // At 8 bits on the link each output code covers 4 of the 10-bit ones.
+    const double coarse = link_bits == 8 ? 4.0 : 1.0;
+    const double qo = coarse / g, q12 = 0.25;
+    const double step = qo > q12 ? qo : q12; // input step that still makes a new code
     *span = s;
     *code_bits = s > 0.0 ? log2(s / step + 1.0) : 0.0;
     // Noise-limited ENOB for a sine filling that span: analog noise + 12-bit + output quantisation.
-    const double q12 = 0.25, qo = 1.0 / g;
     const double sigma = sqrt(MW_NOISE_LSB * MW_NOISE_LSB + (q12 * q12 + qo * qo) / 12.0);
     const double snr = s > 0.0 ? 20.0 * log10(s / (2.0 * sqrt(2.0)) / sigma) : 0.0;
     *enob = snr > 1.76 ? (snr - 1.76) / 6.02 : 0.0;
@@ -984,10 +1123,31 @@ int gui_mwadc_settle_seconds(void) {
     return now > t ? (int)((now - t) / 1000u) : 0;
 }
 
+// Last FPGA temperature read (NAN = none) and when (get_time_ms), for gui_mwadc_temperature.
+static double s_temp_c = NAN;
+static uint64_t s_temp_ms;
+
+bool gui_mwadc_temperature(double *celsius) {
+    if (s_load_state <= 0 || !celsius) return false;
+    const uint64_t now = get_time_ms();
+    // Once a second; never wait for s_lock (held for seconds while the card arms): keep the last value.
+    if (now - s_temp_ms >= 1000u && TryAcquireSRWLockExclusive(&s_lock)) {
+        double t;
+        s_temp_c = (s_dev && mw.temperature(s_dev, &t) == 0) ? t : NAN;
+        s_temp_ms = now;
+        unlock();
+    }
+    if (isnan(s_temp_c)) return false;
+    *celsius = s_temp_c;
+    return true;
+}
+
 void gui_mwadc_release(void) {
     if (s_load_state <= 0) return;
+    wait_start();
     if (s_app && atomic_load(&s_running)) gui_mwadc_stop(s_app);
     lock();
+    s_temp_c = NAN;
     if (s_dev) {
         mw.close(s_dev); // stops, restores the card
         s_dev = NULL;

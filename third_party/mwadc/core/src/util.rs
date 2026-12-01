@@ -1,5 +1,6 @@
 //! Small helpers without a dependency.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,4 +38,13 @@ pub fn hexdump(base: u32, data: &[u8]) -> String {
         s.push('\n');
     }
     s
+}
+
+/// mwadc's per-user data directory: `%APPDATA%\mwadc`, else `$HOME/.config/mwadc`, else `./mwadc`.
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("mwadc")
 }

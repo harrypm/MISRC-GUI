@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build the mwadc workspace (core, CLI, C API) for the MISRC-GUI meson build.
+"""Build mwadc's C API (mwadc_ffi.dll) for the MISRC-GUI meson build.
 
 Called by misrc_tools/meson.build as a custom_target:
     meson-cargo.py <cargo> <workspace dir> <cargo target dir> <profile> <output>...
 
 Runs `cargo build --locked` for the crates behind the requested outputs only
-(MISRC-GUI asks for mwadc_ffi.dll, so the CLI is not built; cargo decides what
-is stale) and copies each output from the cargo profile directory to the given
+(the command-line tools are built by scripts/build.ps1, never here; cargo
+decides what is stale) and copies each output from the cargo profile directory to the given
 path, next to the GUI binary. The matching .pdb, if any, is copied too.
 """
 import os
@@ -16,7 +16,6 @@ import sys
 
 # output file name -> cargo package that produces it
 PACKAGES = {
-    "mwadc.exe": "mwadc",
     "mwadc_ffi.dll": "mwadc-ffi",
 }
 
@@ -55,7 +54,7 @@ def main(argv):
             sys.stderr.write("meson-cargo.py: cargo did not produce %s\n" % src)
             return 1
         copy_if_changed(src, out)
-        # mwadc.exe -> mwadc.pdb, mwadc_ffi.dll -> mwadc_ffi.pdb (MSVC toolchain only)
+        # mwadc_ffi.dll -> mwadc_ffi.pdb (MSVC toolchain only)
         stem = os.path.splitext(os.path.basename(src))[0].replace("-", "_")
         pdb = os.path.join(built, stem + ".pdb")
         if os.path.isfile(pdb):

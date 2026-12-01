@@ -1,12 +1,14 @@
 /*
- * mwadc.h - C API of mwadc_ffi.dll: raw-ADC capture with the Magewell Pro Capture HDMI, DVI and AIO (ADV7842).
+ * mwadc.h - C API of mwadc_ffi.dll: raw-ADC capture with the Magewell Pro Capture HDMI, DVI, Dual DVI and AIO
+ * (ADV7842).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Model
- *   open    -> a card channel (by rotary-switch board number or SDK index)
+ *   open    -> a card (by rotary-switch board number + channel, or SDK index). Each channel of a Dual DVI
+ *              is a card of its own (own FPGA and ADV7842): channel 1 is listed as "<product> Ch 1".
  *   arm     -> program the card for raw capture with a configuration and leave it in capture
  *              mode. Arming again with the same clock/geometry/inputs only updates the front end
- *              (clamp, anti-alias filters, gains, centres) and works while streaming; anything else
+ *              (anti-alias filters, gains, centres) and works while streaming; anything else
  *              needs the stream stopped and re-locks the card (a few seconds).
  *   start   -> frames arrive on an mwadc thread through the frame callback
  *   stop    -> stream ends; the card stays armed (inputs stay settled)
@@ -36,7 +38,7 @@
 extern "C" {
 #endif
 
-#define MWADC_API_VERSION 5
+#define MWADC_API_VERSION 9
 
 #if defined(_WIN32) && !defined(MWADC_STATIC)
 #  define MWADC_FN __declspec(dllimport)
@@ -48,7 +50,8 @@ typedef struct mwadc_config mwadc_config;
 typedef struct mwadc_device mwadc_device;
 
 enum { MWADC_LOG_DEBUG = 0, MWADC_LOG_INFO = 1, MWADC_LOG_WARN = 2, MWADC_LOG_ERROR = 3 };
-enum { MWADC_FORMAT_RGB10 = 0, MWADC_FORMAT_Y16 = 1 };
+/* RGB24 (API 8): all three ADCs at 8 bits, 3 bytes per sample, up to 120 MSPS */
+enum { MWADC_FORMAT_RGB10 = 0, MWADC_FORMAT_Y16 = 1, MWADC_FORMAT_RGB24 = 2 };
 /* mwadc_audio_start flags (API 4) */
 enum { MWADC_AUDIO_LOCK_RF = 1 };
 /* mwadc_audio_block.segment bits (API 4) */
@@ -57,15 +60,18 @@ enum { MWADC_AUDIO_SEGMENT_FIRST = 1, MWADC_AUDIO_SEGMENT_LAST = 2 };
 typedef struct {
     int32_t  index;          /* SDK enumeration index */
     uint8_t  board;          /* rotary switch 0..15 */
-    uint8_t  channel;
-    uint16_t product_id;     /* supported: 0x104 Pro Capture HDMI, 0x103 DVI, 0x102 AIO */
-    char     serial[32];
+    uint8_t  channel;        /* 0; 1 = the second channel of a Dual DVI */
+    uint16_t product_id;     /* supported: 0x104 Pro Capture HDMI, 0x103 DVI, 0x102 AIO, 0x107 Dual DVI */
+    char     serial[32];     /* card serial: both channels of a dual card may report the same one */
     char     product[64];
+    char     name[64];       /* product, plus " Ch n" for channel n > 0 (API 6) */
+    uint32_t line_in;        /* 1: the card has an analog line-in (not the Dual DVI) (API 6) */
 } mwadc_device_info;
 
 /* Where one ADC's samples sit in a sample word: code = (word >> lsb) & ((1 << bits) - 1).
- * A 0..1023 output code window; `step` = output codes per ADC step (1 for ADC0; 2 for ADC1/ADC2,
- * whose lowest bit is always 0). */
+ * A 0..1023 output code window: with bits < 10 (RGB24: 8) the code is the top `bits` bits of it, so
+ * code << (10 - bits) is on the same scale. `step` = output codes (10-bit scale) per ADC step: 1 for
+ * ADC0; 2 for ADC1/ADC2, whose lowest bit is always 0; 4 for 8-bit fields. */
 typedef struct {
     uint32_t pin;            /* ADV7842 Ain pin, 0 = ADC off */
     uint32_t lsb;
@@ -77,15 +83,13 @@ typedef struct {
 
 typedef struct {
     uint32_t format;         /* MWADC_FORMAT_* */
-    uint32_t bytes_per_sample; /* 4 (RG10, little-endian u32) or 2 (Y16, u16) */
+    uint32_t bytes_per_sample; /* 4 (RG10, little-endian u32), 2 (Y16, u16) or 3 (RGB24: bytes ADC1, ADC0, ADC2) */
     uint32_t cx;             /* samples per line */
     uint32_t cy;             /* lines per frame */
     uint32_t stride;         /* bytes per line in a frame */
     uint32_t frame_bytes;
     double   sample_rate_hz;
     mwadc_field field[3];    /* ADC0, ADC1, ADC2 */
-    int32_t  clamp;          /* analog clamp on (one switch for all ADCs) */
-    int32_t  calibrated;     /* stored calibration levels were applied */
     uint32_t aa_enable;      /* bit n = anti-alias filter on ADCn */
     uint32_t aa_mhz;         /* anti-alias corner, MHz */
 } mwadc_stream_info;
@@ -99,18 +103,6 @@ typedef struct {
     uint32_t torn;           /* slot overwritten while read */
     uint32_t read_us;
 } mwadc_frame;
-
-typedef struct {
-    uint32_t adc;
-    uint32_t pin;
-    uint32_t clamp;
-    uint32_t min_code, max_code;
-    double   rest;           /* resting level (fit), output codes at neutral levels */
-    double   tau_s;          /* settling time constant, 0 = flat */
-    double   noise_rms;      /* codes rms with no input */
-    uint16_t centre;         /* chosen centre, 12-bit ADC units (API 5) */
-    uint16_t gain;           /* chosen CP gain (2.8) */
-} mwadc_cal_result;
 
 /* Line-in format as the card reports it when audio starts. (API 3) */
 typedef struct {
@@ -146,8 +138,6 @@ typedef struct {
 typedef void (*mwadc_log_fn)(void *user, int level, const char *line);
 typedef void (*mwadc_frame_fn)(void *user, const mwadc_frame *frame);
 typedef void (*mwadc_audio_fn)(void *user, const mwadc_audio_block *block);
-/* fraction 0..1; mean/rms per ADC of the latest analysed frame */
-typedef void (*mwadc_progress_fn)(void *user, double fraction, const double mean[3], const double rms[3]);
 
 MWADC_FN uint32_t     mwadc_api_version(void);
 MWADC_FN const char  *mwadc_version(void);
@@ -158,7 +148,7 @@ MWADC_FN void         mwadc_set_log(mwadc_log_fn fn, void *user, int min_level);
 /* sdk_dll: path to LibMWCapture.dll or NULL for the default search. Returns the channel count. */
 MWADC_FN int          mwadc_list(const char *sdk_dll, mwadc_device_info *out, int max);
 
-/* Defaults: Component Y/Pr/Pb on ADC0/1/2 (HDMI and AIO cards). The DVI card has VGA jacks only:
+/* Defaults: Component Y/Pr/Pb on ADC0/1/2 (HDMI and AIO cards). The DVI cards have VGA jacks only:
  * set adc0/adc1/adc2 to vga-g/vga-r/vga-b. Arming with a pin the card does not wire logs a warning. */
 MWADC_FN mwadc_config *mwadc_config_new(void);
 MWADC_FN void         mwadc_config_free(mwadc_config *cfg);
@@ -168,11 +158,15 @@ MWADC_FN const char  *mwadc_config_keys(void);
 /* Fill `info` with what arming `cfg` would set up (no hardware access). */
 MWADC_FN int          mwadc_config_describe(const mwadc_config *cfg, mwadc_stream_info *info);
 
-/* board: rotary switch 0..15, or -1; sdk_index used when board < 0 (-1 = the only card). */
-MWADC_FN mwadc_device *mwadc_open(const char *sdk_dll, int board, int sdk_index);
+/* board: rotary switch 0..15 with channel (0, or 1 for the second channel of a Dual DVI), or board -1:
+ * sdk_index (-1 = the only card). (channel: API 6) */
+MWADC_FN mwadc_device *mwadc_open(const char *sdk_dll, int board, int channel, int sdk_index);
 /* Stops a running stream, restores the card, frees the handle. */
 MWADC_FN void         mwadc_close(mwadc_device *dev);
 MWADC_FN int          mwadc_info(mwadc_device *dev, mwadc_device_info *out);
+/* FPGA core temperature in degrees C (0.1 C steps; ~80 C idle is normal). Any time the device is open, from
+ * any thread; never waits for mwadc_arm. (API 9) */
+MWADC_FN int          mwadc_temperature(mwadc_device *dev, double *celsius);
 
 MWADC_FN int          mwadc_arm(mwadc_device *dev, const mwadc_config *cfg, mwadc_stream_info *info);
 MWADC_FN int          mwadc_is_armed(mwadc_device *dev);
@@ -184,7 +178,8 @@ MWADC_FN int          mwadc_restore(mwadc_device *dev);
 
 /* Line-in audio on its own thread (API 3; flags API 4). Works whether or not the card is armed or
  * streaming, and keeps running across mwadc_stop/mwadc_arm/mwadc_restore; mwadc_close stops it.
- * info (may be NULL) receives the format. Starting twice fails.
+ * info (may be NULL) receives the format. Starting twice fails, and so does a card without a line-in
+ * (mwadc_device_info.line_in = 0).
  * flags = 0: the card's samples on the card's audio clock (free-running against the RF clock).
  * flags = MWADC_AUDIO_LOCK_RF: resampled onto the RF clock of this device's frame stream (see
  *   mwadc_audio_block). Locking needs that stream: without it no blocks arrive (the last 2 s are held
@@ -195,28 +190,13 @@ MWADC_FN int          mwadc_audio_start(mwadc_device *dev, uint32_t flags, mwadc
 MWADC_FN int          mwadc_audio_is_running(mwadc_device *dev);
 MWADC_FN int          mwadc_audio_stop(mwadc_device *dev);
 
-/* Blocking. Measures the active ADCs of cfg with nothing playing for `seconds`, stores the result
- * (save != 0) and leaves the card armed with the new levels. Must not run while streaming.
- * Returns the number of results written to out (up to max). */
-MWADC_FN int          mwadc_calibrate(mwadc_device *dev, const mwadc_config *cfg, double seconds, int save,
-                                      mwadc_progress_fn progress, void *user, mwadc_cal_result *out, int max);
-/* Path of the calibration store (static until the next call). */
-MWADC_FN const char  *mwadc_calibration_path(void);
-
-/* Stored calibration for a card (serial as in mwadc_device_info) and the input setup of cfg (ADC pins,
- * effective clamp, analog range). Calibrations are stored per card serial. */
-typedef struct {
-    uint32_t active;         /* active ADCs in cfg */
-    uint32_t matched;        /* of those, how many have a stored calibration */
-    char     updated[24];    /* UTC YYYYmmdd-HHMMSS of the card's last calibration, "" if none */
-    uint16_t gain[3];        /* levels that would be applied (defaults where unmatched) */
-    uint16_t centre[3];      /* (API 5) */
-} mwadc_cal_info;
-
-/* Returns 1 when every active ADC is calibrated, 0 when not (or partly), -1 on error. (API 2) */
-MWADC_FN int          mwadc_calibration_lookup(const char *serial, const mwadc_config *cfg, mwadc_cal_info *out);
-/* Highest gapless sample rate for cfg's format: 100 MSPS RG10 (1-3 channels), 160 MSPS Y16 (ADC0). (API 2) */
+/* Highest gapless sample rate for cfg's format: 100 MSPS RG10 (1-3 channels), 120 MSPS RGB24 (1-3 channels,
+ * 8 bits), 160 MSPS Y16 (ADC0). (API 2) */
 MWADC_FN double       mwadc_config_max_rate(const mwadc_config *cfg);
+/* Share of the card's PCIe delivery (~411 MB/s, ~186 M samples/s) a stream of `format` (MWADC_FORMAT_*) at
+ * rate_hz needs: frame read time over frame period. Near 1.0 the card has little headroom to catch up
+ * after a host stall; above it, it skips frames. -1 for an unknown format. (API 8) */
+MWADC_FN double       mwadc_link_load(uint32_t format, double rate_hz);
 
 #ifdef __cplusplus
 }

@@ -98,7 +98,7 @@ impl<F: FnMut(&FrameRef) -> Result<()> + Send> FrameSink for F {
 
 #[derive(Clone, Debug)]
 pub struct StreamOptions {
-    /// Stop after this many frames (`None` = until stopped).
+    /// Stop after this many frames of stream time, skipped frames included (`None` = until stopped).
     pub frames: Option<u64>,
     /// Frame buffers in the pool (>= 2). More absorbs sink hiccups; each costs one frame of RAM.
     pub pool: usize,
@@ -109,11 +109,20 @@ pub struct StreamOptions {
     /// Publish every frame's timestamp and RF sample index here (with the nominal RF rate), for
     /// audio locked to the RF clock. `Device::stream` fills in the device's clock.
     pub rf_clock: Option<(Arc<RfClock>, f64)>,
+    /// Testing only: the DMA thread sleeps this long every N frames, `(sleep, N)`.
+    pub test_stall: Option<(Duration, u64)>,
 }
 
 impl Default for StreamOptions {
     fn default() -> Self {
-        StreamOptions { frames: None, pool: 6, stall: Duration::from_secs(3), stop: Arc::new(AtomicBool::new(false)), rf_clock: None }
+        StreamOptions {
+            frames: None,
+            pool: 6,
+            stall: Duration::from_secs(3),
+            stop: Arc::new(AtomicBool::new(false)),
+            rf_clock: None,
+            test_stall: None,
+        }
     }
 }
 
@@ -493,6 +502,74 @@ fn unpin(ch: &Channel, pinned: &[usize]) {
     }
 }
 
+/// Ask the driver to read framestore `slot` into `buf` (returns at once; completion via the
+/// capture event and `MWGetVideoCaptureStatus`, with `ctx`).
+fn request(ch: &Channel, geo: &Geometry, slot: u8, buf: &mut FrameBuf, ctx: u64) -> Result<()> {
+    let r = unsafe {
+        (api().MWCaptureVideoFrameToVirtualAddressEx)(
+            ch.h,
+            slot as i32,
+            buf.as_mut_ptr(),
+            geo.frame_bytes as u32,
+            geo.stride as u32,
+            0,
+            ctx,
+            geo.format.fourcc(),
+            geo.cx as i32,
+            geo.cy as i32,
+            0,
+            0,
+            0,
+            null(),
+            0,
+            100,
+            0,
+            100,
+            0,
+            0, // MWCAP_VIDEO_DEINTERLACE_WEAVE
+            0, // MWCAP_VIDEO_ASPECT_RATIO_IGNORE
+            null(),
+            null(),
+            0,
+            0,
+            if geo.format.is_rgb() { sdk::COLOR_RGB } else { sdk::COLOR_YUV601 },
+            sdk::QUANT_FULL,
+            sdk::SAT_UNKNOWN,
+        )
+    };
+    check(r, "MWCaptureVideoFrameToVirtualAddressEx")
+}
+
+/// Wait for the completion of the request with context `ctx`. The driver keeps one record per
+/// finished request, each returned (and consumed) once; while a request is running the call returns
+/// its live status (`frame_completed` = 0) without consuming anything (docs/11 §4). Records of other
+/// requests (left over from an earlier stream on this channel) are consumed and ignored: only our own
+/// context says that our buffer is complete.
+fn wait_done(ch: &Channel, cap_ev: &Event, ctx: u64) -> Result<bool> {
+    let t = Instant::now();
+    loop {
+        let st = ch.capture_status()?;
+        if st.frame_completed != 0 {
+            if { st.context } == ctx {
+                return Ok(true);
+            }
+            warn!("  ignoring a capture completion that is not ours (context {:#x})", { st.context });
+            continue;
+        }
+        if t.elapsed() > Duration::from_secs(2) {
+            return Ok(false);
+        }
+        cap_ev.wait(20);
+    }
+}
+
+/// Reads the framestore slots in order, one request at a time (the card reads back to back anyway:
+/// queuing more gains nothing, docs/11 §4).
+///
+/// Which frame a read returns: the slot's frame start is read just before the request and again
+/// after it completed. The card changes a slot's frame start when it begins rewriting it, so if both
+/// agree, the buffer holds exactly that frame, whole; otherwise the frame is reported torn. Frames are
+/// delivered only with a frame start later than the previous one, so never twice or out of order.
 #[allow(clippy::too_many_arguments)]
 fn dma_run(
     ch: &Channel,
@@ -508,9 +585,14 @@ fn dma_run(
     let a = api();
     let limit = opts.frames.unwrap_or(u64::MAX);
     let bi0 = ch.buffer_info()?;
-    let cmax = bi0.max_frames.max(1) as u32;
+    let cmax = bi0.max_frames.max(1);
     let t_start = Instant::now();
+    // Slot and frame start of the last frame requested (at the start: the newest slot, whose frame
+    // may be stale; the settling below drops it).
     let mut last_slot = bi0.newest_buffered;
+    let mut last_start: Option<i64> = None;
+    // Request contexts unique to this stream, so a completion left over from an earlier one is told apart.
+    let mut ctx = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ std::process::id() as u64) << 16 | 1;
     let mut last_new = Instant::now();
     let mut prev_start: Option<i64> = None;
     let mut dts: Vec<i64> = Vec::new();
@@ -520,9 +602,24 @@ fn dma_run(
     // RF sample index of the next frame, skipped frames included (the audio lock's timeline).
     let mut rf_index = 0u64;
     let spf = geo.samples_per_frame() as u64;
+    let period_nominal = spf as f64 / geo.sample_rate_hz * 1e7;
+    // At the start the framestore still holds the previous stream's frames and the card has only
+    // just locked: nothing is delivered until the stream has settled (see below).
+    let mut settled = false;
+    let mut warm = 0u32;
+    let mut dropped = 0u32;
+    let mut stalls = 0u64;
+    let mut idle = true;
 
-    'outer: while sum.captured < limit && !opts.stop.load(Ordering::Relaxed) {
-        if notify_ev.wait(5) && notify != 0 {
+    while sum.captured + sum.gaps < limit && !opts.stop.load(Ordering::Relaxed) {
+        if let Some((d, every)) = opts.test_stall {
+            if every > 0 && sum.captured + dropped as u64 >= (stalls + 1) * every {
+                stalls += 1;
+                thread::sleep(d);
+            }
+        }
+        // Wait for the card only when caught up; otherwise just look at the notifications.
+        if notify_ev.wait(if idle { 5 } else { 0 }) && notify != 0 {
             let mut st = 0u64;
             unsafe { (a.MWGetNotifyStatus)(ch.h, notify, &mut st) };
             if st & !sdk::NOTIFY_VIDEO_FRAME_BUFFERED != 0 {
@@ -538,8 +635,20 @@ fn dma_run(
                 last_state = st;
             }
         }
-        let newest = ch.buffer_info()?.newest_buffered;
-        if newest == last_slot {
+
+        // Frames buffered since the last one requested. From the timestamps once there is one: slot
+        // numbers wrap, and a reader a whole framestore behind would look caught up.
+        let bi = ch.buffer_info()?;
+        let newest = bi.newest_buffered;
+        let mut waiting = match last_start {
+            Some(ls) => {
+                let ns = ch.frame_info(newest)?.field_start_times[0];
+                ((ns - ls) as f64 / period_nominal).round().max(0.0) as u32
+            }
+            None => (newest as u32 + cmax - last_slot as u32) % cmax,
+        };
+        idle = waiting == 0;
+        if idle {
             if last_new.elapsed() > opts.stall {
                 warn!("  no new frame for {:.1}s: stopping (FPGA input writer not running?)", opts.stall.as_secs_f64());
                 sum.stalled = true;
@@ -547,119 +656,135 @@ fn dma_run(
             }
             continue;
         }
-        let n_new = (newest as u32 + cmax - last_slot as u32) % cmax;
-        sum.max_behind = sum.max_behind.max(n_new);
-        for k in 1..=n_new {
-            if sum.captured >= limit || opts.stop.load(Ordering::Relaxed) {
-                break 'outer;
-            }
-            let slot = ((last_slot as u32 + k) % cmax) as u8;
-            let fi0 = ch.frame_info(slot)?;
-            let mut buf = match free.pop() {
-                Some(b) => b,
-                None => {
-                    // Pool empty: the sink is behind. Say how long it held the stream up, so a skip
-                    // that follows can be told apart from a DMA-side stall.
-                    let t_wait = Instant::now();
-                    let b = loop {
-                        match free_rx.recv_timeout(Duration::from_millis(100)) {
-                            Ok(b) => break b,
-                            Err(RecvTimeoutError::Timeout) if !opts.stop.load(Ordering::Relaxed) => continue,
-                            Err(_) => break 'outer,
-                        }
-                    };
-                    let waited = t_wait.elapsed();
-                    if waited >= Duration::from_millis(20) {
-                        warn!("  [{:7.3}s] frame pool empty: waited {:.0} ms for the sink", t_start.elapsed().as_secs_f64(), waited.as_secs_f64() * 1e3);
-                    }
-                    b
-                }
-            };
-            let t0 = Instant::now();
-            let r = unsafe {
-                (a.MWCaptureVideoFrameToVirtualAddressEx)(
-                    ch.h,
-                    slot as i32,
-                    buf.as_mut_ptr(),
-                    geo.frame_bytes as u32,
-                    geo.stride as u32,
-                    0,
-                    0,
-                    geo.format.fourcc(),
-                    geo.cx as i32,
-                    geo.cy as i32,
-                    0,
-                    0,
-                    0,
-                    null(),
-                    0,
-                    100,
-                    0,
-                    100,
-                    0,
-                    0, // MWCAP_VIDEO_DEINTERLACE_WEAVE
-                    0, // MWCAP_VIDEO_ASPECT_RATIO_IGNORE
-                    null(),
-                    null(),
-                    0,
-                    0,
-                    if geo.format == Format::Rgb10 { sdk::COLOR_RGB } else { sdk::COLOR_YUV601 },
-                    sdk::QUANT_FULL,
-                    sdk::SAT_UNKNOWN,
-                )
-            };
-            check(r, "MWCaptureVideoFrameToVirtualAddressEx")?;
-            loop {
-                if !cap_ev.wait(2000) {
-                    bail!("capture of slot {slot} did not complete within 2 s");
-                }
-                if ch.capture_status()?.frame_completed != 0 {
-                    break;
-                }
-            }
-            let read_us = t0.elapsed().as_micros() as u32;
-            let fi1 = ch.frame_info(slot)?;
-            let start = fi1.field_start_times[0];
-            let torn = fi0.field_start_times[0] != start;
-            let dt = prev_start.map(|p| start - p).unwrap_or(0);
-            if dt > 0 && dts.len() < 32 {
-                dts.push(dt);
-            }
-            let period = median(&dts);
-            let gap = if period > 0 && dt > 0 { ((dt as f64 / period as f64).round() as i64 - 1).max(0) as u32 } else { 0 };
-            sum.gaps += gap as u64;
-            sum.torn += torn as u64;
-            if gap > 0 || torn {
-                warn!(
-                    "  [{:7.3}s] frame {}: {} skipped before it{}, {} slot(s) were waiting (framestore {cmax})",
-                    t_start.elapsed().as_secs_f64(),
-                    sum.captured,
-                    gap,
-                    if torn { ", torn" } else { "" },
-                    n_new
-                );
-            }
-            rf_index += gap as u64 * spf;
-            // Published here rather than in the sink: the audio side learns of the frame one
-            // DMA earlier, which is what bounds its added latency.
-            if let Some((c, _)) = &opts.rf_clock {
-                c.frame(start, rf_index);
-            }
-            rf_index += spf;
-            let m = Meta { seq: sum.captured, slot, start, buffered: { fi1.field_buffered_times }[0], gap, torn, read_us };
-            if work_tx.send((buf, m)).is_err() {
-                break 'outer; // sink thread gone
-            }
-            prev_start = Some(start);
-            sum.captured += 1;
-        }
-        last_slot = newest;
         last_new = Instant::now();
+        sum.max_behind = sum.max_behind.max(waiting);
+        // The card rewrites the oldest slot next. The slot k frames older than the newest starts being
+        // rewritten at the earliest (cmax - 1 - k) frame periods from now, and a read takes up to a
+        // period (more and the stream cannot keep up anyway): only the newest cmax - 2 frames can still
+        // be read whole. Older ones are skipped, a clean loss (the timestamps report it), instead of
+        // spending a whole read on a frame that comes back torn.
+        let skip = waiting.saturating_sub(cmax.saturating_sub(2).max(1));
+        waiting -= skip;
+        let slot = ((last_slot as u32 + 1 + skip) % cmax) as u8;
+        if slot == bi.newest_buffering && bi.newest_buffering != newest {
+            // Never read the slot being written: its frame start is already the new frame's, so the
+            // torn check below could not see it. (The counting above should never get here. Right after
+            // a frame completes the driver briefly reports it as both buffered and buffering: complete.)
+            warn!("  [{:7.3}s] slot {slot} is being written; waiting for it", t_start.elapsed().as_secs_f64());
+            idle = true;
+            continue;
+        }
+
+        let mut buf = match free.pop() {
+            Some(b) => b,
+            None => {
+                // Pool empty: the sink is behind. Say how long it held the stream up, so a skip
+                // that follows can be told apart from a DMA-side stall.
+                let t_wait = Instant::now();
+                let b = loop {
+                    match free_rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(b) => break Some(b),
+                        Err(RecvTimeoutError::Timeout) if !opts.stop.load(Ordering::Relaxed) => continue,
+                        Err(_) => break None,
+                    }
+                };
+                let Some(b) = b else { break };
+                let waited = t_wait.elapsed();
+                if waited >= Duration::from_millis(20) {
+                    warn!("  [{:7.3}s] frame pool empty: waited {:.0} ms for the sink", t_start.elapsed().as_secs_f64(), waited.as_secs_f64() * 1e3);
+                }
+                // The card moved on while we waited: look again before choosing the slot.
+                free.push(b);
+                continue;
+            }
+        };
+
+        let start0 = ch.frame_info(slot)?.field_start_times[0];
+        ctx += 1;
+        let t0 = Instant::now();
+        if let Err(e) = request(ch, geo, slot, &mut buf, ctx) {
+            free.push(buf);
+            return Err(e);
+        }
+        match wait_done(ch, cap_ev, ctx) {
+            Ok(true) => {}
+            r => {
+                // The card may still write into the buffer: never free or reuse it.
+                std::mem::forget(buf);
+                r?;
+                bail!("capture of slot {slot} did not complete within 2 s");
+            }
+        }
+        let read_us = t0.elapsed().as_micros() as u32;
+        last_slot = slot;
+        last_start = Some(start0);
+        let fi1 = ch.frame_info(slot)?;
+        let start = start0;
+        let torn = fi1.field_start_times[0] != start0;
+        let dt = prev_start.map(|p| start - p).unwrap_or(1);
+        if dt <= 0 {
+            // Not newer than the frame before: never deliver a frame twice or out of order.
+            warn!("  [{:7.3}s] slot {slot}: frame start not after the previous frame's ({dt}); dropped", t_start.elapsed().as_secs_f64());
+            free.push(buf);
+            continue;
+        }
+        if !settled {
+            // Start-up: read (warming up the DMA path) and drop frames until the framestore
+            // has turned over once with continuous, untorn frames and this reader is caught up.
+            let clean = !torn && start > 0 && (prev_start.is_none() || (dt as f64 / period_nominal).round() == 1.0);
+            warm = if clean { warm + 1 } else { 0 };
+            prev_start = Some(start);
+            free.push(buf);
+            dropped += 1;
+            if warm >= cmax && waiting == 1 {
+                settled = true;
+                say!("  [{:7.3}s] stream settled after {dropped} dropped frame(s)", t_start.elapsed().as_secs_f64());
+            } else if t_start.elapsed() > SETTLE_MAX {
+                settled = true;
+                warn!("!! the card's frames did not settle within {:.0} s of the start; recording anyway", SETTLE_MAX.as_secs_f64());
+            }
+            continue;
+        }
+        if prev_start.is_some() && dts.len() < 32 {
+            dts.push(dt);
+        }
+        // Against the nominal period (the frame is exactly spf samples, blanking included), not
+        // one measured from the first frames: a skip right at the start would otherwise become
+        // the measured period and go unreported.
+        let gap = if prev_start.is_some() { ((dt as f64 / period_nominal).round() as i64 - 1).max(0) as u32 } else { 0 };
+        sum.gaps += gap as u64;
+        sum.torn += torn as u64;
+        if gap > 0 || torn {
+            warn!(
+                "  [{:7.3}s] frame {}: {} skipped before it{}, {} frame(s) were waiting (framestore {cmax})",
+                t_start.elapsed().as_secs_f64(),
+                sum.captured,
+                gap,
+                if torn { ", torn" } else { "" },
+                waiting
+            );
+        }
+        rf_index += gap as u64 * spf;
+        // Published here rather than in the sink: the audio side learns of the frame one
+        // DMA earlier, which is what bounds its added latency.
+        if let Some((c, _)) = &opts.rf_clock {
+            c.frame(start, rf_index);
+        }
+        rf_index += spf;
+        let m = Meta { seq: sum.captured, slot, start, buffered: { fi1.field_buffered_times }[0], gap, torn, read_us };
+        if work_tx.send((buf, m)).is_err() {
+            break; // sink thread gone
+        }
+        prev_start = Some(start);
+        sum.captured += 1;
     }
     sum.seconds = t_start.elapsed().as_secs_f64();
     sum.period_100ns = median(&dts);
     Ok(sum)
 }
+
+/// Longest start-up settling before frames are delivered regardless (losses are then reported).
+const SETTLE_MAX: Duration = Duration::from_secs(5);
 
 fn median(v: &[i64]) -> i64 {
     if v.is_empty() {

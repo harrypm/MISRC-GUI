@@ -131,19 +131,14 @@ pub const REACH: [&[u8]; 3] = [&[1, 4, 7, 9, 10, 11], &[2, 4, 5, 8, 11], &[3, 4,
 
 /// Analog input pin for an ADC, by breakout jack (`board::JACKS`) or `ainN`; 0 = off. Jacks follow ADI's
 /// reference wiring, which the driver uses: VGA G/R/B = Ain1/2/3, Component Y/Pr/Pb = Ain4/5/6,
-/// S-video Y/C = Ain10/12, CVBS = Ain11.
+/// S-video Y/C = Ain10/12, composite = Ain11.
 pub fn parse_ain(s: &str) -> Result<u8> {
     let l = s.to_ascii_lowercase();
     if let Some(j) = crate::board::JACKS.iter().find(|j| j.name == l) {
         return Ok(j.pin);
     }
     Ok(match l.as_str() {
-        "off" | "none" => 0,
-        "svideo-y" => 10,
-        "svideo-c" => 12,
-        "y" => 4,
-        "pr" => 5,
-        "pb" => 6,
+        "off" => 0,
         _ => {
             let num = l.strip_prefix("ain").with_context(|| format!("unknown ADC source '{s}'"))?;
             let n: u8 = num.parse().with_context(|| format!("bad Ain number in '{s}'"))?;
@@ -244,8 +239,6 @@ pub fn afe_gain_sensitivity(code: u8) -> f64 {
 /// capturing (CP writes then go to the moved CP map, see `FrontEnd::steps`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrontEnd {
-    /// IO 0x30 bit 7 (VOLTAGE_CLAMP_EN; ADV7604 name, confirmed on the ADV7842 by measurement). One bit for all ADCs.
-    pub clamp: bool,
     /// AA_FILTER_EN0..2 (AFE 0x05[2:0]).
     pub aa_enable: [bool; 3],
     /// Anti-alias response 0..15 = AA_FILT_HIGH_BW[1:0] * 4 + AA_FILT_PROG_BW[1:0] (UG-214 Table 10),
@@ -275,7 +268,7 @@ pub const GAIN_MAX: u16 = 0x3FF;
 
 impl Default for FrontEnd {
     fn default() -> Self {
-        FrontEnd { clamp: false, aa_enable: [false; 3], aa_bw: 15, gain: GAIN_DEFAULT, centre: CENTRE_DEFAULT, afe_gain: AFE_GAIN_NORMAL, input_offset: INPUT_OFFSET_DEFAULT }
+        FrontEnd { aa_enable: [false; 3], aa_bw: 15, gain: GAIN_DEFAULT, centre: CENTRE_DEFAULT, afe_gain: AFE_GAIN_NORMAL, input_offset: INPUT_OFFSET_DEFAULT }
     }
 }
 
@@ -312,10 +305,8 @@ impl FrontEnd {
         v.push(step(Op::Seq { map: cp, reg: 0x73, vals: gain_bytes(ga, gb, gc) }, format!("manual gain A/B/C {:.3}/{:.3}/{:.3}", ga as f64 / 256.0, gb as f64 / 256.0, gc as f64 / 256.0)));
         let [oa, ob, oc] = OUT_OFFSET;
         v.push(step(Op::Seq { map: cp, reg: 0x77, vals: offset_bytes(oa, ob, oc) }, format!("CP offsets A/B/C {oa}/{ob}/{oc} (centre -> code 512)")));
-        v.push(step(
-            Op::Rmw { map: Map::Io, reg: 0x30, mask: 0x80, val: if self.clamp { 0x80 } else { 0 } },
-            format!("analog voltage clamp {}", if self.clamp { "on" } else { "off" }),
-        ));
+        // IO 0x30 bit 7 (VOLTAGE_CLAMP_EN): always off for raw capture; on distorts low frequencies (docs/14 §5a).
+        v.push(step(Op::Rmw { map: Map::Io, reg: 0x30, mask: 0x80, val: 0 }, "analog voltage clamp off"));
         v
     }
 }
@@ -428,6 +419,16 @@ pub fn offset_bytes(a: u16, b: u16, c: u16) -> Vec<u8> {
     ]
 }
 
+/// EDID RAM bytes that get written while the EDID map stands in for the CP at 0x44 (docs/11 §3):
+/// our fake STDI readbacks (0xB1, 0xB3-0xB5, 0xB8, 0xB9) and the driver's own CP writes.
+pub const EDID_TOUCHED: &[u8] = &[0x8F, 0x90, 0x91, 0xAB, 0xAC, 0xB1, 0xB3, 0xB4, 0xB5, 0xB8, 0xB9, 0xC3, 0xC8];
+
+/// True when `now` equals `saved` on every byte a capture does not touch (`EDID_TOUCHED`): the EDID
+/// RAM still holds the EDID that `saved` was read from.
+pub fn edid_matches(saved: &[u8; 256], now: &[u8; 256]) -> bool {
+    (0..256).all(|i| saved[i] == now[i] || EDID_TOUCHED.contains(&(i as u8)))
+}
+
 /// Registers worth printing in probe/status output, with a short meaning.
 pub const WATCH: &[(Map, u8, &str)] = &[
     (Map::Io, 0x00, "VID_STD"),
@@ -500,7 +501,7 @@ mod tests {
 
     #[test]
     fn ain_names() {
-        assert_eq!(parse_ain("cvbs").unwrap(), 11);
+        assert_eq!(parse_ain("composite").unwrap(), 11);
         assert_eq!(parse_ain("ain3").unwrap(), 3);
         assert!(parse_ain("ain13").is_err());
     }
@@ -525,5 +526,21 @@ mod tests {
         assert_eq!(find(Map::Cp, 0x77), Some(vec![0xE0, 0x0C, 0x03, 0x00]), "offsets 512/768/768");
         assert_eq!(find(Map::Cp, 0x73), Some(vec![0xD0, 0x02, 0x00, 0x80]));
         assert_eq!(find(Map::Cp, 0x3E), Some(vec![0x00]), "pre-gain bypassed");
+    }
+
+    #[test]
+    fn edid_match_ignores_touched_bytes() {
+        let saved: [u8; 256] = std::array::from_fn(|i| i as u8);
+        assert!(edid_matches(&saved, &saved));
+        let mut now = saved;
+        for &r in EDID_TOUCHED {
+            now[r as usize] ^= 0x5A;
+        }
+        assert!(edid_matches(&saved, &now), "differs only in the touched bytes");
+        now[0xB2] ^= 1;
+        assert!(!edid_matches(&saved, &now), "0xB2 is not touched");
+        let mut now = saved;
+        now[0] = 0x12;
+        assert!(!edid_matches(&saved, &now));
     }
 }

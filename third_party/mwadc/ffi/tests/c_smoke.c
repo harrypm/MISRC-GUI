@@ -3,10 +3,10 @@
  * does (LoadLibrary + GetProcAddress). Needs a Pro Capture HDMI.
  *
  *   gcc -O2 -I../include c_smoke.c -o c_smoke.exe        (MSYS2 UCRT64 or any C compiler)
- *   c_smoke.exe <board> [calibrate-seconds]
+ *   c_smoke.exe <board> [channel]
  *
- * Arms ADC0 = Component Y, ADC2 = Component Pb, streams ~2 s, changes clamp / anti-alias / gain while
- * streaming, checks the frames keep coming, stops, optionally calibrates, closes (card restored).
+ * Arms ADC0 = Component Y, ADC2 = Component Pb, streams ~2 s, changes anti-alias / gain while
+ * streaming, checks the frames keep coming, stops, closes (card restored).
  * Line-in audio runs from before arming until after the stream stops, to show it is independent of it.
  * Then a second stream with RF-locked audio: the audio must cover exactly that stream
  * (RF samples x 48000 / rate), from RF sample 0.
@@ -29,14 +29,14 @@ static struct {
     mwadc_config *(*config_new)(void);
     void (*config_free)(mwadc_config *);
     int (*config_set)(mwadc_config *, const char *, const char *);
-    mwadc_device *(*open)(const char *, int, int);
+    mwadc_device *(*open)(const char *, int, int, int);
     void (*close)(mwadc_device *);
     int (*arm)(mwadc_device *, const mwadc_config *, mwadc_stream_info *);
     int (*start)(mwadc_device *, uint32_t, mwadc_frame_fn, void *);
     int (*stop)(mwadc_device *);
-    int (*calibrate)(mwadc_device *, const mwadc_config *, double, int, mwadc_progress_fn, void *, mwadc_cal_result *, int);
     int (*audio_start)(mwadc_device *, uint32_t, mwadc_audio_fn, void *, mwadc_audio_info *);
     int (*audio_stop)(mwadc_device *);
+    int (*temperature)(mwadc_device *, double *);
 } mw;
 
 static atomic_ullong frames, gaps, sum_a;
@@ -99,13 +99,6 @@ static void on_locked(void *u, const mwadc_audio_block *b) {
     if (fabs(b->error) > l_err_max) l_err_max = fabs(b->error);
 }
 
-static void on_progress(void *u, double frac, const double *mean, const double *rms) {
-    (void)u; (void)rms;
-    static int last = -1;
-    int p = (int)(frac * 10);
-    if (p != last) { last = p; printf("  calibrate %3.0f%%  mean %.1f / %.1f / %.1f\n", frac * 100, mean[0], mean[1], mean[2]); }
-}
-
 #define CHECK(x) do { if ((x) < 0) { printf("FAIL %s: %s\n", #x, mw.last_error()); return 1; } } while (0)
 
 static int set(mwadc_config *c, const char *k, const char *v) {
@@ -122,15 +115,15 @@ static uint64_t stream_for(mwadc_device *d, int ms) {
 
 int main(int argc, char **argv) {
     int board = argc > 1 ? atoi(argv[1]) : -1;
-    double cal_s = argc > 2 ? atof(argv[2]) : 0;
+    int channel = argc > 2 ? atoi(argv[2]) : 0;
     HMODULE h = LoadLibraryW(L"mwadc_ffi.dll");
     if (!h) { printf("FAIL: mwadc_ffi.dll not found\n"); return 1; }
 #define L(f, n) { FARPROC p_ = GetProcAddress(h, n); memcpy(&mw.f, &p_, sizeof p_); } if (!mw.f) { printf("FAIL: missing %s\n", n); return 1; }
     L(api_version, "mwadc_api_version") L(last_error, "mwadc_last_error") L(set_log, "mwadc_set_log")
     L(list, "mwadc_list") L(config_new, "mwadc_config_new") L(config_free, "mwadc_config_free")
     L(config_set, "mwadc_config_set") L(open, "mwadc_open") L(close, "mwadc_close") L(arm, "mwadc_arm")
-    L(start, "mwadc_start") L(stop, "mwadc_stop") L(calibrate, "mwadc_calibrate")
-    L(audio_start, "mwadc_audio_start") L(audio_stop, "mwadc_audio_stop")
+    L(start, "mwadc_start") L(stop, "mwadc_stop")
+    L(audio_start, "mwadc_audio_start") L(audio_stop, "mwadc_audio_stop") L(temperature, "mwadc_temperature")
     if (mw.api_version() != MWADC_API_VERSION) { printf("FAIL: API version\n"); return 1; }
     mw.set_log(on_log, NULL, MWADC_LOG_WARN);
 
@@ -139,8 +132,12 @@ int main(int argc, char **argv) {
     CHECK(n);
     for (int i = 0; i < n; i++) printf("card [%d] board %u serial '%s' %s\n", di[i].index, di[i].board, di[i].serial, di[i].product);
 
-    mwadc_device *d = mw.open(NULL, board, -1);
+    mwadc_device *d = mw.open(NULL, board, channel, -1);
     if (!d) { printf("FAIL open: %s\n", mw.last_error()); return 1; }
+    double temp_c;
+    CHECK(mw.temperature(d, &temp_c));
+    printf("FPGA temperature: %.1f C\n", temp_c);
+    if (temp_c < 10.0 || temp_c > 125.0) { printf("FAIL: implausible temperature\n"); return 1; }
     mwadc_audio_info ai;
     CHECK(mw.audio_start(d, 0, on_audio, NULL, &ai));
     printf("audio: %u Hz, %u bit, %u ch, valid %#x, source %#x\n", ai.sample_rate, ai.bits_per_sample, ai.channels, ai.channel_valid, ai.source);
@@ -151,11 +148,11 @@ int main(int argc, char **argv) {
     printf("second audio start refused: %s\n", twice < 0 ? "yes" : "NO");
 
     mwadc_config *c = mw.config_new();
-    set(c, "adc0", "comp-y"); set(c, "adc1", "off"); set(c, "adc2", "comp-pb");
-    set(c, "lines", "512"); set(c, "clamp", "auto");
+    set(c, "adc0", "component-y"); set(c, "adc1", "off"); set(c, "adc2", "component-pb");
+    set(c, "lines", "512");
     CHECK(mw.arm(d, c, &info));
-    printf("armed: %u x %u, stride %u, %.6f MSPS, clamp %d, calibrated %d, A lsb %u gain %#x off %#x, C lsb %u gain %#x off %#x\n",
-           info.cx, info.cy, info.stride, info.sample_rate_hz / 1e6, info.clamp, info.calibrated,
+    printf("armed: %u x %u, stride %u, %.6f MSPS, A lsb %u gain %#x off %#x, C lsb %u gain %#x off %#x\n",
+           info.cx, info.cy, info.stride, info.sample_rate_hz / 1e6,
            info.field[0].lsb, info.field[0].gain, info.field[0].centre, info.field[2].lsb, info.field[2].gain, info.field[2].centre);
     CHECK(mw.start(d, 0, on_frame, NULL));
     uint64_t f1 = stream_for(d, 1500);
@@ -172,7 +169,7 @@ int main(int argc, char **argv) {
     set(c, "adc2", "off");
     int r = mw.arm(d, c, &info);
     printf("re-lock while streaming refused: %s (%s)\n", r < 0 ? "yes" : "NO", r < 0 ? mw.last_error() : "");
-    set(c, "adc2", "comp-pb");
+    set(c, "adc2", "component-pb");
 
     CHECK(mw.stop(d));
     printf("stopped: %llu frames total, %llu skipped\n", (unsigned long long)atomic_load(&frames), (unsigned long long)atomic_load(&gaps));
@@ -206,15 +203,6 @@ int main(int argc, char **argv) {
            (unsigned long long)atomic_load(&l_first_pos), atomic_load(&l_last) ? "yes" : "NO",
            (unsigned long long)rf, ai.sample_rate, l_rf_hz, want, l_err_max, l_step, lock_ok ? "ok" : "FAIL");
 
-    if (cal_s > 0) {
-        set(c, "aa", "off"); set(c, "gain0", "auto"); set(c, "range", "normal");
-        mwadc_cal_result res[3];
-        int k = mw.calibrate(d, c, cal_s, 0, on_progress, NULL, res, 3);
-        CHECK(k);
-        for (int i = 0; i < k; i++)
-            printf("cal ADC%u Ain%u: rest %.1f tau %.1f noise %.2f -> gain %#x centre %#x\n", res[i].adc, res[i].pin,
-                   res[i].rest, res[i].tau_s, res[i].noise_rms, res[i].gain, res[i].centre);
-    }
     mw.config_free(c);
     mw.close(d);
     int ok = f1 > 0 && f2 > 0 && r < 0 && a0 > 0 && twice < 0 && a2 > a1 && atomic_load(&a_missed) == 0 && lock_ok;

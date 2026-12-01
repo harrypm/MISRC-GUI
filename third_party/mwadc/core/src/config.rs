@@ -9,23 +9,6 @@ use crate::fourcc::Format;
 use crate::parse::{parse_bool, parse_hz, parse_num, parse_set, parse_u16, RegWrite};
 use crate::timing::{self, ClockPlan};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Clamp {
-    /// On when ADC0 is the only active ADC (bottom clamp, ~780 steps of swing), off otherwise
-    /// (clean on every channel, ~444 steps). docs/13 §5.
-    Auto,
-    On,
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CalibUse {
-    /// Ignore stored calibration: default levels (output = raw ADC code).
-    Off,
-    /// Use the stored calibration for this card and input setup when there is one.
-    Auto,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CaptureConfig {
     /// Target sample rate; the widest line <= 2048 that hits it is chosen unless `width` is set.
@@ -37,7 +20,6 @@ pub struct CaptureConfig {
     /// ADC0..2 input pins (`adv7842::parse_ain`), 0 = off. The default suits the HDMI and AIO cards
     /// (Component); `for_board` picks one for any card.
     pub adc: [u8; 3],
-    pub clamp: Clamp,
     pub aa_enable: [bool; 3],
     /// Anti-alias response index 0..15 (`adv7842::AA_FC_MHZ`).
     pub aa_bw: u8,
@@ -45,11 +27,10 @@ pub struct CaptureConfig {
     pub afe_gain: u8,
     /// AFE 0x11[1:0] analog input offset (shared by all ADCs), see `adv7842::INPUT_OFFSET_CODES`.
     pub input_offset: u8,
-    /// CP gain per ADC (2.8 fixed point); `None` = from calibration, else the default.
+    /// CP gain per ADC (2.8 fixed point); `None` = the default.
     pub gain: [Option<u16>; 3],
-    /// Centre per ADC (12-bit ADC units, see `FrontEnd::centre`); `None` = from calibration, else ADC code 512.
+    /// Centre per ADC (12-bit ADC units, see `FrontEnd::centre`); `None` = ADC code 512.
     pub centre: [Option<u16>; 3],
-    pub calibration: CalibUse,
     /// Also capture the card's line-in audio.
     pub audio: bool,
     /// Extra register writes after the recipe.
@@ -64,14 +45,12 @@ impl Default for CaptureConfig {
             lines: 2048,
             format: Format::Rgb10,
             adc: [4, 5, 6],
-            clamp: Clamp::Off,
             aa_enable: [false; 3],
             aa_bw: 15,
             afe_gain: AFE_GAIN_NORMAL,
             input_offset: INPUT_OFFSET_DEFAULT,
             gain: [None; 3],
             centre: [None; 3],
-            calibration: CalibUse::Auto,
             audio: false,
             extra: Vec::new(),
         }
@@ -83,11 +62,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("rate", "sample rate, e.g. 40M"),
     ("width", "samples per line (<= 2048), or auto"),
     ("lines", "lines per frame, 2..2048"),
-    ("format", "rgb10 (ADC0/1/2) or y16 (ADC0 only, up to 160 MSPS)"),
-    ("adc0", "input of ADC0: comp-y, yc-y, cvbs, vga-g, ainN or off"),
-    ("adc1", "input of ADC1: comp-y, comp-pr, cvbs, vga-r, ainN or off"),
-    ("adc2", "input of ADC2: comp-y, comp-pr, comp-pb, yc-c, vga-b, ainN or off"),
-    ("clamp", "auto, on or off (one switch for all ADCs)"),
+    ("format", "rgb10 (ADC0/1/2, up to 100 MSPS), rgb24 (ADC0/1/2 at 8 bits, up to 120 MSPS) or y16 (ADC0 only, up to 160 MSPS)"),
+    ("adc0", "input of ADC0: component-y, svideo-y, composite, vga-g, ainN or off"),
+    ("adc1", "input of ADC1: component-y, component-pr, composite, vga-r, ainN or off"),
+    ("adc2", "input of ADC2: component-y, component-pr, component-pb, svideo-c, vga-b, ainN or off"),
     ("aa", "anti-alias filter on all ADCs: on/off"),
     ("aa0", "anti-alias filter ADC0: on/off"),
     ("aa1", "anti-alias filter ADC1: on/off"),
@@ -102,7 +80,6 @@ pub const KEYS: &[(&str, &str)] = &[
     ("centre0", "ADC0 level (ADC code 0..1023.75, in 0.25 steps) placed at output code 512; the gain zooms around it; or auto"),
     ("centre1", "ADC1 centre, or auto"),
     ("centre2", "ADC2 centre, or auto"),
-    ("calibration", "auto (use stored calibration) or off"),
     ("audio", "also capture line-in audio: on/off"),
     ("set", "extra register write map:reg=val[/mask] (repeatable)"),
 ];
@@ -148,22 +125,11 @@ impl CaptureConfig {
                 self.format = match v.to_ascii_lowercase().as_str() {
                     "rgb10" | "rg10" => Format::Rgb10,
                     "y16" => Format::Y16,
-                    _ => bail!("format is rgb10 or y16, got '{v}'"),
+                    "rgb24" | "rgb8" => Format::Rgb24,
+                    _ => bail!("format is rgb10, rgb24 or y16, got '{v}'"),
                 }
             }
             "adc0" | "adc1" | "adc2" => self.adc[idx(&k).unwrap()] = adv7842::parse_ain(v)?,
-            "clamp" => {
-                self.clamp = match v.to_ascii_lowercase().as_str() {
-                    "auto" => Clamp::Auto,
-                    _ => {
-                        if parse_bool(v)? {
-                            Clamp::On
-                        } else {
-                            Clamp::Off
-                        }
-                    }
-                }
-            }
             "aa" => self.aa_enable = [parse_bool(v)?; 3],
             "aa0" | "aa1" | "aa2" => self.aa_enable[idx(&k).unwrap()] = parse_bool(v)?,
             "aa_bw" => {
@@ -190,13 +156,6 @@ impl CaptureConfig {
             }
             "gain0" | "gain1" | "gain2" => self.gain[idx(&k).unwrap()] = parse_gain(v)?,
             "centre0" | "centre1" | "centre2" | "center0" | "center1" | "center2" => self.centre[idx(&k).unwrap()] = parse_centre(v)?,
-            "calibration" => {
-                self.calibration = match v.to_ascii_lowercase().as_str() {
-                    "auto" | "on" => CalibUse::Auto,
-                    "off" => CalibUse::Off,
-                    _ => bail!("calibration is auto or off, got '{v}'"),
-                }
-            }
             "audio" => self.audio = parse_bool(v)?,
             "set" => self.extra.push(parse_set(v)?),
             "aa_bw_index" => {
@@ -214,7 +173,7 @@ impl CaptureConfig {
     /// ADC input pins as captured: Y16 carries ADC0 only.
     pub fn active_adc(&self) -> [u8; 3] {
         match self.format {
-            Format::Rgb10 => self.adc,
+            Format::Rgb10 | Format::Rgb24 => self.adc,
             Format::Y16 => [self.adc[0], 0, 0],
         }
     }
@@ -233,7 +192,11 @@ impl CaptureConfig {
                 "{:.3} MSPS is above the {:.0} MSPS this format sustains (docs/11 §4){}",
                 self.rate_hz / 1e6,
                 max / 1e6,
-                if self.format == Format::Rgb10 { "; for one channel on ADC0 use format=y16 (up to 160 MSPS)" } else { "" }
+                match self.format {
+                    Format::Rgb10 => "; at 8 bits (format=rgb24) up to 120 MSPS; one channel on ADC0 (format=y16) up to 160 MSPS",
+                    Format::Rgb24 => "; one channel on ADC0 (format=y16) up to 160 MSPS",
+                    Format::Y16 => "",
+                }
             );
         }
         Ok(())
@@ -241,22 +204,12 @@ impl CaptureConfig {
 
     /// Highest gapless rate measured for the format (docs/11 §4): RG10 carries all three ADCs in
     /// 4 bytes per sample, so one, two or three channels alike reach 100 MSPS (120 skips frames: PCIe
-    /// Gen2 x1); Y16 (ADC0 only, 2 bytes) reaches 160 MSPS.
+    /// Gen2 x1); RGB24 (8 bits, 3 bytes) reaches 120 MSPS; Y16 (ADC0 only, 2 bytes) reaches 160 MSPS.
     pub fn max_rate_hz(&self) -> f64 {
         match self.format {
             Format::Rgb10 => 100e6,
+            Format::Rgb24 => 120e6,
             Format::Y16 => 160e6,
-        }
-    }
-
-    pub fn clamp_on(&self) -> bool {
-        match self.clamp {
-            Clamp::On => true,
-            Clamp::Off => false,
-            Clamp::Auto => {
-                let a = self.active_adc();
-                a[0] != 0 && a[1] == 0 && a[2] == 0
-            }
         }
     }
 
@@ -267,12 +220,12 @@ impl CaptureConfig {
         }
     }
 
-    /// Front-end settings: explicit values, else the calibration's, else defaults.
-    pub fn front_end(&self, cal: Option<&crate::calib::Levels>) -> FrontEnd {
-        let mut fe = FrontEnd { clamp: self.clamp_on(), aa_enable: self.aa_enable, aa_bw: self.aa_bw, afe_gain: self.afe_gain, input_offset: self.input_offset, ..FrontEnd::default() };
+    /// Front-end settings: explicit values, else defaults.
+    pub fn front_end(&self) -> FrontEnd {
+        let mut fe = FrontEnd { aa_enable: self.aa_enable, aa_bw: self.aa_bw, afe_gain: self.afe_gain, input_offset: self.input_offset, ..FrontEnd::default() };
         for i in 0..3 {
-            fe.gain[i] = self.gain[i].or(cal.map(|c| c.gain[i])).unwrap_or(GAIN_DEFAULT[i]);
-            fe.centre[i] = self.centre[i].or(cal.map(|c| c.centre[i])).unwrap_or(CENTRE_DEFAULT[i]);
+            fe.gain[i] = self.gain[i].unwrap_or(GAIN_DEFAULT[i]);
+            fe.centre[i] = self.centre[i].unwrap_or(CENTRE_DEFAULT[i]);
         }
         fe
     }
@@ -288,11 +241,9 @@ impl CaptureConfig {
             })
             .collect();
         format!(
-            "{} ADC0/1/2 = {}, clamp {}{}, AA {} ({} MHz), range {}, input offset {:+}",
+            "{} ADC0/1/2 = {}, AA {} ({} MHz), range {}, input offset {:+}",
             self.format.name(),
             pins.join("/"),
-            if self.clamp_on() { "on" } else { "off" },
-            if self.clamp == Clamp::Auto { " (auto)" } else { "" },
             self.aa_enable.iter().map(|&e| if e { '1' } else { '0' }).collect::<String>(),
             AA_FC_MHZ[self.aa_bw as usize & 15],
             match self.afe_gain {
@@ -315,10 +266,7 @@ mod tests {
         c.set("rate", "28.63636M").unwrap();
         c.set("adc1", "off").unwrap();
         c.set("adc2", "off").unwrap();
-        c.set("clamp", "auto").unwrap();
-        assert!(c.clamp_on(), "auto clamp with ADC0 alone");
-        c.set("adc2", "comp-pb").unwrap();
-        assert!(!c.clamp_on(), "auto clamp off with two ADCs");
+        c.set("adc2", "component-pb").unwrap();
         c.set("aa_bw", "40").unwrap();
         assert_eq!(c.aa_bw, 7);
         c.set("input_offset", "+60").unwrap();
@@ -331,7 +279,7 @@ mod tests {
         assert!(c.set("centre1", "1024").is_err());
         c.set("gain0", "auto").unwrap();
         assert_eq!(c.gain[0], None);
-        assert!(c.set("adc0", "comp-pb").and_then(|_| c.validate()).is_err());
+        assert!(c.set("adc0", "component-pb").and_then(|_| c.validate()).is_err());
         assert!(c.set("nope", "1").is_err());
         for (k, _) in KEYS {
             assert!(!matches!(CaptureConfig::default().set(k, "x"), Err(e) if e.to_string().starts_with("unknown option")), "{k}");

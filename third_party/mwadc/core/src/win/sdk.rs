@@ -277,7 +277,7 @@ sdk_api! {
 
 static API: OnceLock<Api> = OnceLock::new();
 
-/// Load the SDK DLL: explicit path, next to mwadc.exe, then the DLL search path. The release
+/// Load the SDK DLL: explicit path (the C API's), else next to the exe, System32, then the DLL search path. The release
 /// `LibMWCapture.dll` comes with the Magewell runtime (`MWCaptureRT.exe`). The SDK installer's
 /// debug `LibMWCaptured.dll` is deliberately not used.
 pub fn load(explicit: Option<&Path>) -> Result<&'static Api> {
@@ -288,12 +288,11 @@ pub fn load(explicit: Option<&Path>) -> Result<&'static Api> {
     if let Some(p) = explicit {
         candidates.push(p.to_path_buf());
     } else {
-        if let Ok(p) = std::env::var("MWADC_SDK_DLL") {
-            candidates.push(PathBuf::from(p));
-        }
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
             candidates.push(dir.join("LibMWCapture.dll"));
         }
+        // Where MWCaptureRT.exe installs it (64-bit System32), then the normal DLL search path.
+        candidates.push(system_dir().join("LibMWCapture.dll"));
         candidates.push(PathBuf::from("LibMWCapture.dll"));
     }
     let mut errs = Vec::new();
@@ -312,11 +311,19 @@ pub fn load(explicit: Option<&Path>) -> Result<&'static Api> {
          Download and install MWCaptureRT.exe from:\n\
          https://github.com/jonasCz/mwadc/releases\n\
          \n\
-         (Or point mwadc at an existing copy with --dll <path> or the MWADC_SDK_DLL environment variable.)\n\
-         \n\
          Locations tried:\n{}",
         errs.join("\n")
     )
+}
+
+/// The Windows system directory (`C:\Windows\System32` for a 64-bit process).
+fn system_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return PathBuf::from(r"C:\Windows\System32");
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..n]))
 }
 
 pub fn api() -> &'static Api {
@@ -462,8 +469,10 @@ impl Channel {
     pub fn custom_timing_count(&self) -> Result<u32> {
         get!(self, MWGetCustomVideoTimingsCount, u32)
     }
-    pub fn temperature(&self) -> Result<u32> {
-        get!(self, MWGetTemperature, u32)
+    /// FPGA core temperature in °C (the SDK reports tenths of a degree).
+    pub fn temperature(&self) -> Result<f64> {
+        let t: u32 = get!(self, MWGetTemperature, u32)?;
+        Ok(t as f64 / 10.0)
     }
     pub fn frame_info(&self, slot: u8) -> Result<FrameInfo> {
         let mut v = FrameInfo::default();

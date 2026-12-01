@@ -639,6 +639,10 @@ static void gui_ui_level_autostop_reconcile_vpp(gui_app_t *app)
     gui_settings_save(&app->settings);
 }
 
+#ifndef ENABLE_RTLSDR
+// Builds without librtlsdr: no SDR devices (shared toolbar code still asks).
+static bool gui_ui_selected_device_is_sdr(const gui_app_t *app) { (void)app; return false; }
+#endif
 #ifdef ENABLE_RTLSDR
 // Generic SDR device check. True for any I/Q-providing SDR backend (today
 // only RTL-SDR; add future SDR backends here so the SDR controls show for
@@ -1731,6 +1735,7 @@ static char status_missed_display[16];
 static char status_errors_display[16];
 static char status_rf_buf_display[16];
 static char status_aud_buf_display[16];
+static char status_card_temp_display[16];
 static char status_free_space_display[120];
 static char status_message_display[256];
 static char status_record_timer_display[16];
@@ -4367,11 +4372,18 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                                                  app->settings.rtlsdr_hifi_rf_tag, true);
                         }
                     } else {
+                        // Magewell: RF A/B can only be captured with an input selected above.
+                        const bool mw_dev = gui_ui_selected_device_is_mwadc(app);
+                        const bool mw_a_na = mw_dev && !gui_ui_mwadc_channel_has_input(app, 0);
+                        const bool mw_b_na = mw_dev && !gui_ui_mwadc_channel_has_input(app, 1);
                         CLAY(CLAY_ID("ToggleRowCaptureA"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 10 } }) {
-                            CLAY(CLAY_ID("ToggleCaptureA"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(app->settings.capture_a ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
-                                CLAY_TEXT(app->settings.capture_a ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
+                            const bool a_on = app->settings.capture_a && !mw_a_na;
+                            Color cap_a_toggle_bg = mw_a_na ? ui_disabled_color(COLOR_BUTTON) : (a_on ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
+                            Color cap_a_fg = mw_a_na ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
+                            CLAY(CLAY_ID("ToggleCaptureA"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(cap_a_toggle_bg), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
+                                CLAY_TEXT(mw_a_na ? CLAY_STRING("N/A") : a_on ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
                             }
-                            CLAY_TEXT(CLAY_STRING("RF A"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
+                            CLAY_TEXT(mw_a_na ? CLAY_STRING("RF A - select an input above first") : CLAY_STRING("RF A"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
 
                             // RF bit depth selector (moved up into Capture segment)
                             CLAY(CLAY_ID("CaptureRowSpacerA"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
@@ -4384,13 +4396,14 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                         }
 
                         CLAY(CLAY_ID("ToggleRowCaptureB"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 10 } }) {
-                            Color cap_b_toggle_bg = settings_b_disabled ? ui_disabled_color(app->settings.capture_b ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON) : (app->settings.capture_b ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
-                            Color cap_b_toggle_fg = settings_b_disabled ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
+                            const bool b_off_ui = settings_b_disabled || mw_b_na;
+                            Color cap_b_toggle_bg = b_off_ui ? ui_disabled_color(app->settings.capture_b && !mw_b_na ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON) : (app->settings.capture_b ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
+                            Color cap_b_toggle_fg = b_off_ui ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
                             CLAY(CLAY_ID("ToggleCaptureB"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(cap_b_toggle_bg), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
-                                CLAY_TEXT(app->settings.capture_b ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_b_toggle_fg) }));
+                                CLAY_TEXT(mw_b_na ? CLAY_STRING("N/A") : app->settings.capture_b ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_b_toggle_fg) }));
                             }
-                            Color rf_b_label_fg = settings_b_disabled ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
-                            CLAY_TEXT(CLAY_STRING("RF B"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(rf_b_label_fg) }));
+                            Color rf_b_label_fg = b_off_ui ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
+                            CLAY_TEXT(mw_b_na ? CLAY_STRING("RF B - select an input above first") : CLAY_STRING("RF B"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(rf_b_label_fg) }));
 
                             CLAY(CLAY_ID("CaptureRowSpacerB"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
                             snprintf(settings_rf_bits_b_display, sizeof(settings_rf_bits_b_display), "%s-bit", rf_bits_label(app->settings.rf_bits_b));
@@ -6380,6 +6393,7 @@ static int gui_ui_toolbar_connection_width(const gui_app_t *app, bool compact,
 
 static void render_toolbar_connection_group(bool control_capturing,
                                             bool control_starting,
+                                            bool connecting,
                                             int toolbar_text_size,
                                             int toolbar_gap,
                                             int connect_button_width,
@@ -6399,8 +6413,8 @@ static void render_toolbar_connection_group(bool control_capturing,
             .childGap = toolbar_gap
         }
     }) {
-        Color connect_color = (control_capturing || control_starting) ? COLOR_CLIP_RED : COLOR_SYNC_GREEN;
-        const char *connect_label = control_starting ? "Cancel" : control_capturing ? "Disconnect" : "Connect";
+        Color connect_color = connecting ? COLOR_BUTTON : (control_capturing || control_starting) ? COLOR_CLIP_RED : COLOR_SYNC_GREEN;
+        const char *connect_label = connecting ? "Connecting" : control_starting ? "Cancel" : control_capturing ? "Disconnect" : "Connect";
         CLAY(CLAY_ID("ConnectButton"), {
             .layout = {
                 .sizing = { CLAY_SIZING_FIXED(connect_button_width), CLAY_SIZING_FIXED(32) },
@@ -6712,6 +6726,11 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
     bool control_capturing = gui_net_is_client(app)
         ? gui_net_client_peer_capturing(app) : app->is_capturing;
     bool playback_starting = gui_playback_is_starting(app);
+    // Magewell: opening and arming the card takes a while (worker thread).
+    bool card_connecting = false;
+#ifdef ENABLE_MWADC
+    card_connecting = gui_mwadc_is_starting();
+#endif
     const device_info_t *selected_device =
         app->selected_device >= 0 && app->selected_device < app->device_count
             ? &app->devices[app->selected_device] : NULL;
@@ -7053,6 +7072,7 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
         if (!toolbar_two_rows) {
             render_toolbar_connection_group(control_capturing,
                                             playback_starting,
+                                            card_connecting,
                                             toolbar_text_size,
                                             toolbar_gap,
                                             connect_button_width,
@@ -7200,6 +7220,7 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
             }) {
                 render_toolbar_connection_group(control_capturing,
                                                 playback_starting,
+                                                card_connecting,
                                                 toolbar_text_size,
                                                 toolbar_gap,
                                                 connect_button_width,
@@ -8772,6 +8793,24 @@ static bool render_main_panels(gui_app_t *app) {
         }
     }
     int device_buffer_level = GUI_DEVICE_BUFFER_LAYOUT_FULL;
+    /* Magewell: FPGA core temperature while the card is open (idle ~80 C).
+     * Yellow from 90 C, red from 100 C (Magewell: up to 100 C is normal). */
+    status_card_temp_display[0] = '\0';
+    Color card_temp_color = COLOR_TEXT;
+    bool show_card_temp = false;
+#ifdef ENABLE_MWADC
+    {
+        double card_temp_c;
+        if (!gui_net_is_client(app) && gui_ui_selected_device_is_mwadc(app) &&
+            gui_mwadc_temperature(&card_temp_c)) {
+            show_card_temp = true;
+            snprintf(status_card_temp_display, sizeof(status_card_temp_display),
+                     "%.0f\xC2\xB0" "C", card_temp_c);
+            if (card_temp_c >= 100.0) card_temp_color = COLOR_CLIP_RED;
+            else if (card_temp_c >= 90.0) card_temp_color = COLOR_METER_YELLOW;
+        }
+    }
+#endif
     // Detect an error/denied/failed or critical capture-stop status so the bar can
     // yield space to it: when an error is being shown, hide the free-space
     // readout (and widen the message budget) so the actual error text isn't
@@ -9156,6 +9195,10 @@ static bool render_main_panels(gui_app_t *app) {
     int errors_text_width = frames_text_width;
     int rf_text_width = gui_ui_measure_text_width(app, "100%", status_font_size, status_readout_font_id);
     int aud_text_width = rf_text_width;
+    int card_temp_label_width = show_card_temp
+        ? gui_ui_measure_text_width(app, "FPGA:", status_font_size, 0) : 0;
+    int card_temp_value_width = show_card_temp
+        ? gui_ui_measure_text_width(app, "100\xC2\xB0" "C", status_font_size, status_readout_font_id) : 0;
     int free_space_text_width = status_free_space_tier_width[status_free_space_tier];
     int free_space_width_budget = free_space_text_width;
     int free_space_min_width = status_tiny ? 22 : 48;
@@ -9249,6 +9292,10 @@ static bool render_main_panels(gui_app_t *app) {
         }
         if (show_device_buffer_status) {
             right_required_width += device_buffer_tier_width[device_buffer_level];
+            right_group_count++;
+        }
+        if (show_card_temp) {
+            right_required_width += card_temp_label_width + status_counter_inner_gap + card_temp_value_width;
             right_group_count++;
         }
         right_required_width += rf_group_width + audio_group_width;
@@ -9394,6 +9441,10 @@ static bool render_main_panels(gui_app_t *app) {
         }
 
         /* Last-resort fallback only after all dynamic contraction paths. */
+        if (show_card_temp) {
+            show_card_temp = false;
+            continue;
+        }
         if (show_sample_rate) {
             show_sample_rate = false;
             continue;
@@ -9784,6 +9835,25 @@ static bool render_main_panels(gui_app_t *app) {
                         }) {
                             CLAY_TEXT(make_string(status_device_buffer_view.caption),
                                 CLAY_TEXT_CONFIG({ .fontSize = status_font_size, .fontId = status_readout_font_id, .textColor = to_clay_color(device_buffer_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                        }
+                    }
+                }
+
+                if (show_card_temp) {
+                    CLAY(CLAY_ID("CardTempStatus"), {
+                        .layout = {
+                            .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) },
+                            .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                            .childGap = status_counter_inner_gap
+                        }
+                    }) {
+                        CLAY_TEXT(CLAY_STRING("FPGA:"),
+                            CLAY_TEXT_CONFIG({ .fontSize = status_font_size, .textColor = to_clay_color(COLOR_TEXT_DIM), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                        CLAY(CLAY_ID("CardTempValue"), {
+                            .layout = { .sizing = { CLAY_SIZING_FIXED(card_temp_value_width), CLAY_SIZING_FIT(0) } }
+                        }) {
+                            CLAY_TEXT(make_string(status_card_temp_display),
+                                CLAY_TEXT_CONFIG({ .fontSize = status_font_size, .fontId = status_readout_font_id, .textColor = to_clay_color(card_temp_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                         }
                     }
                 }
@@ -11870,7 +11940,10 @@ void gui_handle_interactions(gui_app_t *app) {
                 return;
             }
 #endif
-            if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureA"))) {
+            const bool mw_dev_click = gui_ui_selected_device_is_mwadc(app);
+            const bool mw_a_na_click = mw_dev_click && !gui_ui_mwadc_channel_has_input(app, 0);
+            const bool mw_b_na_click = mw_dev_click && !gui_ui_mwadc_channel_has_input(app, 1);
+            if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureA")) && !mw_a_na_click) {
                 app->settings.capture_a = !app->settings.capture_a;
                 gui_settings_save(&app->settings);
                 if (!gui_ui_text_field_can_edit(app, s_active_text_field)) {
@@ -11878,7 +11951,9 @@ void gui_handle_interactions(gui_app_t *app) {
                 }
             }
             if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureB"))) {
-                if (settings_b_disabled) {
+                if (mw_b_na_click) {
+                    gui_app_set_status(app, "Select a channel B input in the Magewell settings first");
+                } else if (settings_b_disabled) {
                     if (settings_ddd_mode) {
                         gui_app_set_status(app, "DdD is single-channel; channel B has no signal source");
                     } else if (settings_fx3_mode) {

@@ -30,12 +30,12 @@
 typedef struct gui_app gui_app_t;
 
 // Card kinds (mwadc docs/15): which analog jacks a card has.
-enum { MWADC_CARD_HDMI = 1, MWADC_CARD_DVI = 2, MWADC_CARD_AIO = 4 };
+enum { MWADC_CARD_HDMI = 1, MWADC_CARD_DVI = 2, MWADC_CARD_AIO = 4, MWADC_CARD_DUAL_DVI = 8 };
 // MWADC_CARD_* of an SDK product id; 0 = not supported (no ADV7842 analog front end).
 unsigned gui_mwadc_card_of_product(unsigned product_id);
 
 typedef struct {
-    int  board;          // rotary switch number
+    int  board;          // device key: rotary switch | channel << 4 (channel 1 = a Dual DVI's second)
     unsigned card;       // MWADC_CARD_*
     int  sdk_index;
     char name[64];
@@ -52,6 +52,9 @@ typedef struct {
 
 extern const mwadc_gui_input_t gui_mwadc_inputs[];
 extern const int gui_mwadc_input_count;
+// True when inputs i and j cannot run on the two channels together: the same ADC, or the same jack
+// (one jack on two ADCs would only record the same signal twice).
+bool gui_mwadc_inputs_clash(int i, int j);
 // True when input i exists on the selected card (the DVI card has VGA only, the HDMI card no VGA).
 bool gui_mwadc_input_on_card(const gui_app_t *app, int i);
 // CH A / CH B inputs as used on the selected card (B = -1: off); A falls back to the card's first
@@ -65,14 +68,30 @@ extern const int gui_mwadc_aa_choice_count;
 extern const int gui_mwadc_input_offset_choices[];
 extern const int gui_mwadc_input_offset_choice_count;
 int gui_mwadc_input_offset_of(const gui_app_t *app);
-// Sample-rate choices (Hz) for the UI cycle.
-extern const uint32_t gui_mwadc_rate_choices[];
-extern const int gui_mwadc_rate_choice_count;
+// Sample-rate menu: rate and bits per sample on the card's PCIe link (settings mwadc_rate_hz,
+// mwadc_bits). 8 bits applies to two channels only (RGB24); one channel on ADC0 is always Y16.
+typedef struct {
+    uint32_t hz;
+    int bits; // 10 or 8
+} gui_mwadc_rate_option_t;
+extern const gui_mwadc_rate_option_t gui_mwadc_rate_options[];
+extern const int gui_mwadc_rate_option_count;
 
-// Highest sample rate for the current inputs: 160 MSPS with CH A on ADC0 and CH B off
-// (Y16), else 100 MSPS (RG10). The effective rate is the setting capped at that.
+// Highest sample rate for the current inputs and bit depth: 160 MSPS with CH A on ADC0 and CH B off
+// (Y16), else 100 MSPS (RG10) or 120 MSPS at 8 bits (RGB24). The effective rate is the setting
+// capped at that.
 uint32_t gui_mwadc_max_rate(const gui_app_t *app);
 uint32_t gui_mwadc_effective_rate(const gui_app_t *app);
+// Bits per sample the card is set to: 8 only with the 8-bit setting and two channels (else 10).
+int gui_mwadc_link_bits(const gui_app_t *app);
+// Rate option i for the current inputs: whether it is offered at all (8-bit options only with two
+// channels), whether these inputs can run it, and the share of the card's PCIe link it needs
+// (frame read time / frame period; mwadc docs/11 §4).
+bool gui_mwadc_rate_option_shown(const gui_app_t *app, int i);
+bool gui_mwadc_rate_option_usable(const gui_app_t *app, int i);
+double gui_mwadc_rate_option_link_load(const gui_app_t *app, int i);
+// The option matching the effective rate and bits, -1 if none.
+int gui_mwadc_rate_option_current(const gui_app_t *app);
 
 // Levels, in the order the card applies them (mwadc docs/14 §1, §3a), set by hand (no calibration):
 //   1. analog gain  AFE 0x0C[4:0] 0..31, shared by all ADCs (31 = normal, 0 = ~1.9x input range)
@@ -100,7 +119,8 @@ void   gui_mwadc_adc_window(int adc, int gain, int centre, double *lo, double *h
 // Resolution these levels give: `span` = ADC10 steps of the ADC range that land inside the output,
 // `code_bits` = log2 of the distinct output levels over it (12-bit limited), `enob` = noise-limited
 // effective bits for a sine filling that span (analog noise ~0.56 ADC10 steps rms, docs/14 §5b).
-void   gui_mwadc_effective_bits(int adc, int gain, int centre, double *span, double *code_bits, double *enob);
+// `link_bits`: bits per sample on the PCIe link (gui_mwadc_link_bits: 10, or 8 = 4x coarser codes).
+void   gui_mwadc_effective_bits(int adc, int gain, int centre, int link_bits, double *span, double *code_bits, double *enob);
 // ADC (0..2) behind GUI channel 0 (A) / 1 (B); -1 when that channel is off.
 int    gui_mwadc_channel_adc(const gui_app_t *app, int ch);
 // Seconds since the card was last armed with its current inputs / rate (inputs with the clamp
@@ -124,8 +144,12 @@ const char *gui_mwadc_missing_card(void);
 void gui_mwadc_show_sdk_missing(void);
 
 // Open (if needed), arm with the current settings and start streaming into
-// BUF_CAPTURE_RF + extraction + display. Returns 0 on success.
-int gui_mwadc_start(gui_app_t *app, int board);
+// BUF_CAPTURE_RF + extraction + display. Runs on a worker thread (the card takes seconds to arm):
+// returns 0 once started, the result comes from gui_mwadc_poll_start(); -1 if it cannot start.
+int gui_mwadc_start(gui_app_t *app, int key);
+bool gui_mwadc_is_starting(void);
+// Per frame: 0 = still starting / nothing pending, 1 = capture started, -1 = start failed.
+int gui_mwadc_poll_start(gui_app_t *app);
 
 // Stop streaming (the card stays armed).
 void gui_mwadc_stop(gui_app_t *app);
@@ -149,6 +173,10 @@ int gui_mwadc_apply_settings(gui_app_t *app);
 
 // Put the card back to normal video use and close it (app exit, other device).
 void gui_mwadc_release(void);
+
+// FPGA core temperature (degrees C) of the open card, read at most once a second (UI thread).
+// False while no card is open (before the first capture, after gui_mwadc_release).
+bool gui_mwadc_temperature(double *celsius);
 
 #endif // ENABLE_MWADC
 

@@ -1,27 +1,20 @@
 <#
 .SYNOPSIS
-  Build the mwadc CLI on Windows and stage it with the Magewell SDK DLL in dist\.
+  Build mwadc.exe and mwadc-utils.exe (release) into dist\.
 
 .DESCRIPTION
   Needs the Rust MSVC toolchain (rustup default stable-x86_64-pc-windows-msvc, which needs the
   "Desktop development with C++" build tools). Nothing from the Magewell SDK is needed at build
-  time: LibMWCapture.dll is loaded at run time. This script only copies it next to mwadc.exe
-  if it can find one.
+  time: the tools load LibMWCapture.dll at run time from next to themselves or from System32,
+  where the Magewell runtime (MWCaptureRT.exe) installs it.
 
-.PARAMETER SdkDll
-  Path to LibMWCapture.dll (x64). Default: search the Magewell SDK/runtime install locations.
-
-.PARAMETER Debug
-  Build the debug profile instead of release.
+  dist\ is emptied of earlier build output first (old executables, DLLs, symbols and headers), so
+  it holds exactly the two tools afterwards. Anything else in it (such as old capture folders) is
+  left alone and listed.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-  powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SdkDll "C:\path\to\LibMWCapture.dll"
 #>
-param(
-    [string]$SdkDll = "",
-    [switch]$Debug
-)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -30,51 +23,27 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "cargo not found. Install Rust from https://rustup.rs (MSVC toolchain)."
 }
 
-$profileDir = if ($Debug) { "debug" } else { "release" }
-# The CLI only. mwadc_ffi.dll (C API) is built by MISRC-GUI's meson build (scripts\meson-cargo.py).
-$cargoArgs = @("build", "--locked", "--package", "mwadc", "--target", "x86_64-pc-windows-msvc")
-if (-not $Debug) { $cargoArgs += "--release" }
+# The CLI package only (both tools). mwadc_ffi.dll is built by MISRC-GUI's meson build (scripts\meson-cargo.py).
+$cargoArgs = @("build", "--locked", "--release", "--package", "mwadc")
 Write-Host "cargo $($cargoArgs -join ' ')"
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$exe = Join-Path $root "target\x86_64-pc-windows-msvc\$profileDir\mwadc.exe"
-Copy-Item $exe $dist -Force
-$pdb = [IO.Path]::ChangeExtension($exe, ".pdb")
-if (Test-Path $pdb) { Copy-Item $pdb $dist -Force }
-
-# Find the release SDK DLL. The runtime installer (MWCaptureRT.exe) puts it in System32;
-# the SDK ships a copy with its Python example; the SDK installer itself only installs the
-# debug LibMWCaptured.dll.
-if (-not $SdkDll) {
-    $candidates = @(
-        "$env:WINDIR\System32\LibMWCapture.dll",
-        "${env:ProgramFiles(x86)}\Magewell\*\SDKv3\Examples\Python\AVCapturePY\mwcapture\bin\x64\LibMWCapture.dll",
-        "$env:ProgramFiles\Magewell\*\SDKv3\Examples\Python\AVCapturePY\mwcapture\bin\x64\LibMWCapture.dll"
-    )
-    foreach ($c in $candidates) {
-        $hit = Get-ChildItem -Path $c -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($hit) { $SdkDll = $hit.FullName; break }
-    }
-    if (-not $SdkDll) {
-        foreach ($base in @("${env:ProgramFiles(x86)}\Magewell", "$env:ProgramFiles\Magewell")) {
-            $hit = Get-ChildItem -Path $base -Recurse -Filter LibMWCapture.dll -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
-            if ($hit) { $SdkDll = $hit.FullName; break }
-        }
-    }
-}
-if ($SdkDll -and (Test-Path $SdkDll)) {
-    Copy-Item $SdkDll $dist -Force
-    Write-Host "staged SDK DLL: $SdkDll"
-} else {
-    Write-Warning ("LibMWCapture.dll not found. Download and install MWCaptureRT.exe from https://github.com/jonasCz/mwadc/releases, " +
-        "pass -SdkDll, or run mwadc with --dll <path>.")
+Get-ChildItem -LiteralPath $dist -File |
+    Where-Object { $_.Extension -in ".exe", ".dll", ".pdb", ".lib", ".h" } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+$tools = @("mwadc.exe", "mwadc-utils.exe")
+foreach ($t in $tools) {
+    Copy-Item (Join-Path $root "target\release\$t") $dist -Force
 }
 
+$other = @(Get-ChildItem -LiteralPath $dist | Where-Object { $tools -notcontains $_.Name })
 Write-Host ""
-Write-Host "built $dist\mwadc.exe"
-Write-Host "first run:  $dist\mwadc.exe list"
-Write-Host "then:       $dist\mwadc.exe -b 0 capture   (see docs\12-mwadc.md)"
+Write-Host "built $dist\mwadc.exe and $dist\mwadc-utils.exe"
+if ($other.Count -gt 0) {
+    Write-Host "also in dist\ (not from this build, left alone): $(($other | ForEach-Object Name) -join ', ')"
+}
+Write-Host "first run:  $dist\mwadc-utils.exe list"
+Write-Host "then:       $dist\mwadc.exe --help"

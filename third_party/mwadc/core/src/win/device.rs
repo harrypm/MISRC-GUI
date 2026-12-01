@@ -3,7 +3,8 @@
 //!
 //! The card stays armed between streams, so a GUI can preview, record and change settings
 //! without the 1-2 minute clamp-off settling that every re-arm costs (docs/13 §3). It is restored
-//! by `restore()`, by dropping the `Device`, or (after a crash) by the next `open()`+`arm()`.
+//! by `restore()`, by dropping the `Device`, or (after a crash) by the next `open()`+`arm()` or
+//! `recover()`, with the original input, scan setting and EDID from the state file (`crate::state`).
 
 use std::sync::Arc;
 use std::thread::sleep;
@@ -17,11 +18,11 @@ use super::sdk::{self, Channel, CustomTiming, Instance, VideoSignalStatus};
 use super::stream::{FrameSink, Geometry, Stream, StreamOptions};
 use crate::audiolock::RfClock;
 use crate::adv7842::{FrontEnd, Map, Recipe, CP_MOVED, IO_CP_ADDR, IO_EDID_ADDR};
+use crate::state::{self, Recovery, SavedState};
 use crate::alias::FakeSync;
 use crate::board::{self, Board};
 use crate::bus::{self, RegBus};
-use crate::calib::{self, Levels};
-use crate::config::{CalibUse, CaptureConfig};
+use crate::config::CaptureConfig;
 use crate::fourcc::Format;
 use crate::log::Level;
 use crate::timing::{self, ClockPlan};
@@ -37,14 +38,26 @@ pub struct DeviceInfo {
     pub serial: String,
     pub product: String,
     pub product_id: u16,
-    /// The card model, when mwadc supports it (HDMI, DVI, AIO).
+    /// The card model, when mwadc supports it (HDMI, DVI, AIO, Dual DVI).
     pub model: Option<Board>,
     pub firmware: u32,
     pub driver: u32,
 }
 
-/// Which channel to open: by rotary switch (`board` + `channel`) or SDK index (`device`); with
-/// neither, the only channel present.
+impl DeviceInfo {
+    /// Name to list the channel under: the product, plus "Ch n" for the second channel of a dual
+    /// card, which mwadc treats as a card of its own ("Pro Capture Dual DVI Ch 1").
+    pub fn name(&self) -> String {
+        if self.channel == 0 {
+            self.product.clone()
+        } else {
+            format!("{} Ch {}", self.product, self.channel)
+        }
+    }
+}
+
+/// Which channel to open: by rotary switch (`board` + `channel`; channel 1 is the second channel
+/// of a dual card) or SDK index (`device`); with neither, `channel` of the only card present.
 #[derive(Clone, Debug, Default)]
 pub struct Selector {
     pub board: Option<u8>,
@@ -74,23 +87,33 @@ fn info_of(index: i32, ci: &sdk::ChannelInfo) -> DeviceInfo {
 
 fn select(sel: &Selector) -> Result<i32> {
     let n = sdk::channel_count();
-    let infos: Vec<(i32, u8, u8)> =
-        (0..n).filter_map(|i| sdk::channel_info_by_index(i).ok().map(|ci| (i, ci.board_index, ci.channel_index))).collect();
-    let listing = || infos.iter().map(|(i, b, c)| format!("[{i}] board {b:X} channel {c}")).collect::<Vec<_>>().join(", ");
+    let infos: Vec<DeviceInfo> = (0..n).filter_map(|i| sdk::channel_info_by_index(i).ok().map(|ci| info_of(i, &ci))).collect();
+    let listing = || infos.iter().map(|d| format!("device {:X}: {}", d.board, d.name())).collect::<Vec<_>>().join(", ");
     if let Some(b) = sel.board {
         return infos
             .iter()
-            .find(|&&(_, bb, cc)| bb == b && cc == sel.channel)
-            .map(|&(i, ..)| i)
-            .with_context(|| format!("no channel with board {b:X} channel {}; found: {}", sel.channel, listing()));
+            .find(|d| d.board == b && d.channel == sel.channel)
+            .map(|d| d.index)
+            .with_context(|| match sel.channel {
+                0 => format!("no card with device number {b:X}; found: {}", listing()),
+                c => format!("device {b:X} has no channel {c} (only the Dual DVI has two); found: {}", listing()),
+            });
     }
     if let Some(d) = sel.device {
         return Ok(d);
     }
-    match infos.len() {
+    // No board given: the only card (both channels of a Dual DVI are one card).
+    let mut boards: Vec<u8> = infos.iter().map(|d| d.board).collect();
+    boards.sort_unstable();
+    boards.dedup();
+    match boards.len() {
         0 => bail!("no Magewell channels found"),
-        1 => Ok(infos[0].0),
-        _ => bail!("{} channels found ({}); choose one with --board <rotary switch> (or --device <index>)", infos.len(), listing()),
+        1 => infos
+            .iter()
+            .find(|d| d.channel == sel.channel)
+            .map(|d| d.index)
+            .with_context(|| format!("no channel {} on the card; found: {}", sel.channel, listing())),
+        _ => bail!("{} cards found ({}); choose one with --device <rotary switch number>", boards.len(), listing()),
     }
 }
 
@@ -101,8 +124,9 @@ pub struct Armed {
     pub plan: ClockPlan,
     pub recipe: Recipe,
     pub geometry: Geometry,
-    /// The calibration levels that were applied (if any).
-    pub calibration: Option<Levels>,
+    /// The EDID RAM before arming, written back on restore.
+    #[serde(skip)]
+    pub edid: [u8; 256],
 }
 
 impl Armed {
@@ -130,7 +154,7 @@ impl Device {
         let ch = Channel::open(select(sel)?)?;
         let ks = KsDevice::open(&ch.path)?;
         let info = info_of(ch.index, &ch.info()?);
-        say!("card: [{}] board {:X} channel {}, {} (product {:#x}), serial {}", info.index, info.board, info.channel, info.product, info.product_id, info.serial);
+        say!("card: [{}] {} (product {:#x}), board {:X}, serial {}", info.index, info.name(), info.product_id, info.board, info.serial);
         Ok(Device { armed: None, saved: None, ks, ch: Arc::new(ch), info, clock: RfClock::new(), _inst: inst })
     }
 
@@ -140,6 +164,17 @@ impl Device {
 
     pub fn channel(&self) -> &Channel {
         &self.ch
+    }
+
+    /// The channel, shareable with other threads (SDK queries such as the temperature need no
+    /// other state of the device, so they can run while it is armed or streaming).
+    pub fn shared_channel(&self) -> Arc<Channel> {
+        self.ch.clone()
+    }
+
+    /// FPGA core temperature in °C.
+    pub fn temperature(&self) -> Result<f64> {
+        self.ch.temperature()
     }
 
     pub fn armed(&self) -> Option<&Armed> {
@@ -157,7 +192,37 @@ impl Device {
 
     /// True when an earlier (interrupted) run left the ADV7842 maps moved.
     pub fn maps_moved(&mut self) -> Result<bool> {
-        Ok(self.ks.rd(Map::Io, IO_CP_ADDR)? != Map::Cp.addr() || self.ks.rd(Map::Io, IO_EDID_ADDR)? != Map::Edid.addr())
+        state::maps_moved(&mut self.ks)
+    }
+
+    /// This channel's crash-recovery state file.
+    pub fn state_path(&self) -> std::path::PathBuf {
+        state::path(&self.info.serial, self.info.channel)
+    }
+
+    /// Put back a card that an interrupted run left in capture mode; true if it was. The hardware
+    /// decides (IO map addresses); the state file supplies the original input, scan and EDID only
+    /// when it is for this channel, from this boot, and matches the EDID RAM. With the maps at their
+    /// defaults a state file is stale and only deleted.
+    pub fn recover(&mut self) -> Result<bool> {
+        if self.armed.is_some() {
+            bail!("the card is armed by this process");
+        }
+        let p = self.state_path();
+        match state::plan_recovery(&mut self.ks, &p, &self.info.serial, self.info.channel, state::boot_id())? {
+            Recovery::NotMoved => Ok(false),
+            Recovery::Restore(s) => {
+                say!("the card was left in capture mode by an interrupted run; restoring it from {}", p.display());
+                self.restore_to(s.input, Some(s.scan), s.edid().as_ref())?;
+                Ok(true)
+            }
+            Recovery::Unknown(why) => {
+                warn!("!! the card was left in capture mode by an interrupted run; original input/EDID unknown ({why}): re-selecting the current input, EDID left as it is");
+                let input = self.ch.input_source()?;
+                self.restore_to(input, None, None)?;
+                Ok(true)
+            }
+        }
     }
 
     /// Set the card up for raw capture with `cfg` and leave it in capture mode. If it is already
@@ -171,13 +236,7 @@ impl Device {
             warn!("!! {} is not wired to a jack on the {} (its jacks: {}); capturing it anyway", pins.join(", "), model.name(), model.describe_jacks());
         }
         let plan = cfg.plan()?;
-        let cal = match cfg.calibration {
-            CalibUse::Off => None,
-            CalibUse::Auto => calib::Store::load_default()
-                .ok()
-                .and_then(|s| s.levels_for(&self.info.serial, cfg.active_adc(), cfg.clamp_on(), cfg.afe_gain, cfg.input_offset)),
-        };
-        let fe = cfg.front_end(cal.as_ref());
+        let fe = cfg.front_end();
         let recipe = Recipe { adc: cfg.active_adc(), pll_div: plan.pll_div, fr_ll: plan.fr_ll, lines: plan.lines, fe, extra: cfg.extra.clone() };
         if let Some(a) = &self.armed {
             let same = a.recipe.adc == recipe.adc
@@ -190,26 +249,27 @@ impl Device {
                 self.set_front_end(fe)?;
                 let a = self.armed.as_mut().unwrap();
                 a.cfg = cfg.clone();
-                a.calibration = cal;
                 return Ok(self.armed.as_ref().unwrap());
             }
             self.restore()?;
             sleep(Duration::from_millis(1500));
-        } else if self.maps_moved()? {
-            say!("the card was left in capture mode by an interrupted run; resetting first");
-            let input = self.ch.input_source()?;
-            self.restore_to(input, None)?;
+        } else if self.recover()? {
             sleep(Duration::from_millis(1500));
-        }
-        if let Some(c) = &cal {
-            say!("calibration: {}", c.describe());
         }
         say!("clock: {}", plan.describe());
         say!("setup: {}", cfg.describe());
-        self.saved = Some((self.ch.input_source()?, self.ch.input_scan()?));
+        let (input, scan) = (self.ch.input_source()?, self.ch.input_scan()?);
+        self.saved = Some((input, scan));
+        // The EDID RAM picks up CP writes while it stands in for the CP: keep the original, in memory
+        // and in the state file (for `recover` after a crash).
+        let edid = state::read_edid(&mut self.ks, Map::Edid.addr()).context("reading the EDID RAM")?;
+        let p = self.state_path();
+        if let Err(e) = state::save(&p, &SavedState::new(&self.info.serial, self.info.channel, input, scan, &edid)) {
+            warn!("!! cannot save the recovery state ({e:#}); after a crash, `mwadc reset` will not know the original input and EDID");
+        }
         let geometry = Geometry::new(cfg.format, plan.pll_div as usize, plan.lines as usize, plan.sample_rate_hz);
         // From here on the card may be modified: mark it armed so a failure still restores it.
-        self.armed = Some(Armed { cfg: cfg.clone(), plan: plan.clone(), recipe: recipe.clone(), geometry, calibration: cal });
+        self.armed = Some(Armed { cfg: cfg.clone(), plan: plan.clone(), recipe: recipe.clone(), geometry, edid });
         if let Err(e) = self.arm_sequence(model, cfg.format, &plan, &recipe) {
             warn!("!! arm failed: {e:#}");
             let _ = self.restore();
@@ -227,7 +287,7 @@ impl Device {
         //    lib sets the ADV7842 up for its CP path. Input colour = output colour, full range, so the
         //    FPGA colour matrix is identity.
         self.ch.set_input_scan(false)?;
-        let color = if fmt == Format::Rgb10 { sdk::COLOR_RGB } else { sdk::COLOR_YUV601 };
+        let color = if fmt.is_rgb() { sdk::COLOR_RGB } else { sdk::COLOR_YUV601 };
         self.ch.set_input_color(color, sdk::QUANT_FULL)?;
         let carrier = model.carrier_input();
         self.ch.set_input_source(carrier).with_context(|| format!("selecting {} on the {}", sdk::input_name(carrier), model.name()))?;
@@ -310,24 +370,21 @@ impl Device {
 
     /// Put the card back to normal (no-op when not armed).
     pub fn restore(&mut self) -> Result<()> {
-        if self.armed.take().is_none() {
-            return Ok(());
-        }
+        let Some(a) = self.armed.take() else { return Ok(()) };
         let (input, scan) = match self.saved.take() {
             Some(s) => s,
             None => (self.ch.input_source()?, true),
         };
-        self.restore_to(input, Some(scan))
+        self.restore_to(input, Some(scan), Some(&a.edid))
     }
 
     /// Put the card back to normal: maps at their defaults (EDID first, so two maps never share an
-    /// address), our custom timings removed, analog clamp on, input re-selected so the driver
-    /// re-initialises the ADV7842.
-    pub fn restore_to(&mut self, input: u32, scan: Option<bool>) -> Result<()> {
+    /// address), the EDID RAM contents (when known), our custom timings removed, analog clamp on,
+    /// input re-selected so the driver re-initialises the ADV7842; then delete the state file.
+    pub fn restore_to(&mut self, input: u32, scan: Option<bool>, edid: Option<&[u8; 256]>) -> Result<()> {
         self.armed = None;
         let io = Map::Io.addr();
-        self.ks.i2c_write(io, IO_EDID_ADDR, &[Map::Edid.addr()])?;
-        self.ks.i2c_write(io, IO_CP_ADDR, &[Map::Cp.addr()])?;
+        state::restore_maps(&mut self.ks, edid)?;
         let timings = self.ch.custom_timings()?;
         let keep: Vec<CustomTiming> = timings.iter().copied().filter(|t| !is_ours(t)).collect();
         if keep.len() != timings.len() {
@@ -342,7 +399,14 @@ impl Device {
         if let Some(s) = scan {
             self.ch.set_input_scan(s)?;
         }
-        say!("card restored: maps at their defaults, clamp on, input {} re-selected", sdk::input_name(input));
+        say!(
+            "card restored: maps at their defaults, {}clamp on, input {} re-selected",
+            if edid.is_some() { "EDID written back, " } else { "" },
+            sdk::input_name(input)
+        );
+        if let Err(e) = state::remove(&self.state_path()) {
+            warn!("!! {e:#}");
+        }
         Ok(())
     }
 }

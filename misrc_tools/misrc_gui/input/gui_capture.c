@@ -2054,6 +2054,9 @@ int gui_app_start_capture(gui_app_t *app) {
     if (!app || gui_playback_is_starting(app)) {
         return -1;
     }
+#ifdef ENABLE_MWADC
+    if (gui_mwadc_is_starting()) return 0; // the card is still connecting
+#endif
 #ifdef __ANDROID__
     if (gui_net_capture_controls_locked(app)) return -1;
 #endif
@@ -2251,25 +2254,9 @@ int gui_app_start_capture(gui_app_t *app) {
     // Magewell raw ADC: two of the card's ADCs -> channels A/B.
     if (dev->type == DEVICE_TYPE_MWADC) {
         proc_set_priority(PROC_PRIORITY_ABOVE);
+        // The card arms on a worker; gui_app_poll_capture_start() finishes the start.
         int mw_rc = gui_mwadc_start(app, dev->index);
-        if (mw_rc == 0) {
-            app->capture_start_time = gui_runtime_time();
-            app->reconnect_pending = false;
-            app->reconnect_attempts = 0;
-            {
-                time_t t = time(NULL);
-                struct tm tmv;
-                localtime_s(&tmv, &t);
-                snprintf(app->capture_timestamp, sizeof(app->capture_timestamp), "%04d.%02d.%02d_%02d.%02d.%02d",
-                         (tmv.tm_year + 1900), (tmv.tm_mon + 1), (tmv.tm_mday),
-                         (tmv.tm_hour), (tmv.tm_min), (tmv.tm_sec));
-            }
-            gui_capture_hold_power_assertions();
-            // Line-in -> BUF_CAPTURE_AUDIO: the monitor/meters/WAV thread, as for DdD Clockgen.
-            if (gui_mwadc_line_audio_running()) (void)gui_audio_start(app, &app->buffers);
-        } else {
-            proc_set_priority(PROC_PRIORITY_NORMAL);
-        }
+        if (mw_rc != 0) proc_set_priority(PROC_PRIORITY_NORMAL);
         return mw_rc;
     }
 #endif
@@ -2758,6 +2745,29 @@ windows_mf_open_hid:
 
 void gui_app_poll_capture_start(gui_app_t *app) {
     if (!app) return;
+#ifdef ENABLE_MWADC
+    {
+        int mw = gui_mwadc_poll_start(app);
+        if (mw > 0) {
+            app->capture_start_time = gui_runtime_time();
+            app->reconnect_pending = false;
+            app->reconnect_attempts = 0;
+            {
+                time_t t = time(NULL);
+                struct tm tmv;
+                localtime_s(&tmv, &t);
+                snprintf(app->capture_timestamp, sizeof(app->capture_timestamp), "%04d.%02d.%02d_%02d.%02d.%02d",
+                         (tmv.tm_year + 1900), (tmv.tm_mon + 1), (tmv.tm_mday),
+                         (tmv.tm_hour), (tmv.tm_min), (tmv.tm_sec));
+            }
+            gui_capture_hold_power_assertions();
+            // Line-in -> BUF_CAPTURE_AUDIO: the monitor/meters/WAV thread, as for DdD Clockgen.
+            if (gui_mwadc_line_audio_running()) (void)gui_audio_start(app, &app->buffers);
+        } else if (mw < 0) {
+            proc_set_priority(PROC_PRIORITY_NORMAL);
+        }
+    }
+#endif
 #ifdef __ANDROID__
     android_poll_capture_transition(app);
 #endif

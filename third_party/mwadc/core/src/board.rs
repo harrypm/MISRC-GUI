@@ -1,7 +1,7 @@
 //! The Pro Capture cards with an ADV7842 analog front end, and what each one wires to its jacks.
 //!
-//! From Magewell's driver 1.3.0.4437 (docs/15): product 0x102 (AIO), 0x103 (DVI) and 0x104 (HDMI)
-//! run the same ADV7842 code. Its input mux puts VGA on Ain1/2/3, Component on Ain4/5/6, S-video on
+//! From Magewell's driver 1.3.0.4437 (docs/15): product 0x102 (AIO), 0x103 (DVI), 0x104 (HDMI) and
+//! 0x107 (Dual DVI, one ADV7842 per channel) run the same ADV7842 code. Its input mux puts VGA on Ain1/2/3, Component on Ain4/5/6, S-video on
 //! Ain10/12 and composite on Ain11 (ADI's reference wiring, UG-214 Table 7); the boards differ in
 //! which of those inputs the driver offers. "Version B" of the HDMI and DVI cards (firmware 2.x)
 //! only changes the line-in codec, which mwadc reaches through the SDK.
@@ -21,6 +21,9 @@ pub enum Board {
     Dvi,
     /// Pro Capture AIO: VGA, Component, S-video and composite.
     Aio,
+    /// Pro Capture Dual DVI: two independent channels (one FPGA and ADV7842 each, listed as two
+    /// devices), each with VGA on its DVI-I connector; no line-in.
+    DualDvi,
 }
 
 /// A breakout jack: its `--adcN` name, a label and the ADV7842 pin it is wired to.
@@ -36,16 +39,16 @@ pub const JACKS: &[Jack] = &[
     Jack { name: "vga-g", label: "VGA G", pin: 1 },
     Jack { name: "vga-r", label: "VGA R", pin: 2 },
     Jack { name: "vga-b", label: "VGA B", pin: 3 },
-    Jack { name: "comp-y", label: "Component Y", pin: 4 },
-    Jack { name: "comp-pr", label: "Component Pr", pin: 5 },
-    Jack { name: "comp-pb", label: "Component Pb", pin: 6 },
-    Jack { name: "yc-y", label: "S-video Y", pin: 10 },
-    Jack { name: "cvbs", label: "Composite", pin: 11 },
-    Jack { name: "yc-c", label: "S-video C", pin: 12 },
+    Jack { name: "component-y", label: "Component Y", pin: 4 },
+    Jack { name: "component-pr", label: "Component Pr", pin: 5 },
+    Jack { name: "component-pb", label: "Component Pb", pin: 6 },
+    Jack { name: "svideo-y", label: "S-video Y", pin: 10 },
+    Jack { name: "composite", label: "Composite", pin: 11 },
+    Jack { name: "svideo-c", label: "S-video C", pin: 12 },
 ];
 
 impl Board {
-    pub const ALL: [Board; 3] = [Board::Hdmi, Board::Dvi, Board::Aio];
+    pub const ALL: [Board; 4] = [Board::Hdmi, Board::Dvi, Board::Aio, Board::DualDvi];
 
     /// The board for an SDK product id (`MWCAP_CHANNEL_INFO.wProductID`), if mwadc supports it.
     pub fn from_product(id: u16) -> Option<Board> {
@@ -53,6 +56,7 @@ impl Board {
             0x104 => Some(Board::Hdmi),
             0x103 => Some(Board::Dvi),
             0x102 => Some(Board::Aio),
+            0x107 => Some(Board::DualDvi),
             _ => None,
         }
     }
@@ -62,6 +66,7 @@ impl Board {
             Board::Hdmi => 0x104,
             Board::Dvi => 0x103,
             Board::Aio => 0x102,
+            Board::DualDvi => 0x107,
         }
     }
 
@@ -70,6 +75,7 @@ impl Board {
             Board::Hdmi => "Pro Capture HDMI",
             Board::Dvi => "Pro Capture DVI",
             Board::Aio => "Pro Capture AIO",
+            Board::DualDvi => "Pro Capture Dual DVI",
         }
     }
 
@@ -77,7 +83,7 @@ impl Board {
     pub fn pins(self) -> &'static [u8] {
         match self {
             Board::Hdmi => &[4, 5, 6, 10, 11, 12],
-            Board::Dvi => &[1, 2, 3],
+            Board::Dvi | Board::DualDvi => &[1, 2, 3],
             Board::Aio => &[1, 2, 3, 4, 5, 6, 10, 11, 12],
         }
     }
@@ -89,29 +95,35 @@ impl Board {
     /// Default ADC0/1/2 pins: one jack on every ADC.
     pub fn default_adc(self) -> [u8; 3] {
         match self {
-            Board::Dvi => [1, 2, 3],
+            Board::Dvi | Board::DualDvi => [1, 2, 3],
             _ => [4, 5, 6],
         }
     }
 
     /// The SDK input `arm` selects so that the driver sets the ADV7842 up for its CP (graphics)
-    /// path; the recipe then overrides the input mux. The DVI card offers no Component.
+    /// path; the recipe then overrides the input mux. The DVI cards offer no Component.
     pub fn carrier_input(self) -> u32 {
         match self {
-            Board::Dvi => INPUT_VGA,
+            Board::Dvi | Board::DualDvi => INPUT_VGA,
             _ => INPUT_COMPONENT,
         }
     }
 
+    /// True when the card has an analog line-in (the Dual DVI has HDMI audio only).
+    pub fn has_line_in(self) -> bool {
+        self != Board::DualDvi
+    }
+
     /// Hardware revision as the driver tells it from the firmware version: "B" (new line-in codec)
-    /// from firmware 2.0 on the HDMI and DVI cards, 4.0 on the AIO; "A" (WM8731) before.
-    pub fn revision(self, firmware: u32) -> char {
-        let b_from = if self == Board::Aio { 0x40000 } else { 0x20000 };
-        if firmware >= b_from {
-            'B'
-        } else {
-            'A'
-        }
+    /// from firmware 2.0 on the HDMI and DVI cards, 4.0 on the AIO; "A" (WM8731) before. `None` for
+    /// the Dual DVI, which has no line-in codec.
+    pub fn revision(self, firmware: u32) -> Option<char> {
+        let b_from = match self {
+            Board::Aio => 0x40000,
+            Board::DualDvi => return None,
+            _ => 0x20000,
+        };
+        Some(if firmware >= b_from { 'B' } else { 'A' })
     }
 
     /// Pins of `adc` (0 = off) that are not wired to a jack on this board.
@@ -150,6 +162,10 @@ mod tests {
     fn boards() {
         assert_eq!(Board::from_product(0x103), Some(Board::Dvi));
         assert_eq!(Board::from_product(0x108), None);
+        assert_eq!(Board::from_product(0x107), Some(Board::DualDvi));
+        assert!(!Board::DualDvi.has_line_in());
+        assert_eq!(Board::DualDvi.revision(0x20000), None);
+        assert_eq!(Board::Hdmi.revision(0x20000), Some('B'));
         for b in Board::ALL {
             assert_eq!(Board::from_product(b.product_id()), Some(b));
             check_reach(b.default_adc()).unwrap();

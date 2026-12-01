@@ -16,3 +16,9 @@ Python 3 helpers. Capture analysis needs numpy and scipy.
 - `i2c_writes.py <out.c> <lo> <hi>`: constant-address ADV7842 I2C reads/writes per function.
 - `adv7842_regtable.py <lib> [section off len]`: dump a `g_regItems*` (addr, reg, value) init table.
 - `ks_property_sets.py <MWProCapture.sys>`: list the KS property sets/items of the Windows driver (doc 07).
+
+RE workspace (2026-11-30, kept): WSL Ubuntu, docker container `mwadc-re` (image `eclipse-temurin:25-jdk`, Ghidra 12.2 at
+`/opt/ghidra` inside the container only; Ghidra 12.2 needs JDK 25), `~/mwadc-re` mounted at `/work`
+(`\\wsl$\Ubuntu\home\jonas\mwadc-re`). Per Linux driver version (`4458`, `4177`): `<ver>/out/nm.txt`, `objdump.txt`
+(`-dr`, relocations name every call) and `decomp.c` (all functions). `~/mwadc-re/README.md` has the commands; restart
+with `docker start mwadc-re`.

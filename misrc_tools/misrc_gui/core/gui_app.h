@@ -219,9 +219,7 @@ typedef enum {
 #ifdef ENABLE_DDD
     DEVICE_TYPE_DDD,                     // DomesdayDuplicator USB device
 #endif
-#ifdef ENABLE_RTLSDR
-    DEVICE_TYPE_RTLSDR,                  // RTL-SDR (RTL2832) USB receiver
-#endif
+    DEVICE_TYPE_RTLSDR,                  // RTL-SDR (RTL2832) USB receiver (always declared: shared code compares against it)
 #ifdef ENABLE_MWADC
     DEVICE_TYPE_MWADC,                   // Magewell Pro Capture HDMI raw ADC (mwadc_ffi.dll)
 #endif
