@@ -382,6 +382,15 @@ jobs:
           curl -L -o linuxdeploy-plugin-appimage "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-${LINUXDEPLOY_ARCH}.AppImage"
           chmod +x linuxdeploy linuxdeploy-plugin-appimage
 
+          # Fetch the AppImage runtime ourselves and hand it to appimagetool
+          # (LDAI_RUNTIME_FILE): its built-in downloader failed on the arm64
+          # runner 2026-12-01 ("Failed to download runtime: server returned
+          # status code 618") while the same URL served fine to curl.
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o appimage-runtime \
+            "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${LINUXDEPLOY_ARCH}"
+          test -s appimage-runtime
+          export LDAI_RUNTIME_FILE="$PWD/appimage-runtime"
+
           ARCH="$LINUXDEPLOY_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy \
             --appdir AppDir \
             -e AppDir/usr/bin/misrc_gui \
