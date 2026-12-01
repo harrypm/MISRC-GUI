@@ -626,6 +626,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     settings->mwadc_gain[1] = settings->mwadc_gain[2] = 0x080;
     settings->mwadc_offset[0] = settings->mwadc_offset[1] = settings->mwadc_offset[2] = 0; // raw ADC code out
     settings->mwadc_rate_hz = 40000000u;        // 40 MSPS (exact on the card's crystal grid)
+    settings->mwadc_bits = 10;
 
     // Demod view defaults (device-agnostic; apply to the Demod panel)
     settings->demod_mode = 0;                   // 0=WFM,1=NFM,2=AM,3=USB,4=LSB
@@ -832,6 +833,7 @@ void gui_settings_save(const gui_settings_t *settings) {
         fprintf(f, "  \"mwadc_offset%d\": %d,\n", k, settings->mwadc_offset[k]);
     }
     fprintf(f, "  \"mwadc_rate_hz\": %u,\n", (unsigned)settings->mwadc_rate_hz);
+    fprintf(f, "  \"mwadc_bits\": %d,\n", settings->mwadc_bits);
     fprintf(f, "  \"demod_mode\": %d,\n", settings->demod_mode);
     fprintf(f, "  \"demod_bandwidth_hz\": %d,\n", settings->demod_bandwidth_hz);
     fprintf(f, "  \"demod_squelch\": %.3f,\n", settings->demod_squelch);
@@ -1638,6 +1640,7 @@ void gui_settings_load(gui_settings_t *settings) {
     }
     if ((value = find_value(content, "mwadc_rate_hz")) != NULL)
         settings->mwadc_rate_hz = (uint32_t)strtoul(value, NULL, 10);
+    if ((value = find_value(content, "mwadc_bits")) != NULL) settings->mwadc_bits = atoi(value) == 8 ? 8 : 10;
     if ((value = find_value(content, "rtlsdr_hifi_rf_tag")) != NULL) {
         gui_settings_load_string(settings->rtlsdr_hifi_rf_tag, sizeof(settings->rtlsdr_hifi_rf_tag), value);
     }

@@ -443,6 +443,7 @@ typedef struct {
     int      mwadc_gain[3];               // CP gain per ADC, 2.8 fixed point (0x100 = 1.0)
     int      mwadc_offset[3];             // offset per ADC before the gain, quarter ADC codes -2047..+2048
     uint32_t mwadc_rate_hz;               // sample rate
+    int      mwadc_bits;                  // 10, or 8: two channels as RGB24 (3 bytes/sample, up to 120 MSPS)
 
     // Demod view settings (device-agnostic; apply to the Demod panel)
     int     demod_mode;                   // 0=WFM, 1=NFM, 2=AM, 3=USB, 4=LSB
