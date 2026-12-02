@@ -646,13 +646,33 @@ if raylib_dep.found()
   # raylib's bundled GLFW exports it; else a system glfw3; else compile out.
   popout_probe = 'void *glfwCreateWindow(int, int, const char *, void *, void *);\n' + \
                  'int main(void) { return glfwCreateWindow(0, 0, 0, 0, 0) ? 0 : 0; }\n'
-  if host_system == 'android'
+  # The probe links static libraylib.a, so it needs the same platform libs the
+  # GUI links (gui_ldflags below). Without them it failed on Linux and macOS
+  # and those desktops fell back to Android's in-app panel full screen.
+  popout_probe_args = []
+  if host_system == 'linux'
+    popout_probe_args = ['-lGL', '-lm', '-lpthread', '-ldl', '-lrt', '-lX11']
+  elif host_system == 'darwin'
+    popout_probe_args = ['-Wl,-framework,OpenGL', '-Wl,-framework,Cocoa', '-Wl,-framework,IOKit',
+                         '-Wl,-framework,CoreAudio', '-Wl,-framework,CoreVideo']
+  elif host_system == 'windows' or host_system == 'cygwin'
+    popout_probe_args = ['-lopengl32', '-lgdi32', '-lwinmm']
+  endif
+  # Desktop builds must have real pop-out windows: a missing GLFW is a build
+  # error (default popout_panels=enabled), never a silent fall back to the
+  # Android full-screen panel. -Dpopout_panels=disabled opts out explicitly.
+  if host_system == 'android' or get_option('popout_panels').disabled()
+    message('Pop-out panels off: in-app panel full screen instead')
     gui_deps += [declare_dependency(compile_args: ['-DMISRC_POPOUT_DISABLED=1'])]
   elif not meson.get_compiler('c').links(popout_probe, dependencies: raylib_dep,
+                                         args: popout_probe_args,
                                          name: 'GLFW 3 through raylib (pop-out panels)')
     glfw_dep = dependency('glfw3', required: false)
     if glfw_dep.found()
       gui_deps += [glfw_dep]
+    elif get_option('popout_panels').enabled()
+      error('Pop-out panels need GLFW 3 (raylib\'s bundled GLFW or glfw3); ' +
+            'see meson-log.txt for the failed link, or pass -Dpopout_panels=disabled')
     else
       message('Pop-out panels disabled: no GLFW 3 through raylib or glfw3')
       gui_deps += [declare_dependency(compile_args: ['-DMISRC_POPOUT_DISABLED=1'])]
