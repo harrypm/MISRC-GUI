@@ -43,10 +43,8 @@
     #define le32toh(x) (x)
 #endif
 
-static uint16_t frame_compute_line_crc(const uint8_t *line_dat, unsigned int width_words,
-                                       bool has_stream_id)
+static uint16_t frame_compute_line_crc(const uint8_t *line_dat, unsigned int width_words)
 {
-    (void)has_stream_id;
     if (width_words == 0) {
         return 0;
     }
@@ -147,41 +145,6 @@ void frame_sync_init(frame_sync_state_t *state)
     memset(state, 0, sizeof(*state));
 }
 
-frame_sync_result_t frame_check_sync(frame_sync_state_t *state,
-                                      uint16_t framecounter,
-                                      unsigned int sync_threshold)
-{
-    /* Check for duplicate frame */
-    if (framecounter == state->last_frame_cnt) {
-        return FRAME_SYNC_DUPLICATE;
-    }
-
-    /* Check for missed frames */
-    uint16_t expected = (state->last_frame_cnt + 1) & 0xFFFF;
-    bool in_order = (framecounter == expected);
-
-    if (in_order) {
-        state->in_order_cnt++;
-    } else {
-        state->in_order_cnt = 0;
-    }
-
-    state->last_frame_cnt = framecounter;
-
-    /* Check if we just acquired sync */
-    if (!state->stream_synced && state->in_order_cnt > sync_threshold) {
-        state->stream_synced = true;
-        state->non_sync_cnt = 0;
-        return FRAME_SYNC_ACQUIRED;
-    }
-
-    if (!in_order && state->stream_synced) {
-        return FRAME_SYNC_MISSED;
-    }
-
-    return FRAME_SYNC_OK;
-}
-
 /*-----------------------------------------------------------------------------
  * CRC Validation
  *-----------------------------------------------------------------------------*/
@@ -189,29 +152,6 @@ frame_sync_result_t frame_check_sync(frame_sync_state_t *state,
 void frame_crc_init(frame_crc_state_t *state)
 {
     memset(state, 0, sizeof(*state));
-}
-
-bool frame_check_crc(frame_crc_state_t *state, const uint8_t *line_dat,
-                     int width, uint16_t received_crc, enum crc_config crc_config)
-{
-    if (crc_config == CRC_NONE) {
-        return true;  /* No CRC checking */
-    }
-
-    uint16_t expected_crc;
-
-    if (crc_config == CRC16_1_LINE) {
-        expected_crc = state->last_crc[0];
-    } else {
-        /* CRC16_2_LINE */
-        expected_crc = state->last_crc[1];
-    }
-
-    /* Update running CRC values */
-    state->last_crc[1] = state->last_crc[0];
-    state->last_crc[0] = frame_compute_line_crc(line_dat, (unsigned int)width, false);
-
-    return (received_crc == expected_crc);
 }
 
 /*-----------------------------------------------------------------------------
@@ -272,6 +212,7 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
     result.sync_result = FRAME_SYNC_OK;
     result.valid = false;
     result.report_errors = false;
+    result.stream0_damage_offset = FRAME_DAMAGE_UNLOCATED;
     int idle_error_count = 0;
     int crc_error_count = 0;
     bool suppress_line_errors = false;
@@ -320,6 +261,9 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
 
     state->sync.last_frame_cnt = meta->framecounter;
     suppress_line_errors = (state->line_validation_reprime_frames > 0);
+    /* Re-priming hides real line errors behind the expected ones, so such a
+     * frame is unverified: flag it without a damage position. */
+    result.line_damage = suppress_line_errors && state->sync.stream_synced;
 
     /* Parse all lines - always parse to update CRC/idle state */
     bool has_stream_id = (meta->flags & FLAG_STREAM_ID_PRESENT) != 0;
@@ -343,6 +287,7 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
         int idle_err = frame_check_idle(&state->idle, line_dat,
                                         parsed.payload_len, (int)width,
                                         has_stream_id, has_crc);
+        bool line_failed = (idle_err > 0);
         if (!suppress_line_errors) {
             result.error_count += idle_err;
             idle_error_count += idle_err;
@@ -359,11 +304,20 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
                 state->sync.stream_synced) {
                 result.error_count++;
                 crc_error_count++;
+                line_failed = true;
             }
 
             /* Always update CRC state */
             state->crc.last_crc[1] = state->crc.last_crc[0];
-            state->crc.last_crc[0] = frame_compute_line_crc(line_dat, width, has_stream_id);
+            state->crc.last_crc[0] = frame_compute_line_crc(line_dat, width);
+        }
+
+        /* A splice of two frames first fails validation on the line where
+         * the second frame starts: remember how much RF payload precedes it. */
+        if (line_failed && !suppress_line_errors && !result.line_damage &&
+            state->sync.stream_synced) {
+            result.line_damage = true;
+            result.stream0_damage_offset = result.stream0_bytes;
         }
 
         /* Accumulate payload sizes by stream (only when synced) */
@@ -457,6 +411,30 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
     return result;
 }
 
+size_t frame_realign_stream0_samples(uint8_t *payload,
+                                     const frame_process_result_t *result)
+{
+    const size_t word = sizeof(uint16_t);
+    size_t bytes = result->stream0_bytes;
+
+    if (!result->line_damage || bytes % (2 * word) == 0) {
+        return bytes;
+    }
+
+    /* Default: the splice is unknown, drop the trailing half sample. */
+    size_t drop = bytes - word;
+    size_t offset = result->stream0_damage_offset;
+    if (offset != FRAME_DAMAGE_UNLOCATED && offset < bytes) {
+        /* An odd word count before the splice leaves a dangling first half
+         * there; otherwise the data after it starts with an orphan second
+         * half. */
+        drop = (offset % (2 * word) != 0) ? offset - word : offset;
+    }
+
+    memmove(payload + drop, payload + drop + word, bytes - drop - word);
+    return bytes - word;
+}
+
 size_t frame_copy_payloads_cb(const uint8_t *buf,
                                unsigned int width,
                                unsigned int height,
@@ -499,17 +477,6 @@ size_t frame_copy_payloads_cb(const uint8_t *buf,
     }
 
     return offset0 + offset1;
-}
-
-size_t frame_copy_payloads(const uint8_t *buf,
-                           unsigned int width,
-                           unsigned int height,
-                           const metadata_t *meta,
-                           uint8_t *out_stream0,
-                           uint8_t *out_stream1)
-{
-    return frame_copy_payloads_cb(buf, width, height, meta,
-                                   out_stream0, out_stream1, NULL, NULL);
 }
 
 /*-----------------------------------------------------------------------------

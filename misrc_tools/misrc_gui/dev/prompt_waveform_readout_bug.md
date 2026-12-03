@@ -1,3 +1,44 @@
+## 2026-12-03 — ROOT CAUSE FOUND AND FIXED: one-word slip of the RF sample stream (not user-verified yet)
+
+- harrypm 2026-12-03 (screenshot: CH A full-scale noise, Clip +459M, CH B flat at +94 %, Missed 2 / Errors 2):
+  "we need to fix this glitching UX when cores are activated/pegged when using clankers, and cleanup some
+  core code and dead code".
+- This is the September "readout Heisenbug". It is not a display race: the RF data itself is wrong, so a
+  recording made while it shows is wrong too. An A/B sample is two 16-bit words (A + aux low nibble, then
+  aux high nibble + B). When the stream slips by one word, "A" reads B's low 8 bits x16 (full-scale noise,
+  clip bit = B bit 8) and "B" reads A / 16 (2047 - 128 = +94 % for a mid-scale input).
+- Cause: with the CPU pegged the USB side stalls and the MS2130 hands over a torn frame (top lines of frame
+  N, bottom lines of a later frame). The line grid is intact, so the frame shows only ~1 idle + ~2 CRC
+  errors per tear, passes the parser tolerance (24 / 24) and is written to the ring. Its RF payload can be
+  an odd number of words; nothing re-aligned the stream, so it stayed slipped until another odd tear.
+- Evidence in the old log `~/misrc_debug.log` (2026-09-07 run, read as "all healthy" at the time): the
+  channels go to +0.937 pinned / +-0.99 at the miss after tolerated frame 48288 and return at the miss
+  after tolerated frame 3321. Of 9 misses, the 4 that follow a tolerated damaged frame flip the stream
+  twice; the 5 clean whole-frame misses never do. So whole frames carry whole samples and only a tear
+  moves the grid.
+- Fix: `frame_process()` reports `line_damage` and `stream0_damage_offset` (RF bytes before the first
+  failed line); `frame_realign_stream0_samples()` removes one word at the tear (or the trailing half sample
+  when the tear is not located, e.g. while validation re-primes after a gap) when a damaged frame holds an
+  odd word count. `gui_capture_callback` commits the repaired length. Undamaged frames are never modified.
+  Damage now ends with the torn frame. The CLI (`misrc_capture.c`) has the same exposure and is unchanged.
+- Test: `frame_parser_realign` (new, `test/frame_parser_realign_test.c`); fails with the repair disabled.
+- Live check on this workstation (MS2130, MISRC mode, 40 MSPS, no tape, `stress -c 40` for 45 s,
+  `MISRC_DEBUG=1`): 533 missed-frame events, 4 tolerated damaged frames, 1 odd one (fcnt 6152, 2 tears)
+  realigned. Clip count rose once by 2,832 inside that frame and stayed there for the remaining ~2.5 min;
+  peaks stayed at noise level on both channels. 0 undamaged frames with a partial sample in about 11,000
+  frames (3 min).
+- Still open: the starvation itself. Capture threads cannot be elevated here (`rt_err=1, nice_err=13`,
+  `ulimit -r` / `-e` are 0), so pegged cores still cost frames (the 533 misses above). See the RockPro64
+  note in `dev_notes_README.md` (limits.conf rtprio / nice, or rtkit).
+- Dead code removed in the same change: `frame_check_sync`, `frame_check_crc`, `frame_copy_payloads`,
+  `gui_app_update_display_buffer`, `gui_capture_set_audio_capture` and its always-true gate,
+  `gui_capture_device_is_misrc_clockgen`, the `s_callback_count` debug print (could never fire), the
+  `gui_extract_get_*` getters with their never-signalled events, `gui_display_thread_samples_ready`,
+  `gui_display_thread_get_stats`.
+- Suite: 63 / 66 pass. `gui_rf_playback_start`, `gui_audio_hifi_monitor`, `gui_cvbs_baseband` fail and
+  `gui_capture_watchdog_test` does not link; the first three do not depend on any changed file and the
+  link error (duplicate `gui_app_start_capture` in the playback stub) predates this change.
+
 - Also pending: user re-testing the reverted baseline to see if the fast (<10k frame) trigger was caused by the ringbuffer change or is independent.
 
 ## 2026-09-06 — debug run analysis + targeted instrumentation added

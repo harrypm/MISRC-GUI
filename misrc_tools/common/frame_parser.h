@@ -73,17 +73,6 @@ typedef enum {
     FRAME_SYNC_ACQUIRED         /* Just acquired sync */
 } frame_sync_result_t;
 
-/* Check frame synchronization
- *
- * @param state           Sync state to update
- * @param framecounter    Frame counter from metadata
- * @param sync_threshold  Number of in-order frames required to sync (typically 4)
- * @return Sync result
- */
-frame_sync_result_t frame_check_sync(frame_sync_state_t *state,
-                                      uint16_t framecounter,
-                                      unsigned int sync_threshold);
-
 /*-----------------------------------------------------------------------------
  * CRC Validation
  *-----------------------------------------------------------------------------*/
@@ -95,18 +84,6 @@ typedef struct {
 
 /* Initialize CRC state */
 void frame_crc_init(frame_crc_state_t *state);
-
-/* Validate CRC for a line
- *
- * @param state         CRC state to update
- * @param line_dat      Pointer to start of line data
- * @param width         Width of line in 16-bit words
- * @param received_crc  CRC value received in line
- * @param crc_config    CRC configuration from metadata (enum crc_config)
- * @return True if CRC is valid (or no CRC checking), false if mismatch
- */
-bool frame_check_crc(frame_crc_state_t *state, const uint8_t *line_dat,
-                     int width, uint16_t received_crc, enum crc_config crc_config);
 
 /*-----------------------------------------------------------------------------
  * Idle Count Validation
@@ -162,7 +139,14 @@ typedef struct {
     int error_count;                    /* Number of CRC/idle errors in frame */
     bool valid;                         /* True if frame can be processed */
     bool report_errors;                 /* True if errors should be reported (after priming) */
+    bool line_damage;                   /* A line failed CRC/idle validation, or validation was
+                                         * suppressed (re-priming after a gap): the payload may be
+                                         * spliced from two frames even when the frame is valid */
+    size_t stream0_damage_offset;       /* Stream 0 payload bytes that precede the first damaged
+                                         * line; FRAME_DAMAGE_UNLOCATED when the line is unknown */
 } frame_process_result_t;
+
+#define FRAME_DAMAGE_UNLOCATED ((size_t)-1)
 
 /* Process a complete frame: validate magic, check sync, parse all lines
  *
@@ -187,24 +171,23 @@ frame_process_result_t frame_process(frame_parser_state_t *state,
                                       const metadata_t *meta,
                                       unsigned int sync_threshold);
 
-/* Copy payload data from frame to output buffers
+/* Keep a damaged frame's stream 0 payload a whole number of 32-bit samples
  *
- * @param buf           Frame buffer from hsdaoh callback
- * @param width         Width in 16-bit words
- * @param height        Height (number of lines)
- * @param meta          Metadata extracted from frame
- * @param out_stream0   Output buffer for stream 0 (RF), or NULL to skip
- * @param out_stream1   Output buffer for stream 1 (audio), or NULL to skip
- * @return Total bytes copied (stream0 + stream1)
+ * @param payload       Stream 0 payload as copied by frame_copy_payloads_cb()
+ * @param result        Result of frame_process() for the same frame
+ * @return Bytes to commit: result->stream0_bytes, or 2 fewer after a repair
  *
- * Call this after frame_process() returns valid=true to copy payload data.
+ * For streams whose samples are two 16-bit words (MISRC A/B capture). A frame
+ * starts on a sample boundary and carries whole samples, so an odd word count
+ * means the frame was spliced (the capture device tore it under USB
+ * back-pressure) and every sample after the splice is built from the wrong
+ * pair of words. Committing it unchanged leaves the stream slipped by one
+ * word until the next splice. This removes one word at the splice, or the
+ * trailing half sample when the splice was not located, so the damage ends
+ * with the frame. Undamaged frames are never modified.
  */
-size_t frame_copy_payloads(const uint8_t *buf,
-                           unsigned int width,
-                           unsigned int height,
-                           const metadata_t *meta,
-                           uint8_t *out_stream0,
-                           uint8_t *out_stream1);
+size_t frame_realign_stream0_samples(uint8_t *payload,
+                                     const frame_process_result_t *result);
 
 /*-----------------------------------------------------------------------------
  * Callback-based Payload Copying

@@ -1477,6 +1477,16 @@ ringbuffer_wrap_test = executable('ringbuffer_wrap_test',
 )
 test('ringbuffer_wrap', ringbuffer_wrap_test)
 
+# RF sample alignment across frames the capture device tore under USB
+# back-pressure (tolerated by the parser, odd 16-bit word count).
+frame_parser_realign_test = executable('frame_parser_realign_test',
+  ['test/frame_parser_realign_test.c', 'common/frame_parser.c'],
+  include_directories: include_directories('common'),
+  dependencies: [hsdaoh_dep],
+  c_args: cflags,
+)
+test('frame_parser_realign', frame_parser_realign_test)
+
 # Byte-exact direct RAW record path: the real tap push + writer thread
 # against the real buffer manager/ringbuffer, with an in-memory spill stub
 # (no raylib/GUI dependency).

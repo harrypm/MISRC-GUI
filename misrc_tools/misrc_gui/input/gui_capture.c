@@ -120,9 +120,8 @@ static void android_poll_capture_transition(gui_app_t *app);
 #define DEFAULT_AUDIO_SAMPLE_RATE 78125U
 
 // Note: All capture buffers now managed by buffer manager (BUF_CAPTURE_RF, BUF_CAPTURE_AUDIO)
-// Capture handler context (parser/raw backend) and upstream audio gate.
+// Capture handler context (parser/raw backend).
 static capture_handler_ctx_t s_capture_handler;
-static atomic_bool s_upstream_capture_audio = ATOMIC_VAR_INIT(true);
 
 // --- Upstream dual-ADC Channel B pairing state ---
 // hsdaoh delivers stream_id=0 (Ch A) and stream_id=1 (Ch B) as separate
@@ -335,8 +334,10 @@ static void gui_message_callback(void *ctx, enum hsdaoh_msg_level level, const c
     }
 }
 
-// Debug counter
-static int s_callback_count = 0;
+// RF sample alignment diagnostics for the capture summary (callback thread
+// writes, summary reads after the stream has stopped).
+static uint32_t s_capture_realigned_frames = 0;
+static uint32_t s_capture_odd_clean_frames = 0;
 static uint32_t s_capture_last_wait_count = 0;
 static uint32_t s_capture_last_drop_count = 0;
 static uint32_t s_capture_last_logged_drop_total = 0;
@@ -620,17 +621,6 @@ static void gui_capture_emit_realtime_diag(gui_app_t *app, uint64_t now_ms)
     s_diag_last_drop_count = drop_count;
 }
 
-void gui_capture_set_audio_capture(bool enabled)
-{
-    atomic_store(&s_upstream_capture_audio, enabled);
-    atomic_store(&s_capture_handler.capture_audio, enabled);
-
-    if (enabled) {
-        // Ensure clean audio sync ramp when enabling audio mid-capture.
-        capture_handler_reset_audio_sync(&s_capture_handler);
-    }
-}
-
 static void gui_capture_apply_cxadc_profile(gui_app_t *app, int card_count)
 {
     if (!app) return;
@@ -746,19 +736,6 @@ static void gui_capture_apply_cxadc_profile(gui_app_t *app, int card_count)
     if (changed) {
         gui_settings_save(&app->settings);
     }
-}
-
-static bool gui_capture_device_is_misrc_clockgen(const device_info_t *dev)
-{
-    // MISRC Clockgen is its own device type. Also accept the legacy CXADC-typed
-    // marker serial for backward compatibility with older saved selections.
-    if (!dev) return false;
-    if (dev->type == DEVICE_TYPE_MISRC_CLOCKGEN) return true;
-    if (dev->type == DEVICE_TYPE_CXADC &&
-        strcmp(dev->serial, CXADC_MARKER_SERIAL_2CARD_MISRC_CLOCKGEN) == 0) {
-        return true;
-    }
-    return false;
 }
 
 // Apply the MISRC Clockgen capture profile. Unlike the CXADC profile this does
@@ -938,8 +915,6 @@ void gui_capture_callback(void *data_info_ptr) {
     gui_app_t *app = (gui_app_t *)data_info->ctx;
     gui_capture_promote_callback_priority_once();
 
-    s_callback_count++;
-
     if (atomic_load(&do_exit)) return;
     if (!app) return;
     if (!data_info->buf) return;
@@ -1085,7 +1060,27 @@ void gui_capture_callback(void *data_info_ptr) {
                            &meta, buf_out, buf_out_audio,
                            capture_handler_audio_filter, &s_capture_handler);
 
-    bufmgr_write_end(&app->buffers, BUF_CAPTURE_RF, result.stream0_bytes);
+    // A frame the capture device tore under USB back-pressure passes the
+    // parser's error tolerance but can hold an odd number of 16-bit words,
+    // which would leave every later A/B sample built from the wrong word pair.
+    size_t rf_bytes = frame_realign_stream0_samples(buf_out, &result);
+    if (rf_bytes != result.stream0_bytes) {
+        s_capture_realigned_frames++;
+        if (misrc_debug_enabled()) {
+            fprintf(stderr, "[CB] Realigned RF samples in damaged frame, fcnt %u\n",
+                    (unsigned)meta.framecounter);
+        }
+    } else if (rf_bytes % sizeof(uint32_t) != 0) {
+        // Undamaged frames are expected to carry whole samples and are never
+        // modified; count the exceptions so a capture log can show them.
+        s_capture_odd_clean_frames++;
+        if (s_capture_odd_clean_frames <= 5 && misrc_debug_enabled()) {
+            fprintf(stderr, "[CB] Undamaged frame with a partial RF sample, fcnt %u (%zu bytes)\n",
+                    (unsigned)meta.framecounter, rf_bytes);
+        }
+    }
+
+    bufmgr_write_end(&app->buffers, BUF_CAPTURE_RF, rf_bytes);
     if (buf_out_audio) {
         bufmgr_write_end(&app->buffers, BUF_CAPTURE_AUDIO, result.stream1_bytes);
     }
@@ -1095,13 +1090,9 @@ void gui_capture_callback(void *data_info_ptr) {
 
     // Server-mode data tap: fan out raw RF (+ audio) to any connected clients.
     // No-op (cheap early-out) when not running the network server or no clients.
-    gui_net_tap_rf(app, buf_out, result.stream0_bytes);
+    gui_net_tap_rf(app, buf_out, rf_bytes);
     if (buf_out_audio) {
         gui_net_tap_audio(app, buf_out_audio, result.stream1_bytes);
-    }
-
-    if (s_callback_count <= 3 && misrc_debug_enabled()) {
-        fprintf(stderr, "[CB] Wrote %zu bytes to ringbuffer\n", result.stream0_bytes);
     }
 }
 
@@ -1926,8 +1917,6 @@ static void gui_capture_upstream_callback(hsdaoh_data_info_t *data_info) //
 
     // --- Stream ID 2: PCM1802 Audio #1 (always present when audio hardware exists) ---
     if (data_info->stream_id == 2) {
-        if (!atomic_load(&s_upstream_capture_audio)) return;
-
         if (data_info->len < 6 || (data_info->len % 6) != 0) {
             fprintf(stderr, "[AUDIO] Invalid PCM1802 #1 block length: %zu bytes\n", data_info->len);
             return;
@@ -1977,7 +1966,6 @@ static void gui_capture_upstream_callback(hsdaoh_data_info_t *data_info) //
 
     // --- Stream ID 3: PCM1802 Audio #2 (dual PCM1802 hardware only) ---
     if (data_info->stream_id == 3) {
-        if (!atomic_load(&s_upstream_capture_audio)) return;
         if (!s_upstream_dual_detected) return;
 
         if (data_info->len < 6 || (data_info->len % 6) != 0) {
@@ -2391,8 +2379,9 @@ int gui_app_start_capture(gui_app_t *app) {
     app->display_samples_available_a = 0;
     app->display_samples_available_b = 0;
 
-    // Reset callback counter; parser state is reset only after stream starts successfully.
-    s_callback_count = 0;
+    // Parser state is reset only after the stream starts successfully.
+    s_capture_realigned_frames = 0;
+    s_capture_odd_clean_frames = 0;
  
 // Open device
     int r = -1;
@@ -3230,6 +3219,10 @@ static void gui_app_stop_capture_impl(gui_app_t *app) {
     uint32_t drops = atomic_load(&app->rb_drop_count);
     fprintf(stderr, "[GUI] Capture stopped: %u frames, %u missed, %u errors (parser=%u, system=%u), %u waits, %u drops\n",
             frames, missed, errors_total, parser_errors, system_errors, waits, drops);
+    if (s_capture_realigned_frames || s_capture_odd_clean_frames || misrc_debug_enabled()) {
+        fprintf(stderr, "[GUI] RF sample alignment: %u damaged frames realigned, %u undamaged frames with a partial sample\n",
+                s_capture_realigned_frames, s_capture_odd_clean_frames);
+    }
 
     // Clear display to show "No Signal"
     gui_app_clear_display(app);
@@ -3406,13 +3399,6 @@ void gui_app_update_vu_meters(gui_app_t *app, float dt) {
                         &app->vu_b.peak_hold_time_pos, level_b_pos, dt);
     update_vu_direction(&app->vu_b.level_neg, &app->vu_b.peak_neg,
                         &app->vu_b.peak_hold_time_neg, level_b_neg, dt);
-}
-
-// Update display buffer (called from main thread)
-// Note: Display is now updated by the continuous extraction thread
-void gui_app_update_display_buffer(gui_app_t *app) {
-    (void)app;
-    // No-op: extraction thread handles display updates continuously
 }
 
 // Clear display buffer and reset VU meters (called when device disconnects)
