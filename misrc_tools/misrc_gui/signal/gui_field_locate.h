@@ -9,12 +9,16 @@
  *   - FM (tape / disc RF: RF Preview): the instantaneous carrier frequency
  *     from interpolated zero crossings - every FM video format puts the
  *     sync tip at the LOWEST carrier frequency - so sync is low again.
- * Then one slicer for both: the vertical interval's broad pulses (a low run
- * longer than a quarter line) make a train; the field boundary is the
- * train's first broad pulse (625 lines: the start of line 1 / 313; 525
- * lines: 3 lines after the field start - pre-equalising - so 3 lines are
- * stepped back). The parity is the boundary's phase against the line grid
- * before it: field 1 starts on a line start, field 2 half a line off.
+ * Then one search for both. The slice level is the one at which the most
+ * H-sync-length low pulses follow each other a line apart (a tape's
+ * dropouts put the extremes of the trace far outside sync tip and white).
+ * A field boundary is where the low time matches the whole broad-pulse
+ * train of the vertical interval, placed on the leading edge of its first
+ * pulse (625 lines: the start of line 1 / 313; 525 lines: 3 lines after the
+ * field start - pre-equalising - so 3 lines are stepped back). The parity
+ * is the boundary's phase against the H syncs just before and after the
+ * vertical interval: field 1 starts on a line start, field 2 half a line
+ * off. A start off the field grid of its neighbours is dropped.
  *
  * Streaming: push the run's samples in order (any block sizes), then
  * finish. The trace is kept decimated (4 points a microsecond), so a

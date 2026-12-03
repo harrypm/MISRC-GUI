@@ -11,7 +11,32 @@
 
 static int failures;
 
-static void run_mode(const char *name, gui_testgen_system_t sys, bool rf, uint32_t rate, bool autodetect) {
+// What a real tape adds to the generator's RF (measured on PAL VHS
+// captures): dropouts - stretches of bare noise, about 5 % of the run, whose
+// demodulated frequency lands anywhere - and noise that breaks the broad
+// pulses into shorter low runs. The first put the old percentile slice level
+// below the sync tip, so no field start was found at all (harrypm
+// 2026-12-03: "PAL frame and field position is off but headswitch is
+// accurate", Spectro line markers).
+static void tape_wear(int32_t *x, size_t n, uint32_t rate) {
+    int32_t peak = 1;
+    for (size_t i = 0; i < n; i++) if (abs(x[i]) > peak) peak = abs(x[i]);
+    uint32_t rng = 0x7a9e5eedu;
+#define WEAR_RANDOM() (rng = rng * 1664525u + 1013904223u, (double)(rng >> 8) / 16777216.0)
+    const double us = (double)rate * 1e-6;
+    for (size_t at = 0; at < n;) {
+        at += (size_t)((1200.0 + 1400.0 * WEAR_RANDOM()) * us);
+        const size_t len = (size_t)((60.0 + 80.0 * WEAR_RANDOM()) * us);
+        for (size_t i = at; i < at + len && i < n; i++)
+            x[i] = (int32_t)((WEAR_RANDOM() - 0.5) * 0.08 * (double)peak);
+        at += len;
+    }
+    for (size_t i = 0; i < n; i++) x[i] += (int32_t)((WEAR_RANDOM() - 0.5) * 0.5 * (double)peak);
+#undef WEAR_RANDOM
+}
+
+static void run_mode(const char *name, gui_testgen_system_t sys, bool rf, uint32_t rate, bool autodetect,
+                     bool worn) {
     const int lines = sys == GUI_TESTGEN_NTSC ? 525 : 625;
     const size_t fn = gui_testgen_frame_samples(sys, rate);
     const int frames = 3;
@@ -24,6 +49,7 @@ static void run_mode(const char *name, gui_testgen_system_t sys, bool rf, uint32
         if (got != fn) { printf("%s: generate failed\n", name); failures++; return; }
     }
     for (size_t i = 0; i < fn * frames; i++) x[i] = buf[i];
+    if (worn) tape_wear(x, fn * frames, rate);
     // Start the run 0.3 field in (an arbitrary window start).
     const size_t off = fn * 3 / 20;
     const uint64_t abs0 = 1000000;   // absolute position of x[off]
@@ -73,8 +99,13 @@ static void run_mode(const char *name, gui_testgen_system_t sys, bool rf, uint32
 }
 
 static void run(const char *name, gui_testgen_system_t sys, bool rf, uint32_t rate) {
-    run_mode(name, sys, rf, rate, false);
-    run_mode(name, sys, rf, rate, true);
+    run_mode(name, sys, rf, rate, false, false);
+    run_mode(name, sys, rf, rate, true, false);
+}
+
+static void run_worn(const char *name, gui_testgen_system_t sys, uint32_t rate) {
+    run_mode(name, sys, true, rate, false, true);
+    run_mode(name, sys, true, rate, true, true);
 }
 
 // A 1-field run (the Spectro's 1-field span): one V-sync train, no second
@@ -130,6 +161,9 @@ int main(void) {
     run("NTSC VHS RF", GUI_TESTGEN_NTSC, true, 20000000u);
     run("PAL CVBS 40M", GUI_TESTGEN_PAL, false, 40000000u);
     run("PAL VHS RF 40M", GUI_TESTGEN_PAL, true, 40000000u);
+    run_worn("PAL worn tape", GUI_TESTGEN_PAL, 20000000u);
+    run_worn("NTSC worn tape", GUI_TESTGEN_NTSC, 20000000u);
+    run_worn("PAL worn 40M", GUI_TESTGEN_PAL, 40000000u);
     if (failures) { printf("%d field locate failure(s)\n", failures); return 1; }
     puts("Field locator: field starts on line 1 / 313 (263) within half a line, parity correct");
     return 0;

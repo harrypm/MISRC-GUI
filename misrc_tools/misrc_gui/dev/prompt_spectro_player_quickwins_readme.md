@@ -141,6 +141,50 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   - FM is checked on the Test Gen only; no real VHS RF capture was found
     on disk.
 
+## Field lock on real tape RF (2026-12-03, branch `perf/capture-cpu`, not user-verified yet)
+
+> PAL frame and field position is off but headswitch is accurate
+> for spectograph / line markers
+
+- **Reproduced** on harrypm's file (`VHS_PAL_SP_Tape_04 ... video_rf_8-bit_20msps.flac`): the locator
+  found every head switch and 0 field starts, at all 40 positions tried along the tape, so the Spectro
+  drew nominal markers. The FM path had only been checked on Test Gen (see above).
+- **Causes** (`signal/gui_field_locate.c`, `fl_find`):
+  - The slice level came from the 0.5 / 99.5 % points of the demodulated frequency. On tape those are
+    dropouts and switching transients (2.7 / 5.8 MHz against a 3.8 MHz sync tip), so the level sat
+    below the sync tip and nothing crossed it. In a noisy stretch over 3 % of the trace lies below the
+    sync tip, so no fixed percentile works.
+  - At the right level noise still breaks a 27 us broad pulse into shorter runs; three clean ones in a
+    row were required.
+- **Now:**
+  - Level: 32 candidates from the 1 % point to the median, each scored by its H-sync-length low
+    pulses one line (+-2 %) after the previous one; the middle of the lowest stretch within 80 % of
+    the best. Measured on the middle 60 ms of a long window.
+  - Field start: the low time matched against the whole vertical-sync train (low in every broad
+    pulse, high in every serration and in the line before and after), best alignment within a train
+    length, then the leading edge of the first pulse when one is within a serration of the match.
+  - Parity: H syncs within a tenth of a line of either grid vote, from the two lines before the
+    vertical interval and the 12 after it. Further back is the head switch, where the other head's
+    lines are shifted (0.27 line on Tape_02); dark picture adds sync-length pulses at any phase.
+  - A start off the field grid both its neighbours agree on is dropped (a dropout in the vertical
+    interval can leave a match half a line off).
+  - System from mark spacing accepts whole multiples of a field: a clogged head leaves one start per
+    frame, which measured as 625 on an NTSC tape.
+- **Results** (0.3 s windows, FM mode with the system hint, old -> new):
+  - Tape_04 PAL VHS, 40 positions: all fields found in 0 -> 40 windows; one window 1.25 s into the
+    tape has a missing start.
+  - Tape_02 PAL VHS (cleaner): 15 of 15 before and after.
+  - 1-, 2- and 4-field windows on three segments: every start matches the whole-run result, parity too.
+  - PAL CVBS capture, 8 positions: 8 -> 8. Test Gen cases: positions as before (0.00 lines).
+  - NTSC "wet heads" reference (heads clogging): old none; new finds the working head's fields.
+  - Hi8 was not checked: the sections tried on the one Hi8 file held no signal.
+- **Cost:** a 25-frame window takes 0.60 s in the test harness (old 0.66 s).
+- **Test:** `gui_field_locate` gains worn-tape cases (Test Gen RF with 5 % dropouts and noise, PAL /
+  NTSC, 20 / 40 MS/s); the old locator finds 0 starts on all of them.
+- **Not looked at:** on Tape_04 the head switch lies about 21 lines after the field start, on Tape_02
+  about 3 lines before it, on the NTSC tape about 6.5 lines before the broad pulses. The head-switch
+  detection itself is unchanged; it also reports switches in sections that hold only noise.
+
 ## Arrow-key field step
 
 > add arrow keys to move by field on a tap and slow frame advance on hold

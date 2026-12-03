@@ -266,8 +266,17 @@ static size_t fl_find_system(gui_field_locate_t *fl, gui_field_mark_t *marks, si
             while (j > 0 && d[j - 1] > v) { d[j] = d[j - 1]; j--; }
             d[j] = v;
         }
+        // The spacing is a whole number of fields: one, or more when a head
+        // reads nothing (a clogged head leaves one field start per frame).
+        // The system is the one whose field period divides it best.
         const double period_s = d[k / 2] / fl->rate;
-        const int by_spacing = period_s < 0.5 * (1.0 / 50.0 + 1001.0 / 60000.0) ? 525 : 625;
+        double misfit[2];
+        for (int sys = 0; sys < 2; sys++) {
+            const double fields = period_s * (sys ? 60000.0 / 1001.0 : 50.0);
+            const double whole = floor(fields + 0.5) < 1.0 ? 1.0 : floor(fields + 0.5);
+            misfit[sys] = fabs(fields - whole) / whole;
+        }
+        const int by_spacing = misfit[1] < misfit[0] ? 525 : 625;
         if (by_spacing != lines) {
             lines = by_spacing;
             n = fl_find(fl, lines, marks, max);
@@ -310,6 +319,20 @@ size_t gui_field_locate_finish(gui_field_locate_t *fl, gui_field_mark_t *marks, 
     return n;
 }
 
+// Field starts by pattern match on the sliced trace.
+//
+// Real tape RF is not the generator's: dropouts and switching transients put
+// the extremes of the demodulated frequency far outside sync tip and peak
+// white (several percent of a noisy run lie below the sync tip), and noise
+// breaks a broad pulse into several shorter low runs. So:
+//   - the slice level is found from the signal's own line structure: the
+//     level at which the most H-sync-length low pulses follow each other one
+//     line apart;
+//   - a field start is where the low time matches the whole vertical-sync
+//     train - low in every broad pulse, high in every serration and in the
+//     line before and after it - rather than a count of clean pulses. The
+//     match places the train; the leading edge of its first pulse, when one
+//     is found there, gives the exact start.
 static size_t fl_find(gui_field_locate_t *fl, int lines, gui_field_mark_t *marks, size_t max) {
     if (!fl || !fl->trace || fl->trace_len < 64 || !marks || max == 0) return 0;
     const size_t n = fl->trace_len;
@@ -322,85 +345,203 @@ static size_t fl_find(gui_field_locate_t *fl, int lines, gui_field_mark_t *marks
         for (size_t j = a; j <= b; j++) sum += fl->trace[j];
         sm[i] = (float)(sum / (double)(b - a + 1));
     }
-    // Levels: the 0.5 / 99.5 % points (sync tip / peak); the slice 22% up.
+    // Line length in trace points.
+    const double field_rate = lines == 525 ? 60000.0 / 1001.0 : 50.0;
+    const double pts_per_us = fl->rate / (double)fl->decim * 1.0e-6;
+    const double line_pts = 2.0 / ((double)lines * field_rate) * fl->rate / (double)fl->decim;
+    const double hs_min = 0.055 * line_pts, hs_max = 0.11 * line_pts;   // 3.5 .. 7 us H syncs
+
+    // Slice level. Candidates run from the 1 % point to the median; each is
+    // scored by its H-sync-length low runs that start one line (+-2 %) after
+    // the previous one. Between sync tip and blanking nearly every line
+    // scores; lower, noise shreds the pulses; higher, porch and picture merge
+    // into them. The level is the middle of the lowest stretch of candidates
+    // within 80 % of the best. Measured on the middle 60 ms of a long run
+    // (the levels of a run do not move, and 32 passes over a 25-frame
+    // window would cost more than the search itself).
+    const size_t level_len = (double)n > 60000.0 * pts_per_us ? (size_t)(60000.0 * pts_per_us) : n;
+    const size_t level_from = (n - level_len) / 2, level_to = level_from + level_len;
     size_t ns = n / 8 + 1;
     float *q = (float *)malloc(ns * sizeof(float));
     if (!q) { free(sm); return 0; }
     size_t k = 0;
-    for (size_t i = 0; i < n && k < ns; i += 8) q[k++] = sm[i];
+    for (size_t i = level_from; i < level_to && k < ns; i += 8) q[k++] = sm[i];
     qsort(q, k, sizeof(float), fl_cmp_float);
-    const float lo = q[(size_t)(0.005 * (double)(k - 1))];
-    const float hi = q[(size_t)(0.995 * (double)(k - 1))];
+    const float q_low = q[(size_t)(0.01 * (double)(k - 1))];
+    const float q_mid = q[(size_t)(0.50 * (double)(k - 1))];
     free(q);
-    if (!(hi > lo)) { free(sm); return 0; }
-    const float thr = lo + 0.22f * (hi - lo);
+    if (!(q_mid > q_low)) { free(sm); return 0; }
+    enum { FL_LEVELS = 32 };
+    int level_score[FL_LEVELS];
+    int best_level_score = 0;
+    for (int level = 0; level < FL_LEVELS; level++) {
+        const float candidate = q_low + ((float)level + 0.5f) / (float)FL_LEVELS * (q_mid - q_low);
+        int score = 0;
+        double previous = -1.0e30;
+        for (size_t i = level_from; i < level_to;) {
+            if (sm[i] >= candidate) { i++; continue; }
+            const size_t s0 = i;
+            while (i < level_to && sm[i] < candidate) i++;
+            const double len = (double)(i - s0);
+            if (len < hs_min || len > hs_max) continue;
+            if (fabs(((double)s0 - previous) - line_pts) < 0.02 * line_pts) score++;
+            previous = (double)s0;
+        }
+        level_score[level] = score;
+        if (score > best_level_score) best_level_score = score;
+    }
+    // A run with picture has an H sync on most lines; a handful is noise.
+    if ((double)best_level_score < 0.2 * (double)level_len / line_pts) { free(sm); return 0; }
+    int level_first = 0;
+    while (level_first < FL_LEVELS && (double)level_score[level_first] < 0.8 * (double)best_level_score) level_first++;
+    int level_last = level_first;
+    while (level_last + 1 < FL_LEVELS && (double)level_score[level_last + 1] >= 0.8 * (double)best_level_score) level_last++;
+    const float thr = q_low + (0.5f * (float)(level_first + level_last) + 0.5f) / (float)FL_LEVELS * (q_mid - q_low);
 
-    // Line length in trace points.
-    const double field_rate = lines == 525 ? 60000.0 / 1001.0 : 50.0;
-    const double line_pts = 2.0 / ((double)lines * field_rate) * fl->rate / (double)fl->decim;
-
-    // Low runs.
+    // Low time before each point, and the low runs of at least H-sync length
+    // (3.5 us): regular H syncs for the parity, long ones for the pulse edge.
+    uint32_t *low = (uint32_t *)malloc((n + 1) * sizeof(uint32_t));
     size_t cap = 4096, nr = 0;
     fl_run_t *runs = (fl_run_t *)malloc(cap * sizeof(fl_run_t));
-    if (!runs) { free(sm); return 0; }
-    size_t i = 0;
-    while (i < n) {
-        if (sm[i] >= thr) { i++; continue; }
-        size_t s0 = i;
-        while (i < n && sm[i] < thr) i++;
-        if (nr == cap) {
-            fl_run_t *r = (fl_run_t *)realloc(runs, cap * 2 * sizeof(fl_run_t));
-            if (!r) break;
-            runs = r;
-            cap *= 2;
+    if (!low || !runs) { free(sm); free(low); free(runs); return 0; }
+    low[0] = 0;
+    for (size_t i = 0; i < n;) {
+        if (sm[i] >= thr) { low[i + 1] = low[i]; i++; continue; }
+        const size_t s0 = i;
+        while (i < n && sm[i] < thr) { low[i + 1] = low[i] + 1u; i++; }
+        if ((double)(i - s0) >= hs_min) {
+            if (nr == cap) {
+                fl_run_t *grown = (fl_run_t *)realloc(runs, cap * 2 * sizeof(fl_run_t));
+                if (!grown) break;
+                runs = grown;
+                cap *= 2;
+            }
+            runs[nr].start = s0;
+            runs[nr].len = i - s0;
+            nr++;
         }
-        runs[nr].start = s0;
-        runs[nr].len = i - s0;
-        nr++;
     }
     free(sm);
 
-    // Broad-pulse trains -> field starts.
+    // The train: 5 (625) / 6 (525) broad pulses, one every half line, each
+    // low for all but the 4.7 us serration.
+    const int broads = lines == 525 ? 6 : 5;
+    const double half = 0.5 * line_pts;
+    const double serration = 4.7 * pts_per_us;
+    const double broad = half - serration;
+    const double span = (double)broads * half;
+    const double guard = line_pts;
+    const double ideal = (double)broads * broad;
     size_t nm = 0;
-    size_t r = 0;
-    const double broad_min = 0.25 * line_pts, broad_max = 0.62 * line_pts;
-    const double hs_min = 0.055 * line_pts, hs_max = 0.11 * line_pts;   // 3.5 .. 7 us H syncs
-    while (r < nr && nm < max) {
-        const double len = (double)runs[r].len;
-        if (len < broad_min || len > broad_max) { r++; continue; }
-        // A train: broads starting within 0.7 line of the previous one.
-        size_t first = r, count = 1, last = r;
-        size_t j = r + 1;
-        while (j < nr) {
-            const double lj = (double)runs[j].len;
-            const double gap = (double)runs[j].start - (double)runs[last].start;
-            if (gap > 0.7 * line_pts) break;
-            if (lj >= broad_min && lj <= broad_max) { count++; last = j; }
-            j++;
+    if (broad > 4.0 && (double)n > span + 2.0 * guard + 2.0) {
+        const size_t t_first = (size_t)ceil(guard);
+        const size_t t_end = n - (size_t)ceil(span + guard) - 1;
+#define FL_LOW(a, b) ((double)(low[(size_t)((b) + 0.5)] - low[(size_t)((a) + 0.5)]))
+#define FL_TRAIN_SCORE(out, t0) do { \
+            double s_ = 0.0; \
+            for (int p_ = 0; p_ < broads; p_++) { \
+                const double a_ = (double)(t0) + (double)p_ * half; \
+                s_ += FL_LOW(a_, a_ + broad) - FL_LOW(a_ + broad, a_ + half); \
+            } \
+            s_ -= FL_LOW((double)(t0) - guard, (double)(t0)); \
+            s_ -= FL_LOW((double)(t0) + span, (double)(t0) + span + guard); \
+            (out) = s_ / ideal; \
+        } while (0)
+        size_t t = t_first;
+        while (t < t_end && nm < max) {
+            double score;
+            FL_TRAIN_SCORE(score, t);
+            if (score < 0.5) { t++; continue; }
+            // The best alignment over the next train length: a match half a
+            // line early still covers four of the broad pulses and scores
+            // above the threshold first, and the true start must be in reach.
+            // Sliced pulses are a little shorter than nominal, so the best
+            // score holds over a few points: take the middle of them.
+            size_t best = t, best_last = t;
+            double best_score = score;
+            const size_t reach = (size_t)(span + guard);
+            const size_t stop = t + reach < t_end ? t + reach : t_end;
+            for (size_t u = t + 1; u < stop; u++) {
+                FL_TRAIN_SCORE(score, u);
+                if (score > best_score + 1e-9) { best_score = score; best = best_last = u; }
+                else if (score > best_score - 1e-9) best_last = u;
+            }
+            double train = 0.5 * ((double)best + (double)best_last);
+            // The exact start: the leading edge of a long low run within a
+            // serration of the match (the first broad pulse, or what noise
+            // left of its beginning).
+            double edge_distance = serration;
+            const double matched = train;
+            for (size_t e = 0; e < nr; e++) {
+                const double d = (double)runs[e].start - matched;
+                if (d < -serration) continue;
+                if (d > serration) break;
+                if ((double)runs[e].len >= 0.25 * broad && fabs(d) <= edge_distance) {
+                    edge_distance = fabs(d);
+                    train = (double)runs[e].start;
+                }
+            }
+            // Parity: regular H syncs vote - on the line grid of the train's
+            // start = field 1, half a line off = field 2. Only syncs that
+            // share the train's timing may vote: the 12 lines after the
+            // vertical interval and the two lines just before it. Further
+            // back lies the head switch on a tape, and the lines before it
+            // come from the other head, shifted by any fraction of a line
+            // (measured: 0.27 line, 7 lines before the train). Dark picture
+            // and noise add sync-length pulses at any phase, so a pulse
+            // votes only within a tenth of a line of either grid.
+            int on_grid = 0, off_grid = 0;
+            const double clear_after = span + (double)broads * half;   // broads + post-equalising
+            for (size_t h = 0; h < nr; h++) {
+                const double d = (double)runs[h].start - train;
+                if (d < -4.6 * line_pts) continue;
+                if (d > clear_after + 12.0 * line_pts) break;
+                if (d > -2.9 * line_pts && d < clear_after) continue;
+                if ((double)runs[h].len > hs_max) continue;
+                double ph = fmod(d / line_pts, 1.0);
+                if (ph < 0.0) ph += 1.0;
+                if (fabs(ph - 0.5) < 0.1) off_grid++;
+                else if (ph < 0.1 || ph > 0.9) on_grid++;
+            }
+            const int parity = on_grid > off_grid ? 1 : off_grid > on_grid ? 2 : 0;
+            const double b = train - (lines == 525 ? 3.0 * line_pts : 0.0);
+            if (b >= 0.0) {
+                marks[nm].pos = fl->start + (uint64_t)(b * (double)fl->decim + 0.5);
+                marks[nm].field = parity;
+                nm++;
+            }
+            // The next train is most of a field away.
+            t = best_last + (size_t)(20.0 * line_pts);
         }
-        r = j;
-        // A whole train only: at least 3 broads, a line clear of the run's
-        // start (a window opening mid-train would misplace it).
-        if (count < 3 || (double)runs[first].start < line_pts) continue;
-        const double train = (double)runs[first].start;
-        // Parity: the last regular H sync within 12 lines before the train.
-        int parity = 0;
-        for (size_t h = first; h > 0; h--) {
-            const fl_run_t *hr = &runs[h - 1];
-            if (train - (double)hr->start > 12.0 * line_pts) break;
-            const double hl = (double)hr->len;
-            if (hl < hs_min || hl > hs_max) continue;
-            double ph = fmod((train - (double)hr->start) / line_pts, 1.0);
-            parity = fabs(ph - 0.5) < 0.25 ? 2 : 1;
-            break;
-        }
-        double b = train - (lines == 525 ? 3.0 * line_pts : 0.0);
-        if (b < 0.0) continue;
-        marks[nm].pos = fl->start + (uint64_t)(b * (double)fl->decim + 0.5);
-        marks[nm].field = parity;
-        nm++;
+#undef FL_TRAIN_SCORE
+#undef FL_LOW
     }
+    free(low);
     free(runs);
+
+    // A dropout inside a vertical interval can leave a match half a line off.
+    // Drop a start that is off the field grid both its neighbours agree on:
+    // a missing mark is filled from the lattice, a wrong one misleads.
+    if (nm >= 3) {
+        const double field = line_pts * (double)lines * 0.5 * (double)fl->decim;   // samples
+        const double tolerance = 0.25 * line_pts * (double)fl->decim;
+        size_t kept = 0;
+        for (size_t i = 0; i < nm; i++) {
+            const size_t p = i == 0 ? 1 : i - 1;
+            const size_t n2 = i == 0 ? 2 : (i + 1 < nm ? i + 1 : i - 2);
+            double off[3];
+            const uint64_t pair[3][2] = {{marks[p].pos, marks[n2].pos}, {marks[i].pos, marks[p].pos},
+                                         {marks[i].pos, marks[n2].pos}};
+            for (int c = 0; c < 3; c++) {
+                const double d = fabs((double)pair[c][0] - (double)pair[c][1]);
+                const double whole = floor(d / field + 0.5) < 1.0 ? 1.0 : floor(d / field + 0.5);
+                off[c] = fabs(d - whole * field);
+            }
+            if (off[0] <= tolerance && off[1] > tolerance && off[2] > tolerance) continue;
+            marks[kept++] = marks[i];
+        }
+        nm = kept;
+    }
     return nm;
 }
 
