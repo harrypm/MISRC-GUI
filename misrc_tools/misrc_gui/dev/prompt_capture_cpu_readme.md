@@ -76,6 +76,26 @@ behave (one torn frame realigned, clip count stepped once).
 Suite: 65 / 68 pass; `gui_rf_playback_start`, `gui_audio_hifi_monitor`, `gui_cvbs_baseband` fail and
 `gui_capture_watchdog_test` does not link, all as before this branch.
 
+## Change 3 - block halfband decimator (`signal/gui_rf_resampler.c`), 2026-12-03 "Lets continue"
+
+- The exact 2:1 / 4:1 / 8:1 paths pushed one sample at a time into a 32-entry ring and evaluated the
+  15 taps with masked indices: 5-8 ns per input sample. The stage now works on blocks: the window is
+  split into its two alternating streams, so each output is unit-stride arithmetic the compiler
+  vectorises across outputs. Same taps, same order of operations per output, same delay.
+- In isolation (GUI flags, i9-7980XE): 40 -> 20 MSPS 6.1 -> 1.7 ns per input, 40 -> 5 MSPS (Hi-Fi)
+  8.2 -> 1.6 ns. Live capture: resampler functions 0.43 -> 0.13 G cycles/s, process total 3.74 -> 3.48.
+- NOT bit-identical in the GUI build. Under strict IEEE arithmetic the new stage equals the old filter
+  bit for bit (test `gui_rf_resampler_exact`, built with `-fno-fast-math -ffp-contract=off`; x86-64 gcc /
+  clang, qemu ARM64). The GUI builds with `-ffast-math`, where the compiler orders the additions
+  differently: about half the samples differ by one float rounding step (max 1.5e-7 of full scale, the
+  12-bit ADC step is 2.4e-4). Picture effect on Tape_02 PAL VHS upsampled to 40 MSPS: 66 of 1,327,119
+  colour values differ, by 1 of 255; same 143 frames. Same class as the 2026-11-22 pipeline change
+  (0.0015 %, 1 of 255) that harrypm accepted; this one still needs his decision before a merge.
+- RF Preview at 40 MSPS is limited by its Cores budget on this machine, so the saving shows up as more
+  decoded picture, not less CPU: `gui_rf_preview_file --realtime`, budget 1.00, 6 s: dropped blocks
+  868 -> 409, frames 101 -> 124 (0.50: 2917 -> 2768, 16 -> 23).
+- 20 MSPS input (factor 1) is unchanged and bit-identical.
+
 ## Decoder `atan2f` (the "14 %")
 
 Tape_02 PAL VHS, 10 s at 20 MSPS: 50,000,000 `atan2f` calls at 24.3 ns (glibc 2.35) = about 1.2 s of
@@ -84,7 +104,6 @@ Tape_02 PAL VHS, 10 s at 20 MSPS: 50,000,000 `atan2f` calls at 24.3 ns (glibc 2.
 
 ## Next candidates (not started)
 
-- RF Preview resampler: 0.44 + part of 0.64 G cycles/s, about as much as the decoder itself at 40 MSPS.
 - Render thread `rlVertex3f` (immediate-mode vertices): 0.95 G cycles/s, the largest thread now.
 - Rest of the callback: `frame_copy_payloads_cb` re-parses lines and copies; idle-counter check.
 - Capture thread priority (no RT / nice permission for a normal user; see the RockPro64 note).

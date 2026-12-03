@@ -1366,6 +1366,14 @@ rf_resampler_test = executable('gui_rf_resampler_test',
   ['test/gui_rf_resampler_test.c', 'misrc_gui/signal/gui_rf_resampler.c'],
   dependencies: rf_test_deps, c_args: rf_test_cflags, link_args: ldflags)
 test('gui_rf_resampler', rf_resampler_test)
+# Block halfband decimator against the per-sample filter, bit for bit. Strict
+# IEEE arithmetic on both sides so the comparison holds on every compiler.
+rf_resampler_exact_test = executable('gui_rf_resampler_exact_test',
+  ['test/gui_rf_resampler_exact_test.c', 'misrc_gui/signal/gui_rf_resampler.c'],
+  dependencies: rf_test_deps,
+  c_args: cflags + ['-O3', '-fno-fast-math', '-ffp-contract=off'],
+  link_args: ldflags)
+test('gui_rf_resampler_exact', rf_resampler_exact_test)
 hifi_narrow_test = executable('gui_hifi_narrow_test',
   ['test/gui_hifi_narrow_test.c', 'misrc_gui/signal/gui_rf_resampler.c'],
   dependencies: rf_test_deps, c_args: rf_test_cflags, link_args: ldflags)

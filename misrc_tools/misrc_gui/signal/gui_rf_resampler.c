@@ -25,10 +25,16 @@
  * delayed output from preceding calls as well as the current input block. */
 #define RF_SOXR_OUTPUT_HEADROOM 8192u
 
+/* An output reads the 27 samples from 28 to 2 before the newest one, so a
+ * stage carries its last 28 inputs from one call to the next. */
+#define RF_HALFBAND_HISTORY 28u
+/* Inputs handled per pass: keeps the working buffers of all stages in cache
+ * and on the stack. */
+#define RF_HALFBAND_CHUNK 4096u
+
 typedef struct {
-    float history[32];
-    unsigned write_index;
-    unsigned phase;
+    float history[RF_HALFBAND_HISTORY];   /* oldest first */
+    unsigned phase;                       /* 0: the next input completes an output */
 } rf_halfband_t;
 
 struct gui_rf_resampler {
@@ -58,24 +64,44 @@ static const float rf_halfband_coefficients[8] = {
     0.00041032287080936366f
 };
 
-static bool halfband_push(rf_halfband_t *stage, float sample, float *output) {
-    const unsigned newest = stage->write_index;
-    stage->history[newest] = sample;
-    stage->write_index = (newest + 1u) & 31u;
-    const bool emit = stage->phase == 0u;
-    stage->phase ^= 1u;
-    if (!emit) return false;
+/* Decimate by two. `window` holds RF_HALFBAND_HISTORY free slots followed by
+ * `count` new inputs; the history is filled in here. Every second input
+ * completes one output, computed from the centre tap 15 samples behind it and
+ * seven symmetric pairs around that centre. Returns the number of outputs.
+ *
+ * The taps of one output all sit an even distance from each other except the
+ * centre, so the window is split into its two alternating streams first and
+ * each output becomes unit-stride arithmetic the compiler vectorises across
+ * outputs. The order of operations within an output is the per-sample
+ * filter's: centre first, then the pairs from the inside out. */
+static size_t halfband_decimate(rf_halfband_t *stage, float *window, size_t count,
+                                float *output) {
+    float pairs[RF_HALFBAND_CHUNK / 2u + 16u];    /* streams of the pair taps ... */
+    float centres[RF_HALFBAND_CHUNK / 2u + 16u];  /* ... and of the centre tap */
+    const float *c = rf_halfband_coefficients;
+    const size_t first = stage->phase;            /* index of the first completing input */
+    const size_t outputs = count > first ? (count - first + 1u) / 2u : 0u;
 
-    float value = rf_halfband_coefficients[0]
-        * stage->history[(newest + 32u - 15u) & 31u];
-    for (unsigned tap = 1u; tap < 8u; ++tap) {
-        const unsigned offset = 2u * tap - 1u;
-        value += rf_halfband_coefficients[tap]
-            * (stage->history[(newest + 32u - (15u - offset)) & 31u]
-                + stage->history[(newest + 32u - (15u + offset)) & 31u]);
+    memcpy(window, stage->history, sizeof(stage->history));
+    if (outputs) {
+        const float *base = window + first;
+        for (size_t k = 0; k < outputs + 13u; ++k) pairs[k] = base[2u * k];
+        for (size_t k = 0; k < outputs + 6u; ++k) centres[k] = base[2u * k + 1u];
+        for (size_t j = 0; j < outputs; ++j) {
+            float value = c[0] * centres[j + 6u];
+            value += c[1] * (pairs[j + 7u] + pairs[j + 6u]);
+            value += c[2] * (pairs[j + 8u] + pairs[j + 5u]);
+            value += c[3] * (pairs[j + 9u] + pairs[j + 4u]);
+            value += c[4] * (pairs[j + 10u] + pairs[j + 3u]);
+            value += c[5] * (pairs[j + 11u] + pairs[j + 2u]);
+            value += c[6] * (pairs[j + 12u] + pairs[j + 1u]);
+            value += c[7] * (pairs[j + 13u] + pairs[j]);
+            output[j] = value;
+        }
     }
-    *output = value;
-    return true;
+    memcpy(stage->history, window + count, sizeof(stage->history));
+    stage->phase ^= (unsigned)(count & 1u);
+    return outputs;
 }
 
 static bool input_rate_valid(uint32_t rate, uint32_t min_rate) {
@@ -237,17 +263,44 @@ bool gui_rf_resampler_process(gui_rf_resampler_t *resampler,
         resampler->output_rate_hz, input_count, resampler->ed_beta, resampler->input_rate_hz);
     if (!capacity || output_capacity < capacity) return false;
 
+    if (resampler->factor == 1u) {
+        for (size_t index = 0; index < input_count; ++index)
+            output[index] = (float)input[index] * (1.0f / 32768.0f);
+        *output_count = input_count;
+        return true;
+    }
     if (resampler->factor) {
+        /* One window per stage; each stage writes straight into the next
+         * stage's window and the last one into the caller's buffer. */
+        float window0[RF_HALFBAND_HISTORY + RF_HALFBAND_CHUNK];
+        float window1[RF_HALFBAND_HISTORY + RF_HALFBAND_CHUNK / 2u];
+        float window2[RF_HALFBAND_HISTORY + RF_HALFBAND_CHUNK / 4u];
+        const unsigned factor = resampler->factor;
         size_t produced = 0;
-        for (size_t index = 0; index < input_count; ++index) {
-            float value = (float)input[index] * (1.0f / 32768.0f);
-            if (resampler->factor >= 2u && !halfband_push(&resampler->stages[0], value, &value))
-                continue;
-            if (resampler->factor >= 4u && !halfband_push(&resampler->stages[1], value, &value))
-                continue;
-            if (resampler->factor == 8u && !halfband_push(&resampler->stages[2], value, &value))
-                continue;
-            output[produced++] = value;
+        for (size_t offset = 0; offset < input_count;) {
+            size_t count = input_count - offset;
+            if (count > RF_HALFBAND_CHUNK) count = RF_HALFBAND_CHUNK;
+            float *fresh = window0 + RF_HALFBAND_HISTORY;
+            for (size_t index = 0; index < count; ++index)
+                fresh[index] = (float)input[offset + index] * (1.0f / 32768.0f);
+            if (factor == 2u) {
+                produced += halfband_decimate(&resampler->stages[0], window0, count,
+                                              output + produced);
+            } else {
+                count = halfband_decimate(&resampler->stages[0], window0, count,
+                                          window1 + RF_HALFBAND_HISTORY);
+                if (factor == 4u) {
+                    produced += halfband_decimate(&resampler->stages[1], window1, count,
+                                                  output + produced);
+                } else {
+                    count = halfband_decimate(&resampler->stages[1], window1, count,
+                                              window2 + RF_HALFBAND_HISTORY);
+                    produced += halfband_decimate(&resampler->stages[2], window2, count,
+                                                  output + produced);
+                }
+            }
+            offset += RF_HALFBAND_CHUNK < input_count - offset
+                ? RF_HALFBAND_CHUNK : input_count - offset;
         }
         *output_count = produced;
         return true;
