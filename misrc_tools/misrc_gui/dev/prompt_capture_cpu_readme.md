@@ -102,9 +102,45 @@ Tape_02 PAL VHS, 10 s at 20 MSPS: 50,000,000 `atan2f` calls at 24.3 ns (glibc 2.
 8.7 s decoder CPU = 14 % ceiling. A polynomial stand-in (about 1e-5 rad error) saved 4.5 % end to end
 (8.69 s -> 8.30 s median of 6). It changes picture values; declined by harrypm on 2026-11-22, unchanged.
 
+## Profile after changes 1-3 (live capture, 35 s, G cycles/s)
+
+| Thread | Top functions | Now | Baseline |
+|---|---|---|---|
+| render | `rlVertex3f` 47 %, NVIDIA driver 19 %, `DrawLineEx` 8 % | 0.87 | 0.95 |
+| libusb event | kernel USB (syscall return, copies) | 0.77 | 0.81 |
+| RF Preview worker | front end 36 %, `atanf` 24 %, back end 18 % | 0.64 | 0.64 |
+| capture callback | folded CRC 37 %, `memmove` 22 %, payload copy 18 % | 0.37 | 2.03 |
+| extraction | `extract_AB_sse` 41 %, `memmove` 23 % | 0.26 | 1.08 |
+| display | soxr / FFT 67 %, `memmove` 19 % | 0.26 | 0.29 |
+| RF Preview audio | `vhs_iq_step` 52 % | 0.18 | 0.15 |
+| Hi-Fi resampler | `halfband_decimate` 68 % | 0.11 | 0.44 |
+| **total** | | **3.48** | **6.39 (-45 %)** |
+
+The RF Preview worker does more decoding for the same cycles (see change 3).
+
+## Render thread finding (not changed; needs harrypm's decision)
+
+Call stacks (`perf record --call-graph lbr -t <main tid>`): about half of the render thread is
+`render_waveform_phosphor_internal` -> `DrawLineEx` -> `DrawTriangleStrip` -> `rlVertex2f`. Each
+waveform panel draws its polyline twice per frame (phosphor texture pass in
+`phosphor_rt_draw_waveform_xstep`, then the line overlay), up to 4095 segments each, and raylib emits
+6 vertices per segment with its own begin / end. The segment count per frame was not measured.
+
+Option: emit each segment as one quad (4 vertices, vertex order p2, p0, p1, p3) inside a single
+`rlBegin(RL_QUADS)` per polyline. rlgl splits that quad into the same two triangles with the same
+winding as `DrawTriangleStrip`, so coverage and blending are the same by construction. Expected
+saving about a third of the vertex cost plus the per-segment begin / end, roughly 5 % of the process.
+Not provable pixel-identical on every platform: the corner positions would be computed in GUI code
+(`-ffast-math`) instead of inside raylib, so a corner can move by one float rounding step. Needs an
+A / B pixel comparison (two render textures, one per method) and sign-off under HARD RULE 0.
+
 ## Next candidates (not started)
 
-- Render thread `rlVertex3f` (immediate-mode vertices): 0.95 G cycles/s, the largest thread now.
-- Rest of the callback: `frame_copy_payloads_cb` re-parses lines and copies; idle-counter check.
+- Render: the quad polyline above.
+- USB event thread: 0.77 G cycles/s, mostly kernel time for many small transfers; libuvc is the system
+  package on Linux (0.0.6), so transfer sizing is a dependency decision.
+- Decoder `atan2f` (0.26 G cycles/s with `atanf`): declined, see above.
+- Smaller: 4-way CRC folding (0.14), AVX2 `extract_AB` (0.11), the per-line re-parse in
+  `frame_copy_payloads_cb` (0.07).
 - Capture thread priority (no RT / nice permission for a normal user; see the RockPro64 note).
 - Board check: build this branch on the RockPro64 and repeat the profile under live capture.
