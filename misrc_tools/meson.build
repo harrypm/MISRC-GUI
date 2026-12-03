@@ -1496,6 +1496,13 @@ frame_crc16_test = executable('frame_crc16_test',
 )
 test('frame_crc16', frame_crc16_test)
 
+# Extraction-thread clip / peak kernels against the per-sample definition.
+rf_level_stats_test = executable('gui_rf_level_stats_test',
+  'test/gui_rf_level_stats_test.c',
+  c_args: cflags,
+)
+test('gui_rf_level_stats', rf_level_stats_test)
+
 # Byte-exact direct RAW record path: the real tap push + writer thread
 # against the real buffer manager/ringbuffer, with an in-memory spill stub
 # (no raylib/GUI dependency).

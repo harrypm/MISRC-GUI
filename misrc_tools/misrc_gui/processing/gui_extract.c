@@ -8,6 +8,7 @@
  */
 
 #include "gui_extract.h"
+#include "gui_rf_level_stats.h"
 #include "../net/gui_monitor_transport.h"
 #include "../net/gui_net.h"
 #include "../net/gui_monitor_video_server.h"
@@ -254,16 +255,10 @@ static void independent_channel_stats(gui_app_t *app, int channel,
     float meter_scale = 2048.0f / (float)full_scale;
     // A PASS-clamped playback source: the rail is the clamp, not a clip.
     const bool count_clips = !atomic_load(&app->rf_clip_rail_clamped[channel == 1 ? 1 : 0]);
-    for (size_t i = 0; i < num_samples; i++) {
-        int16_t v = samples[i];
-        if (!count_clips) {
-        } else if (v >= clip_hi) clip_pos++;
-        else if (v <= clip_lo) clip_neg++;
-        if (i < peak_samples) {
-            if (v > 0 && (uint16_t)v > peak_pos) peak_pos = (uint16_t)v;
-            if (v < 0 && (uint16_t)(-v) > peak_neg) peak_neg = (uint16_t)(-v);
-        }
+    if (count_clips) {
+        rf_count_rail_samples(samples, num_samples, clip_hi, clip_lo, &clip_pos, &clip_neg);
     }
+    rf_peak_levels(samples, peak_samples, &peak_pos, &peak_neg);
     uint16_t meter_pos = (uint16_t)((float)peak_pos * meter_scale + 0.5f);
     uint16_t meter_neg = (uint16_t)((float)peak_neg * meter_scale + 0.5f);
     if (channel == 0) {
@@ -1083,60 +1078,42 @@ void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
     // Peak detection uses first 1000 samples
     size_t peak_samples = (num_samples < 1000) ? num_samples : 1000;
 
-    // Forensics capture: record offending (index, value) DURING the count
-    // loop, then re-read them at print time - a value that changes between
-    // the two reads proves a concurrent writer with hard indices.
-    size_t dbg_idx[8];
-    int16_t dbg_val[8];
-    int dbg_n = 0;
     // A PASS-clamped playback source: the rail is the clamp, not a clip
     // (see gui_app.h rf_clip_rail_clamped).
     const bool count_a = !atomic_load(&app->rf_clip_rail_clamped[0]);
     const bool count_b = !atomic_load(&app->rf_clip_rail_clamped[1]);
 
-     for (size_t i = 0; i < num_samples; i++) {
-        int16_t sa = buf_a[i];
-
-        // Clipping detection (12-bit ADC: +2047 is positive clip, -2048 is negative clip)
-        if (!count_a) {
-        } else if (sa >= 2047) clip_a_pos++;
-        else if (sa <= -2048) clip_a_neg++;
-        if (count_a && (sa >= 2047 || sa <= -2048) && dbg_n < 8) {
-            dbg_idx[dbg_n] = i;
-            dbg_val[dbg_n] = sa;
-            dbg_n++;
-        }
-
-        // Peak detection (first N samples only) - A
-        if (i < peak_samples) {
-            if (sa > 0 && (uint16_t)sa > peak_a_pos) peak_a_pos = (uint16_t)sa;
-            if (sa < 0 && (uint16_t)(-sa) > peak_a_neg) peak_a_neg = (uint16_t)(-sa);
-        }
-
-        // B only if present
-        if (have_b) {
-            int16_t sb = buf_b[i];
-
-            if (!count_b) {
-            } else if (sb >= 2047) clip_b_pos++;
-            else if (sb <= -2048) clip_b_neg++;
-
-            if (i < peak_samples) {
-                if (sb > 0 && (uint16_t)sb > peak_b_pos) peak_b_pos = (uint16_t)sb;
-                if (sb < 0 && (uint16_t)(-sb) > peak_b_neg) peak_b_neg = (uint16_t)(-sb);
-            }
-        }
+    // Clipping detection (12-bit ADC: +2047 is positive clip, -2048 is negative clip)
+    if (count_a) {
+        rf_count_rail_samples(buf_a, num_samples, 2047, -2048, &clip_a_pos, &clip_a_neg);
     }
-
+    rf_peak_levels(buf_a, peak_samples, &peak_a_pos, &peak_a_neg);
+    if (have_b) {
+        if (count_b) {
+            rf_count_rail_samples(buf_b, num_samples, 2047, -2048, &clip_b_pos, &clip_b_neg);
+        }
+        rf_peak_levels(buf_b, peak_samples, &peak_b_pos, &peak_b_neg);
+    }
 
     // Gated clip forensics dump (see the note at the top of this function)
     if (misrc_debug_enabled() && s_clip_forensics_left > 0 &&
         (clip_a_pos > 0 || clip_a_neg > 0) && buf_a) {
         s_clip_forensics_left--;
+        // Record the first offending (index, value) pairs, then re-read them
+        // at print time: a value that changed in between, or fewer offenders
+        // than were counted, proves a concurrent writer with hard indices.
+        size_t dbg_idx[8];
+        int16_t dbg_val[8];
+        int dbg_n = 0;
         int16_t bmn = buf_a[0], bmx = buf_a[0];
-        for (size_t i = 1; i < num_samples; i++) {
+        for (size_t i = 0; i < num_samples; i++) {
             if (buf_a[i] < bmn) bmn = buf_a[i];
             if (buf_a[i] > bmx) bmx = buf_a[i];
+            if ((buf_a[i] >= 2047 || buf_a[i] <= -2048) && dbg_n < 8) {
+                dbg_idx[dbg_n] = i;
+                dbg_val[dbg_n] = buf_a[i];
+                dbg_n++;
+            }
         }
         fprintf(stderr,
                 "[CLIPDBG] n=%zu clips=%zu/%zu buf_minmax=[%d, %d] buf_a=%p\n",
