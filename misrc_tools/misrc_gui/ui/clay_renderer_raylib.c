@@ -59,6 +59,10 @@ void Clay_Raylib_Close()
     CloseWindow();
 }
 
+/* True between Clay SCISSOR_START / END: a nested pass that binds another
+ * framebuffer (touch magnify) suspends the clip and restores it. */
+bool clay_raylib_scissor_active = false;
+
 void Clay_Raylib_Render(Clay_RenderCommandArray renderCommands, Font* fonts)
 {
     float ui_scale = gui_ui_get_scale_factor();
@@ -122,10 +126,12 @@ void Clay_Raylib_Render(Clay_RenderCommandArray renderCommands, Font* fonts)
                 int right = (int)ceilf(canvas_x + ((box.x + box.width) * ui_scale) * canvas_zoom);
                 int bottom = (int)ceilf(canvas_y + ((box.y + box.height) * ui_scale) * canvas_zoom);
                 BeginScissorMode(left, top, right - left, bottom - top);
+                clay_raylib_scissor_active = true;
                 break;
             }
             case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
                 EndScissorMode();
+                clay_raylib_scissor_active = false;
                 break;
             }
             case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {

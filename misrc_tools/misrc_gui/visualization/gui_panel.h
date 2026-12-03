@@ -40,6 +40,10 @@ void panel_clear_view_state(panel_view_type_t type, void *state);
 
 // Render all panels for a channel using the panel configuration
 // This is the main entry point for panel rendering
+// Scroll wheel zooms the panel itself (Scope / FFT / Spectro / Hi-Fi).
+bool panel_view_has_own_zoom(panel_view_type_t type);
+// Mobile: deliver a focused panel's pinch as scroll steps (once per frame).
+void panel_touch_dispatch(gui_app_t *app);
 // A popped-out slot's panel at bounds (gui_popout.c, inside its render texture).
 void panel_render_popout(gui_app_t *app, int channel, int side, Rectangle bounds);
 void render_channel_panels(gui_app_t *app, int channel,

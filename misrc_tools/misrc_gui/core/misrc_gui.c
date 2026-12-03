@@ -36,7 +36,7 @@
 #include "../../misrc_capture/misrc_capture_cli.h"
 #endif
 #include "../ui/gui_ui.h"
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(MISRC_IOS)
 #define GUI_ANDROID_VIEWPORT_IMPLEMENTATION
 #include "gui_android_viewport.h"
 #endif
@@ -2535,8 +2535,9 @@ int main(int argc, char **argv) {
 
         // Apply Android gestures before Clay hit testing. Only a verified
         // single tap triggers controls; a pan/pinch must never click them.
-#if defined(__ANDROID__)
+#if defined(MISRC_TOUCH_UI)
         gui_android_viewport_update();
+        panel_touch_dispatch(&app);   // focused panel's pinch -> its own zoom
 #endif
         gui_ui_debug_caption_click_begin();   // MISRC_DEBUG_CAPTION_CLICK
         // Update Clay mouse state

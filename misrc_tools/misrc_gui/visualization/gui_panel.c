@@ -20,6 +20,7 @@
 #include "../net/gui_monitor_transport.h"
 #include "../net/gui_remote_display.h"
 #include "gui_text.h"
+#include "../core/gui_android_viewport.h"   // mobile panel focus (MISRC_TOUCH_UI)
 #include <stdio.h>
 
 //-----------------------------------------------------------------------------
@@ -130,7 +131,26 @@ static void render_single_panel(gui_app_t *app, int channel, int side,
         gui_popout_draw_placeholder(channel, side, bounds, panel_view_type_name(type));
         return;
     }
+#if defined(MISRC_TOUCH_UI)
+    // Mobile: where this panel is (double-tap focus / pinch target), and its
+    // picture magnified while it is focused (gui_android_viewport.h).
+    {
+        const int slot = channel * 2 + side;
+        const float ui_scale = gui_ui_get_scale_factor();
+        gui_touch_register_panel(slot, (Rectangle){ bounds.x * ui_scale, bounds.y * ui_scale,
+                                                    bounds.width * ui_scale, bounds.height * ui_scale },
+                                 panel_view_has_own_zoom(type));
+        gui_touch_magnify_t magnify;
+        if (gui_touch_magnify_begin(slot, bounds, ui_scale, &magnify)) {
+            render_single_panel_impl(app, channel, type, state, bounds, color);
+            gui_touch_magnify_end(&magnify);
+        } else {
+            render_single_panel_impl(app, channel, type, state, bounds, color);
+        }
+    }
+#else
     render_single_panel_impl(app, channel, type, state, bounds, color);
+#endif
     // Pop-out button (desktop) or full-screen button (mobile / no GLFW).
     // Hidden with the panel's OSD by its double-click (harrypm 2026-11-26).
     const panel_vtable_t *vt = panel_get_vtable(type);
@@ -139,6 +159,46 @@ static void render_single_panel(gui_app_t *app, int channel, int side,
         gui_popout_draw_button(channel, side, bounds);
     else
         gui_popout_draw_button(channel, side, (Rectangle){ 0 });   // no button, no stale hit box
+}
+
+// Panels whose scroll wheel zooms their own view (Scope, FFT, Spectro,
+// Hi-Fi): on mobile a pinch on the focused panel drives that zoom; the other
+// panels are magnified instead (harrypm 2026-12-03, "Both").
+bool panel_view_has_own_zoom(panel_view_type_t type) {
+    return type == PANEL_VIEW_WAVEFORM || type == PANEL_VIEW_FFT ||
+           type == PANEL_VIEW_SPECTROGRAPH || type == PANEL_VIEW_WATERFALL ||
+           type == PANEL_VIEW_HIFI;
+}
+
+// Mobile: a pinch on a focused own-zoom panel arrives as scroll steps, sent
+// to that panel with the pointer at the pinch midpoint (as a mouse wheel
+// over the same spot). Called once per frame after the gesture update.
+void panel_touch_dispatch(gui_app_t *app) {
+#if defined(MISRC_TOUCH_UI)
+    int slot = -1;
+    const int steps = gui_touch_take_panel_scroll(&slot);
+    if (!steps || !app || slot < 0) {
+        gui_touch_end_panel_scroll();
+        return;
+    }
+    const float delta = steps > 0 ? 1.0f : -1.0f;
+    const int count = steps > 0 ? steps : -steps;
+    if (gui_popout_fullscreen_active()) {
+        for (int i = 0; i < count; i++) gui_popout_fullscreen_scroll(app, delta);
+    } else {
+        const int channel = slot / 2, side = slot % 2;
+        channel_panel_config_t *config = channel ? &app->panel_config_b : &app->panel_config_a;
+        const panel_view_type_t type = side ? config->right_view : config->left_view;
+        void *state = side ? config->right_state : config->left_state;
+        const Rectangle bounds = side ? config->right_bounds : config->left_bounds;
+        const panel_vtable_t *vt = panel_get_vtable(type);
+        if (vt && vt->handle_scroll && state)
+            for (int i = 0; i < count; i++) vt->handle_scroll(state, delta, bounds);
+    }
+    gui_touch_end_panel_scroll();
+#else
+    (void)app;
+#endif
 }
 
 void panel_render_popout(gui_app_t *app, int channel, int side, Rectangle bounds) {

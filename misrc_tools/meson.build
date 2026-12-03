@@ -940,6 +940,15 @@ if raylib_dep.found()
     )
     test('gui_caption_logic', caption_logic_test)
 
+    # Mobile touch gestures (core/gui_touch_focus_logic.h): panel focus by
+    # double tap / full screen, panel-only pinch (own zoom or magnify),
+    # immediate taps for the panels' double-tap OSD hide, tap-out.
+    touch_focus_test = executable('gui_touch_focus_test',
+      ['test/gui_touch_focus_test.c'],
+      c_args: gui_cflags,
+    )
+    test('gui_touch_focus', touch_focus_test)
+
     fft_label_test = executable('gui_fft_label_test',
       ['test/gui_fft_label_harness.c', 'misrc_gui/ui/gui_chrome_hide.c',
        'misrc_gui/visualization/gui_text.c'],

@@ -10,6 +10,7 @@
 #include "gui_phosphor_rt.h"
 #include "../core/gui_win32_modal.h"   // keep drawing while any window is dragged
 #include "gui_text.h"
+#include "../core/gui_android_viewport.h"   // mobile panel focus (MISRC_TOUCH_UI)
 
 #include "rlgl.h"
 
@@ -135,6 +136,13 @@ static void fs_draw_button(int channel, int side, Rectangle b) {
     if (s < 0 || s >= GUI_POPOUT_SLOTS) return;
     if (b.width < 2.0f * FS_BTN_W || b.height < 2.0f * FS_BTN_H) { s_fs_grid_btn[s] = (Rectangle){ 0 }; return; }
     s_fs_grid_btn[s] = (Rectangle){ b.x + b.width - FS_BTN_W - 6.0f, b.y + b.height - FS_BTN_H - 6.0f, FS_BTN_W, FS_BTN_H };
+#if defined(MISRC_TOUCH_UI)
+    {   // drawn over a magnified panel unmagnified: taps on it map straight
+        const float k = gui_ui_get_scale_factor();
+        const Rectangle r = s_fs_grid_btn[s];
+        gui_touch_register_overlay((Rectangle){ r.x * k, r.y * k, r.width * k, r.height * k });
+    }
+#endif
     fs_draw_corner_glyph(s_fs_grid_btn[s], true, CheckCollisionPointRec(gui_ui_get_mouse_position(), s_fs_grid_btn[s]));
 }
 static bool fs_handle_grid_click(struct gui_app *app, int channel, int side, Vector2 click, Rectangle b) {
@@ -763,12 +771,33 @@ void gui_popout_draw_fullscreen(struct gui_app *app) {
     rlPushMatrix();
     rlScalef(scale, scale, 1.0f);
     DrawRectangleRec(b, COLOR_BG);
+#if defined(MISRC_TOUCH_UI)
+    // Mobile: the full-screen panel is focused automatically until full
+    // screen is left (pinch / taps are its own; magnified when pinched).
+    {
+        const panel_view_type_t fs_view = (s_fs_slot % 2) ? cfg->right_view : cfg->left_view;
+        gui_touch_register_fullscreen(s_fs_slot, (Rectangle){ b.x * scale, b.y * scale, b.width * scale, b.height * scale },
+                                      panel_view_has_own_zoom(fs_view));
+        gui_touch_magnify_t magnify;
+        if (gui_touch_magnify_begin(s_fs_slot, b, scale, &magnify)) {
+            panel_render_popout(app, s_fs_slot / 2, s_fs_slot % 2, b);
+            gui_touch_magnify_end(&magnify);
+        } else {
+            panel_render_popout(app, s_fs_slot / 2, s_fs_slot % 2, b);
+        }
+    }
+#else
     panel_render_popout(app, s_fs_slot / 2, s_fs_slot % 2, b);
+#endif
     {
     if (popout_slot_chrome_hidden(app, s_fs_slot)) {
         s_fs_exit_btn = (Rectangle){ 0 };   // hidden with the OSD; Back / Esc still leave
     } else {
     s_fs_exit_btn = (Rectangle){ b.x + b.width - FS_BTN_W - 8.0f, b.y + b.height - FS_BTN_H - 8.0f, FS_BTN_W, FS_BTN_H };
+#if defined(MISRC_TOUCH_UI)
+    gui_touch_register_overlay((Rectangle){ s_fs_exit_btn.x * scale, s_fs_exit_btn.y * scale,
+                                            s_fs_exit_btn.width * scale, s_fs_exit_btn.height * scale });
+#endif
     fs_draw_corner_glyph(s_fs_exit_btn, false, CheckCollisionPointRec(gui_ui_get_mouse_position(), s_fs_exit_btn));
     }
     }
