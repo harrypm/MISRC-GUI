@@ -6,7 +6,7 @@
  */
 
 #include "frame_parser.h"
-#include <hsdaoh_crc.h>
+#include "frame_crc16.h"
 #include "misrc_debug.h"
 
 #include <stdio.h>
@@ -49,7 +49,7 @@ static uint16_t frame_compute_line_crc(const uint8_t *line_dat, unsigned int wid
         return 0;
     }
     size_t line_bytes = width_words * sizeof(uint16_t);
-    return crc16_ccitt(line_dat, line_bytes);
+    return frame_crc16(line_dat, line_bytes);
 }
 
 static int frame_crc_error_tolerance(void)

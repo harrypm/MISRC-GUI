@@ -1487,6 +1487,15 @@ frame_parser_realign_test = executable('frame_parser_realign_test',
 )
 test('frame_parser_realign', frame_parser_realign_test)
 
+# Line CRC: carry-less multiply folding against the byte-wise table.
+frame_crc16_test = executable('frame_crc16_test',
+  'test/frame_crc16_test.c',
+  include_directories: include_directories('common'),
+  dependencies: [hsdaoh_dep],
+  c_args: cflags,
+)
+test('frame_crc16', frame_crc16_test)
+
 # Byte-exact direct RAW record path: the real tap push + writer thread
 # against the real buffer manager/ringbuffer, with an in-memory spill stub
 # (no raylib/GUI dependency).
