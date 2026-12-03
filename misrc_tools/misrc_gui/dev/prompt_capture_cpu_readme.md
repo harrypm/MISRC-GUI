@@ -118,25 +118,30 @@ Tape_02 PAL VHS, 10 s at 20 MSPS: 50,000,000 `atan2f` calls at 24.3 ns (glibc 2.
 
 The RF Preview worker does more decoding for the same cycles (see change 3).
 
-## Render thread finding (not changed; needs harrypm's decision)
+## Change 4 - waveform trace as quads (`visualization/gui_polyline.c`), awaiting harrypm's A / B
 
-Call stacks (`perf record --call-graph lbr -t <main tid>`): about half of the render thread is
-`render_waveform_phosphor_internal` -> `DrawLineEx` -> `DrawTriangleStrip` -> `rlVertex2f`. Each
-waveform panel draws its polyline twice per frame (phosphor texture pass in
-`phosphor_rt_draw_waveform_xstep`, then the line overlay), up to 4095 segments each, and raylib emits
-6 vertices per segment with its own begin / end. The segment count per frame was not measured.
-
-Option: emit each segment as one quad (4 vertices, vertex order p2, p0, p1, p3) inside a single
-`rlBegin(RL_QUADS)` per polyline. rlgl splits that quad into the same two triangles with the same
-winding as `DrawTriangleStrip`, so coverage and blending are the same by construction. Expected
-saving about a third of the vertex cost plus the per-segment begin / end, roughly 5 % of the process.
-Not provable pixel-identical on every platform: the corner positions would be computed in GUI code
-(`-ffast-math`) instead of inside raylib, so a corner can move by one float rounding step. Needs an
-A / B pixel comparison (two render textures, one per method) and sign-off under HARD RULE 0.
+- harrypm 2026-12-03: "lets continue" / "You can do an A/B test after impliumenation".
+- Call stacks (`perf record --call-graph lbr -t <main tid>`): about half of the render thread was
+  `render_waveform_phosphor_internal` -> `DrawLineEx` -> `DrawTriangleStrip` -> `rlVertex2f`. Each
+  waveform panel draws its trace twice per frame (phosphor texture pass, then the line overlay), up
+  to 4095 segments each, and raylib emits 6 vertices per segment with its own begin / end.
+- `gui_draw_polyline()` emits each segment as one quad (vertex order p2, p0, p1, p3) inside a single
+  `rlBegin(RL_QUADS)` on raylib's white shapes texel. rlgl splits that quad into the two triangles
+  `DrawTriangleStrip` drew, same winding, same order. Used by the phosphor pass, its overlay and the
+  plain line mode. No layout, colour or geometry change is intended.
+- It is built as its own static library with `-fno-fast-math -ffp-contract=off`: with `-ffast-math`
+  a corner could move by one float rounding step and 4 pixels in 3 of 1,440 A / B cases differed.
+- A / B on this workstation (NVIDIA 580 driver), test `gui_polyline_ab`: 1,440 render-texture cases
+  (4 panel sizes at 1x and 1.5x, 2-4096 points, 5 trace shapes, 3 thicknesses, additive and alpha
+  blending, textured draws before and after), 69 million lit pixels, 0 differ. `gui_polyline_ab_test
+  msaa` (shows its window): 5 traces on the 4x multisampled back buffer, 0 differ. Not run on other
+  GPUs, GL 2.1 (ARM boards), macOS, Windows or Android.
+- Live capture: render thread 0.87 -> 0.67 G cycles/s, process total 3.48 -> 3.15.
+- For a visual A / B in the real GUI: `MISRC_POLYLINE_LEGACY=1` restores one `DrawLineEx` per segment.
+  Remove the switch at merge if it is not wanted.
 
 ## Next candidates (not started)
 
-- Render: the quad polyline above.
 - USB event thread: 0.77 G cycles/s, mostly kernel time for many small transfers; libuvc is the system
   package on Linux (0.0.6), so transfer sizing is a dependency decision.
 - Decoder `atan2f` (0.26 G cycles/s with `atanf`): declined, see above.

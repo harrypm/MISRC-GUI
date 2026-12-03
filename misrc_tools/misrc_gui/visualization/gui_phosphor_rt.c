@@ -5,6 +5,7 @@
  */
 
 #include "gui_phosphor_rt.h"
+#include "gui_polyline.h"
 #include "rlgl.h"
 
 /* Nested render textures are not a stack in raylib: EndTextureMode() always
@@ -564,15 +565,18 @@ void phosphor_rt_draw_waveform_xstep(phosphor_rt_t *prt,
     // Draw waveform as connected line segments. Point i sits at
     // x = i * x_step so a point count different from the panel width
     // stretches across the full panel (Res selector).
-    float prev_x = 0.0f;
-    float prev_y = center_y - samples[0].value * scale * buf_height;
-    for (size_t i = 1; i < sample_count; i++) {
-        float y = center_y - samples[i].value * scale * buf_height;
-        float x_pos = (float)i * x_step;
-
-        DrawLineEx((Vector2){prev_x, prev_y}, (Vector2){x_pos, y}, 1.0f, waveColor);
-        prev_x = x_pos;
-        prev_y = y;
+    Vector2 points[1024];
+    size_t next = 0;
+    while (next < sample_count) {
+        int count = 0;
+        // Start each batch on the last point of the previous one.
+        if (next > 0) next--;
+        for (; next < sample_count && count < (int)(sizeof(points) / sizeof(points[0])); next++) {
+            points[count].x = (float)next * x_step;
+            points[count].y = center_y - samples[next].value * scale * buf_height;
+            count++;
+        }
+        gui_draw_polyline(points, count, 1.0f, waveColor);
     }
 }
 

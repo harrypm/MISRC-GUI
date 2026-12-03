@@ -125,6 +125,11 @@ void DrawLineEx(Vector2 start, Vector2 end, float thickness, Color color)
     (void)start; (void)end; (void)thickness; (void)color;
 }
 
+void gui_draw_polyline(const Vector2 *points, int count, float thick, Color color)
+{
+    (void)points; (void)count; (void)thick; (void)color;
+}
+
 void DrawRectangleLinesEx(Rectangle rect, float thickness, Color color)
 {
     (void)rect; (void)thickness; (void)color;

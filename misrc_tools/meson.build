@@ -860,6 +860,14 @@ if raylib_dep.found()
     'misrc_gui/processing/gui_sdr_rf.c',
     dependencies: sdr_rf_deps, c_args: cflags + ['-fno-fast-math'], pic: true)
   gui_extra_link_with = [sdr_rf_lib]
+  # Compile separately with strict float arithmetic: the corner positions must
+  # match raylib's DrawLineEx() bit for bit (see test gui_polyline_ab).
+  polyline_cflags = gui_cflags + ['-fno-fast-math', '-ffp-contract=off']
+  polyline_lib = static_library('gui_polyline',
+    'misrc_gui/visualization/gui_polyline.c',
+    dependencies: [raylib_dep.partial_dependency(compile_args: true, includes: true)],
+    c_args: polyline_cflags, pic: true)
+  gui_extra_link_with += [polyline_lib]
   if host_system != 'android'
     misrc_capture_cli_lib = static_library('misrc_capture_cli',
                 'misrc_capture/misrc_capture.c',
@@ -903,6 +911,14 @@ if raylib_dep.found()
       ['test/gui_font_test.c', 'common/file_utils.c'],
       dependencies: [raylib_dep], c_args: cflags, link_args: gui_ldflags)
     test('gui_font', font_test)
+
+    # Waveform trace drawing: gui_draw_polyline() against DrawLineEx() per
+    # segment, pixel for pixel on the real GPU. Skips (77) without a display.
+    polyline_ab_test = executable('gui_polyline_ab_test',
+      'test/gui_polyline_ab_harness.c',
+      dependencies: [raylib_dep], c_args: gui_cflags, link_args: gui_ldflags,
+      link_with: [polyline_lib])
+    test('gui_polyline_ab', polyline_ab_test, timeout: 180)
 
     # Exercise the real overlay layout/click code with drawing stubs, without
     # opening a window or linking capture backends. LTO drops unrelated code

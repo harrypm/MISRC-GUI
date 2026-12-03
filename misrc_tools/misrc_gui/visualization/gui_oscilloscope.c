@@ -8,6 +8,7 @@
 #include "gui_oscilloscope.h"
 #include "../../common/threading.h"
 #include "gui_phosphor_rt.h"
+#include "gui_polyline.h"
 #include "gui_fft.h"
 #include "../signal/gui_trigger.h"
 #include "../signal/gui_testgen.h"  // Gen row: format names/clamps
@@ -1020,6 +1021,26 @@ static void waveform_apply_signal_defaults(waveform_panel_state_t *state,
 //-----------------------------------------------------------------------------
 
 // Internal render for line mode using panel state
+// Draw the trace as connected 1 px segments: point i sits at x + i * step_x,
+// its height clamped to the panel.
+static void waveform_draw_trace(const waveform_sample_t *samples, int count,
+                                float x, float y, float h, float center_y,
+                                float scale, float step_x, Color color) {
+    Vector2 points[DISPLAY_BUFFER_SIZE];
+    if (count > DISPLAY_BUFFER_SIZE) count = DISPLAY_BUFFER_SIZE;
+    for (int px = 0; px < count; px++) {
+        float py = center_y - samples[px].value * scale;
+
+        // Clamp to bounds
+        if (py < y) py = y;
+        if (py > y + h) py = y + h;
+
+        points[px].x = x + (float)px * step_x;
+        points[px].y = py;
+    }
+    gui_draw_polyline(points, count, 1.0f, color);
+}
+
 static void render_waveform_line_internal(waveform_panel_state_t *state,
                                            gui_app_t *app, int channel,
                                            Rectangle bounds, Color color) {
@@ -1068,22 +1089,7 @@ static void render_waveform_line_internal(waveform_panel_state_t *state,
     float scale = (h / 2.0f) * app->settings.amplitude_scale;
 
     // Draw waveform as connected line
-    float prev_py = center_y;
-    float prev_px_x = x;
-    for (int px = 0; px < samples_to_draw; px++) {
-        float px_x = x + (float)px * step_x;
-        float py = center_y - render_samples[px].value * scale;
-
-        // Clamp to bounds
-        if (py < y) py = y;
-        if (py > y + h) py = y + h;
-
-        if (px > 0) {
-            DrawLineEx((Vector2){prev_px_x, prev_py}, (Vector2){px_x, py}, 1.0f, color);
-        }
-        prev_px_x = px_x;
-        prev_py = py;
-    }
+    waveform_draw_trace(render_samples, samples_to_draw, x, y, h, center_y, scale, step_x, color);
 }
 
 // Internal render for phosphor mode using panel state
@@ -1159,23 +1165,10 @@ static void render_waveform_phosphor_internal(waveform_panel_state_t *state,
     // the panel with the same point-domain step as the phosphor pass
     float center_y = y + h / 2.0f;
     float scale = (h / 2.0f) * app->settings.amplitude_scale;
-    float prev_py = center_y;
-    float prev_px_x = x;
     Color waveform_color = {color.r, color.g, color.b, 200};
 
-    for (int px = 0; px < samples_to_draw; px++) {
-        float px_x = x + (float)px * step_x;
-        float py = center_y - render_samples[px].value * scale;
-
-        if (py < y) py = y;
-        if (py > y + h) py = y + h;
-
-        if (px > 0) {
-            DrawLineEx((Vector2){prev_px_x, prev_py}, (Vector2){px_x, py}, 1.0f, waveform_color);
-        }
-        prev_px_x = px_x;
-        prev_py = py;
-    }
+    waveform_draw_trace(render_samples, samples_to_draw, x, y, h, center_y, scale, step_x,
+                        waveform_color);
 }
 
 //-----------------------------------------------------------------------------
