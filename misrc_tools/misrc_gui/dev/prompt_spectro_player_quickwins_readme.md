@@ -141,7 +141,7 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   - FM is checked on the Test Gen only; no real VHS RF capture was found
     on disk.
 
-## Field lock on real tape RF (2026-12-03, branch `perf/capture-cpu`, not user-verified yet)
+## Field lock on real tape RF (2026-12-03, branch `perf/capture-cpu`, user-verified)
 
 > PAL frame and field position is off but headswitch is accurate
 > for spectograph / line markers
@@ -184,6 +184,11 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
 - **Not looked at:** on Tape_04 the head switch lies about 21 lines after the field start, on Tape_02
   about 3 lines before it, on the NTSC tape about 6.5 lines before the broad pulses. The head-switch
   detection itself is unchanged; it also reports switches in sections that hold only noise.
+- **Verified:** harrypm checked the Spectro frame / field line markers in the GUI built from
+  `f9759cd` on 2026-12-03 and confirmed them ("Fixed"). The confirmation covers the markers only,
+  not the other changes on the branch.
+- **Restore point:** `restore_points/2026-12-03_spectro-field-lock-good_f9759cd.zip`
+  (`git archive` of `f9759cd`).
 
 ## Arrow-key field step
 
