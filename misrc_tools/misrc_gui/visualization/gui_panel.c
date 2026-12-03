@@ -19,6 +19,7 @@
 #include "../net/gui_monitor_transport.h"
 #include "../net/gui_remote_display.h"
 #include "gui_text.h"
+#include "../core/gui_android_viewport.h"   // touch panel focus (MISRC_TOUCH_UI)
 #include <stdio.h>
 
 //-----------------------------------------------------------------------------
@@ -97,6 +98,66 @@ void panel_clear_view_state(panel_view_type_t type, void *state) {
 // Channel Panel Rendering (Main Entry Point)
 //-----------------------------------------------------------------------------
 
+// Panels whose scroll wheel zooms their own view (Scope, FFT, Spectro):
+// on touch builds a pinch on the focused panel drives that zoom; the other
+// panels are magnified instead (harrypm 2026-12-03, "Both").
+bool panel_view_has_own_zoom(panel_view_type_t type) {
+    return type == PANEL_VIEW_WAVEFORM || type == PANEL_VIEW_FFT ||
+           type == PANEL_VIEW_SPECTROGRAPH || type == PANEL_VIEW_WATERFALL;
+}
+
+// Touch: a pinch on a focused own-zoom panel arrives as scroll steps, sent
+// to that panel with the pointer at the pinch midpoint (as a mouse wheel
+// over the same spot). Called once per frame after the gesture update.
+void panel_touch_dispatch(gui_app_t *app) {
+#if defined(MISRC_TOUCH_UI)
+    int slot = -1;
+    const int steps = gui_touch_take_panel_scroll(&slot);
+    if (steps && app && slot >= 0) {
+        const float delta = steps > 0 ? 1.0f : -1.0f;
+        const int count = steps > 0 ? steps : -steps;
+        const int channel = slot / 2, side = slot % 2;
+        channel_panel_config_t *config = channel ? &app->panel_config_b : &app->panel_config_a;
+        const panel_view_type_t type = side ? config->right_view : config->left_view;
+        void *state = side ? config->right_state : config->left_state;
+        const Rectangle bounds = side ? config->right_bounds : config->left_bounds;
+        const panel_vtable_t *vt = panel_get_vtable(type);
+        if (vt && vt->handle_scroll && state)
+            for (int i = 0; i < count; i++) vt->handle_scroll(state, delta, bounds);
+    }
+    gui_touch_end_panel_scroll();
+#else
+    (void)app;
+#endif
+}
+
+static void render_single_panel(gui_app_t *app, int channel,
+                                 panel_view_type_t type, void *state,
+                                 Rectangle bounds, Color color);
+
+// Grid slot (channel, side): on touch builds, record where the panel is
+// (double-tap focus / pinch target) and draw it magnified while focused.
+static void render_panel_slot(gui_app_t *app, int channel, int side,
+                              panel_view_type_t type, void *state,
+                              Rectangle bounds, Color color) {
+#if defined(MISRC_TOUCH_UI)
+    const int slot = channel * 2 + side;
+    const float ui_scale = gui_ui_get_scale_factor();
+    gui_touch_register_panel(slot, (Rectangle){ bounds.x * ui_scale, bounds.y * ui_scale,
+                                                bounds.width * ui_scale, bounds.height * ui_scale },
+                             panel_view_has_own_zoom(type));
+    gui_touch_magnify_t magnify;
+    if (gui_touch_magnify_begin(slot, bounds, ui_scale, &magnify)) {
+        render_single_panel(app, channel, type, state, bounds, color);
+        gui_touch_magnify_end(&magnify);
+        return;
+    }
+#else
+    (void)side;
+#endif
+    render_single_panel(app, channel, type, state, bounds, color);
+}
+
 // Helper: Render a single panel using vtable dispatch
 static void render_single_panel(gui_app_t *app, int channel,
                                  panel_view_type_t type, void *state,
@@ -170,7 +231,7 @@ void render_channel_panels(gui_app_t *app, int channel,
         config->left_bounds = bounds;
         config->right_bounds = (Rectangle){0, 0, 0, 0};
 
-        render_single_panel(app, channel, config->left_view,
+        render_panel_slot(app, channel, 0, config->left_view,
                            config->left_state, bounds, channel_color);
     } else {
         // Split panels - divide width between left and right
@@ -184,7 +245,7 @@ void render_channel_panels(gui_app_t *app, int channel,
         config->right_bounds = right_bounds;
 
         // Left panel
-        render_single_panel(app, channel, config->left_view,
+        render_panel_slot(app, channel, 0, config->left_view,
                            config->left_state, left_bounds, channel_color);
 
         // Divider line
@@ -192,7 +253,7 @@ void render_channel_panels(gui_app_t *app, int channel,
                    2.0f, COLOR_GRID_MAJOR);
 
         // Right panel
-        render_single_panel(app, channel, config->right_view,
+        render_panel_slot(app, channel, 1, config->right_view,
                            config->right_state, right_bounds, channel_color);
     }
 }

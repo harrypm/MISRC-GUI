@@ -1730,6 +1730,7 @@ int main(int argc, char **argv) {
         // never click them.
 #if defined(__ANDROID__) || defined(MISRC_IOS)
         gui_android_viewport_update();
+        panel_touch_dispatch(&app);   // focused panel's pinch -> its own zoom
 #endif
         // Update Clay mouse state
         Vector2 mouse_pos = gui_ui_get_mouse_position();

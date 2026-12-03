@@ -38,6 +38,11 @@ void panel_clear_view_state(panel_view_type_t type, void *state);
 
 // Render all panels for a channel using the panel configuration
 // This is the main entry point for panel rendering
+// Scroll wheel zooms the panel itself (Scope / FFT / Spectro).
+bool panel_view_has_own_zoom(panel_view_type_t type);
+// Touch builds: deliver a focused panel's pinch as scroll steps (once per frame).
+void panel_touch_dispatch(gui_app_t *app);
+
 void render_channel_panels(gui_app_t *app, int channel,
                            float x, float y, float width, float height,
                            Color channel_color);

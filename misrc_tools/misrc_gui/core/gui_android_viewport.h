@@ -1,14 +1,19 @@
 #ifndef MISRC_GUI_ANDROID_VIEWPORT_H
 #define MISRC_GUI_ANDROID_VIEWPORT_H
 
-/* Full-frame touch pinch zoom (Android + iOS).  Only the core translation
- * unit defines GUI_ANDROID_VIEWPORT_IMPLEMENTATION; GUI/UI modules use the
- * declarations. Keeping the implementation here avoids adding a new Meson
- * source file. The implementation is plain raylib API (touch events +
- * render textures), so the same code serves Android (rcore_android.c) and
- * iOS (rcore_desktop_sdl.c) touch input unchanged.
+/* Touch viewport (Android + iOS): whole-screen pinch zoom plus panel focus
+ * (double-tap a panel: pinch / taps belong to that panel). The gesture
+ * decisions are the pure logic in gui_touch_focus_logic.h (unit-tested on
+ * the desktop by test/gui_touch_focus_test.c, shared with main); this file
+ * feeds it raylib's touch input and applies its results. Only the core
+ * translation unit defines GUI_ANDROID_VIEWPORT_IMPLEMENTATION; GUI/UI
+ * modules use the declarations. Keeping the implementation here avoids
+ * adding a new Meson source file. The implementation is plain raylib API
+ * (touch events + render textures), so the same code serves Android
+ * (rcore_android.c) and iOS (rcore_desktop_sdl.c) touch input.
  */
 #if defined(__ANDROID__) || defined(MISRC_IOS)
+#define MISRC_TOUCH_UI 1
 #include <stdbool.h>
 #include <raylib.h>
 
@@ -28,29 +33,64 @@ void gui_ios_view_layout_size(int *w, int *h);
 void gui_android_viewport_get_render_transform(float *zoom, float *x, float *y);
 void gui_android_viewport_shutdown(void);
 
+/* Panel focus. Panels register where they were drawn (layout rectangle x UI
+ * scale = canvas space) every frame; slot = channel * 2 + side. own_zoom =
+ * the panel's scroll wheel zooms it (Scope, FFT, Spectro): a pinch on the
+ * focused panel sends it scroll steps instead of magnifying. */
+void gui_touch_register_panel(int slot, Rectangle canvas_rect, bool own_zoom);
+void gui_touch_register_fullscreen(int slot, Rectangle canvas_rect, bool own_zoom);
+/* A control drawn over a panel without its magnify, canvas space: taps on
+ * it are not magnify-mapped. */
+void gui_touch_register_overlay(Rectangle canvas_rect);
+/* Pinch on a focused own-zoom panel: returns the pending scroll steps (+ =
+ * zoom in) and its slot, and points gui_android_viewport_pointer() at the
+ * pinch midpoint until gui_touch_end_panel_scroll(). */
+int gui_touch_take_panel_scroll(int *slot);
+void gui_touch_end_panel_scroll(void);
+/* Magnified focused panel: draw it between begin / end (begin returns false
+ * when this slot is not magnified - draw normally then). */
+typedef struct {
+    Matrix outer_modelview;
+    bool scissor_was_on;
+    Rectangle bounds;
+    int tex_w, tex_h;
+} gui_touch_magnify_t;
+bool gui_touch_magnify_begin(int slot, Rectangle bounds, float ui_scale, gui_touch_magnify_t *ctx);
+void gui_touch_magnify_end(gui_touch_magnify_t *ctx);
+
 #if defined(GUI_ANDROID_VIEWPORT_IMPLEMENTATION)
 #include <math.h>
 
-#define ANDROID_VIEW_MAX_ZOOM 3.0f
-#define ANDROID_VIEW_DRAG_THRESHOLD 9.0f
-#define ANDROID_VIEW_DOUBLE_TAP_S 0.30
-#define ANDROID_VIEW_TAP_DELAY_S 0.30
+#include <stdio.h>
+#include "rlgl.h"
+#include "gui_touch_focus_logic.h"
+
+/* Defined elsewhere in the app: the Clay renderer's scissor flag and the
+ * phosphor render-target hand-off used by panels that draw via textures. */
+extern bool clay_raylib_scissor_active;
+void phosphor_rt_set_outer_target(const RenderTexture2D *target);
 
 typedef struct {
-    float zoom, x, y;
-    int last_contacts;
-    bool single_active, single_drag, multi_active;
-    Vector2 start, previous, pinch_mid;
-    float pinch_distance;
-    bool queued_tap, click_pulse, block_controls;
-    Vector2 queued_screen, click_screen;
-    double queued_time;
+    gtf_state g;                  /* gesture logic + whole-screen zoom */
+    gtf_panel drawn[GTF_MAX_PANELS], seen[GTF_MAX_PANELS];
+    int drawn_count, seen_count;
+    gtf_rect overlay_drawn[GTF_MAX_OVERLAYS], overlay_seen[GTF_MAX_OVERLAYS];
+    int overlay_drawn_count, overlay_seen_count;
+    int fs_drawn_slot, fs_seen_slot;
+    Rectangle fs_drawn_rect, fs_seen_rect;
+    bool fs_drawn_own_zoom, fs_seen_own_zoom;
+    bool pointer_at_gesture;      /* during a panel scroll dispatch */
+    RenderTexture2D magnify_rt;
+    int magnify_w, magnify_h;
     RenderTexture2D canvas;
     int canvas_width, canvas_height;
     bool canvas_active;  // We are currently drawing the UI into the outer canvas.
 } gui_android_viewport_state_t;
 
-static gui_android_viewport_state_t s_android_view = { .zoom = 1.0f };
+static gui_android_viewport_state_t s_android_view = {
+    .g = { .zoom = 1.0f, .focus_slot = -1, .mz = 1.0f, .scroll_slot = -1 },
+    .fs_drawn_slot = -1, .fs_seen_slot = -1,
+};
 
 #if defined(MISRC_IOS)
 /* Letterbox (ANDROID MODEL): the UI canvas + Clay LAYOUT are the FULL
@@ -125,57 +165,50 @@ static void ios_view_input_log(const char *what, float a_x, float a_y,
                "zoom=%.2f pan=(%.0f,%.0f)\n",
             what, a_x, a_y, b_x, b_y, touches, mdown,
             GetScreenWidth(), GetScreenHeight(), ox, oy, cw, ch,
-            v->canvas_width, v->canvas_height, v->zoom, v->x, v->y);
+            v->canvas_width, v->canvas_height, v->g.zoom, v->g.x, v->g.y);
     fclose(f);
 }
 #endif
 
-static float android_view_clamp(float x, float lo, float hi)
-{
-    return fmaxf(lo, fminf(hi, x));
-}
+static gtf_rect android_view_rect(Rectangle r) { return (gtf_rect){ r.x, r.y, r.width, r.height }; }
 
-static void android_view_limit_translation(void)
-{
-    /* Clamp pan to the canvas bounds (== the render surface). Android's
-     * canvas is the full screen; iOS's is the inset letterbox rect — both
-     * PHYSICAL px, same as the pan state. */
-    const float w = (s_android_view.canvas_width > 0)
-                        ? (float)s_android_view.canvas_width : (float)GetRenderWidth();
-    const float h = (s_android_view.canvas_height > 0)
-                        ? (float)s_android_view.canvas_height : (float)GetRenderHeight();
-    gui_android_viewport_state_t *v = &s_android_view;
-    if (v->zoom <= 1.001f || w <= 0 || h <= 0) {
-        v->zoom = 1.0f;
-        v->x = v->y = 0.0f;
-    } else {
-        v->x = android_view_clamp(v->x, w * (1.0f - v->zoom), 0.0f);
-        v->y = android_view_clamp(v->y, h * (1.0f - v->zoom), 0.0f);
-    }
-}
-
-static void android_view_zoom_at(Vector2 focus, float zoom)
+void gui_touch_register_panel(int slot, Rectangle canvas_rect, bool own_zoom)
 {
     gui_android_viewport_state_t *v = &s_android_view;
-    if (!isfinite(zoom)) return;
-    const float old = v->zoom;
-    zoom = android_view_clamp(zoom, 1.0f, ANDROID_VIEW_MAX_ZOOM);
-    if (fabsf(zoom - old) < 0.0001f) return;
-    const float local_x = (focus.x - v->x) / old;
-    const float local_y = (focus.y - v->y) / old;
-    v->zoom = zoom;
-    v->x = focus.x - local_x * zoom;
-    v->y = focus.y - local_y * zoom;
-    android_view_limit_translation();
+    if (v->drawn_count >= GTF_MAX_PANELS || canvas_rect.width <= 0 || canvas_rect.height <= 0) return;
+    v->drawn[v->drawn_count++] = (gtf_panel){ slot, android_view_rect(canvas_rect), own_zoom };
+}
+
+void gui_touch_register_fullscreen(int slot, Rectangle canvas_rect, bool own_zoom)
+{
+    gui_android_viewport_state_t *v = &s_android_view;
+    v->fs_drawn_slot = slot;
+    v->fs_drawn_rect = canvas_rect;
+    v->fs_drawn_own_zoom = own_zoom;
+}
+
+void gui_touch_register_overlay(Rectangle canvas_rect)
+{
+    gui_android_viewport_state_t *v = &s_android_view;
+    if (v->overlay_drawn_count >= GTF_MAX_OVERLAYS || canvas_rect.width <= 0 || canvas_rect.height <= 0) return;
+    v->overlay_drawn[v->overlay_drawn_count++] = android_view_rect(canvas_rect);
 }
 
 void gui_android_viewport_update(void)
 {
     gui_android_viewport_state_t *v = &s_android_view;
     const int n = GetTouchPointCount();
-    const double now = GetTime();
-    v->click_pulse = false;
-    v->block_controls = (n != 0);
+    gtf_input in = {
+        .n = n,
+        .now = GetTime(),
+        .panels = v->seen,
+        .panel_count = v->seen_count,
+        .fullscreen_slot = v->fs_seen_slot,
+        .fullscreen_rect = android_view_rect(v->fs_seen_rect),
+        .fullscreen_own_zoom = v->fs_seen_own_zoom,
+        .overlays = v->overlay_seen,
+        .overlay_count = v->overlay_seen_count,
+    };
 #if defined(MISRC_IOS)
     /* SDL on iOS DEVICE intermittently reports a finger at exactly (0,0)
      * mid-touch (verified via misrc_input.log: positions flicker between
@@ -205,12 +238,6 @@ void gui_android_viewport_update(void)
             }
         }
     }
-#define TOUCH_POS(i_) (((i_) < n && (i_) < MISRC_TOUCH_SLOTS) \
-                       ? s_last_touch[(i_)] : GetTouchPosition(i_))
-#else
-#define TOUCH_POS(i_) GetTouchPosition(i_)
-#endif
-#if defined(MISRC_IOS)
     /* TEMPORARY: per-frame input watcher — logs when touches or mouse
      * activity exist (plus a 1/45-frame heartbeat) so the host can see
      * exactly what SDL delivers. */
@@ -229,186 +256,105 @@ void gui_android_viewport_update(void)
         s_last_mdown = mdown;
         s_watch_frame++;
     }
-#endif
-
-    if (n >= 2) {
-        const Vector2 a = TOUCH_POS(0);
-        const Vector2 b = TOUCH_POS(1);
-        Vector2 mid = { (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f };
-#if defined(MISRC_IOS)
-        /* Focus point in CANVAS px: touch positions are POINTS (SDL
-         * scales by screen.width/height = points); canvas is physical. */
-        {
-            int ox, oy, cw2, ch2;
-            ios_view_fit_rect(&ox, &oy, &cw2, &ch2);
-            const float dpi = ios_view_dpi();
-            mid.x = mid.x * dpi - (float)ox;
-            mid.y = mid.y * dpi - (float)oy;
-        }
-#endif
-        const float distance = hypotf(a.x - b.x, a.y - b.y);
-        v->queued_tap = false; // A gesture never becomes an accidental click.
-        if (!v->multi_active || v->last_contacts < 2 || distance <= 12.0f) {
-            v->pinch_mid = mid;
-            v->pinch_distance = distance;
-        } else {
-            const float dx = mid.x - v->pinch_mid.x;
-            const float dy = mid.y - v->pinch_mid.y;
-            v->x += dx;
-            v->y += dy;
-            if (v->pinch_distance > 12.0f && distance > 12.0f) {
-                float ratio = distance / v->pinch_distance;
-                // A contact reorder or lost touch must not jump the view.
-                if (ratio >= 0.65f && ratio <= 1.55f) {
-                    android_view_zoom_at(mid, v->zoom * ratio);
-                }
-            }
-            android_view_limit_translation();
-            v->pinch_mid = mid;
-            v->pinch_distance = distance;
-        }
-        v->single_active = false;
-        v->multi_active = true;
-    } else if (n == 1) {
-        const Vector2 p = TOUCH_POS(0);
-        if (v->multi_active) {
-            // Consume the leftover finger until ALL fingers have lifted.
-            v->single_active = false;
-        } else if (!v->single_active) {
-            v->single_active = true;
-            v->single_drag = false;
-            v->start = v->previous = p;
-        } else {
-            const float distance = hypotf(p.x - v->start.x, p.y - v->start.y);
-            if (distance >= ANDROID_VIEW_DRAG_THRESHOLD) v->single_drag = true;
-            if (v->single_drag && v->zoom > 1.001f) {
-#if defined(MISRC_IOS)
-                /* Touch deltas are POINTS; pan state is canvas PHYSICAL px. */
-                const float dpi = ios_view_dpi();
-                v->x += (p.x - v->previous.x) * dpi;
-                v->y += (p.y - v->previous.y) * dpi;
-#else
-                v->x += p.x - v->previous.x;
-                v->y += p.y - v->previous.y;
-#endif
-                android_view_limit_translation();
-            }
-            v->previous = p;
-        }
-    } else {
-#if defined(MISRC_IOS)
-        /* iOS: dispatch the tap IMMEDIATELY on finger lift. The Android
-         * pipeline holds every tap 0.30s to distinguish a double-tap
-         * (zoom reset) — on iOS that is a 300ms dead wait on EVERY click
-         * (user report 2026-11-08: slow touch reaction). Pinch-in already
-         * resets the zoom (clamped to 1.0), so the double-tap gesture is
-         * redundant here; drop it and fire the click at once. */
-        if (v->last_contacts == 1 && v->single_active) {
-            /* Log WHY a tap did not fire (device touch debugging). */
-            if (v->single_drag)
-                ios_view_input_log("TAP-REJECT-DRAG", v->previous.x, v->previous.y, 0, 0, 0, 0);
-            else if (v->multi_active)
-                ios_view_input_log("TAP-REJECT-MULTI", v->previous.x, v->previous.y, 0, 0, 0, 0);
-            else {
-                v->click_screen = v->previous;
-                v->click_pulse = true;
-                {
-                    int ox, oy, cw, ch;
-                    ios_view_fit_rect(&ox, &oy, &cw, &ch);
-                    const float dpi = ios_view_dpi();
-                    ios_view_input_log("TAP", v->click_screen.x, v->click_screen.y,
-                                       (v->click_screen.x * dpi - (float)ox - v->x) / v->zoom,
-                                       (v->click_screen.y * dpi - (float)oy - v->y) / v->zoom,
-                                       0, 0);
-                }
-            }
-        }
-        v->queued_tap = false;
-        v->single_active = false;
-        v->single_drag = false;
-        v->multi_active = false;
-#else
-        if (v->last_contacts == 1 && v->single_active &&
-            !v->single_drag && !v->multi_active) {
-            if (v->queued_tap &&
-                now - v->queued_time <= ANDROID_VIEW_DOUBLE_TAP_S &&
-                hypotf(v->previous.x - v->queued_screen.x,
-                       v->previous.y - v->queued_screen.y) <= 42.0f) {
-                v->queued_tap = false;
-                android_view_zoom_at((Vector2){0, 0}, 1.0f);
-            } else {
-                // Delay single tap slightly so the second tap can reset zoom.
-                v->queued_tap = true;
-                v->queued_screen = v->previous;
-                v->queued_time = now;
-            }
-        }
-        v->single_active = false;
-        v->single_drag = false;
-        v->multi_active = false;
-        if (v->queued_tap && now - v->queued_time >= ANDROID_VIEW_TAP_DELAY_S) {
-            v->click_screen = v->queued_screen;
-            v->click_pulse = true;
-            v->queued_tap = false;
-        }
-#endif
+    /* Touches are window POINTS; the logic works in canvas PHYSICAL px
+     * (the inset letterbox rect), thresholds scaled by the DPI. Taps are
+     * delivered at once (no 300 ms wait, harrypm 2026-11-08); a quick
+     * second tap does the double-tap action (panel focus / zoom reset). */
+    int ox, oy, cw, ch;
+    ios_view_fit_rect(&ox, &oy, &cw, &ch);
+    const float dpi = ios_view_dpi();
+    for (int i = 0; i < 2 && i < n; i++) {
+        const Vector2 p = (i < MISRC_TOUCH_SLOTS) ? s_last_touch[i] : GetTouchPosition(i);
+        in.p[i] = (gtf_vec2){ p.x * dpi - (float)ox, p.y * dpi - (float)oy };
     }
-    v->last_contacts = n;
-    android_view_limit_translation();
-    // raylib's GetMousePosition() becomes the *unzoomed* virtual coordinate,
-    // so Clay hit testing and normal UI pointer math still agree with drawing.
+    in.screen_w = (float)cw;
+    in.screen_h = (float)ch;
+    in.touch_scale = dpi;
+    in.immediate_taps = true;
+#else
+    for (int i = 0; i < 2 && i < n; i++) {
+        const Vector2 p = GetTouchPosition(i);
+        in.p[i] = (gtf_vec2){ p.x, p.y };
+    }
+    in.screen_w = (float)GetRenderWidth();
+    in.screen_h = (float)GetRenderHeight();
+#endif
+    gtf_update(&v->g, &in);
+    if (v->g.focus_event == GTF_FOCUS_ENTERED)
+        fprintf(stderr, "[TOUCH] panel focus: CH%c %s%s\n", 'A' + v->g.focus_slot / 2,
+                (v->g.focus_slot % 2) ? "right" : "left", v->g.focus_fullscreen ? " (full screen)" : "");
+    else if (v->g.focus_event == GTF_FOCUS_LEFT)
+        fprintf(stderr, "[TOUCH] panel focus: off\n");
 #if defined(MISRC_IOS)
+    if (v->g.click_pulse) {
+        const gtf_vec2 c = gtf_screen_to_canvas(&v->g, v->g.click_screen);
+        ios_view_input_log("TAP", v->g.click_screen.x, v->g.click_screen.y, c.x, c.y, 0, 0);
+    }
+    if (v->g.focus_event != GTF_FOCUS_NONE)
+        ios_view_input_log(v->g.focus_event == GTF_FOCUS_ENTERED ? "FOCUS" : "UNFOCUS",
+                           (float)v->g.focus_slot, 0, 0, 0, 0, 0);
     {
-        int ox, oy, cw, ch;
-        ios_view_fit_rect(&ox, &oy, &cw, &ch);
         /* Map raw mouse POINTS -> canvas PHYSICAL px:
          *   ((pt - ox_pt)*dpi - pan)/zoom
          *   = pt*(dpi/zoom) - (ox_pt*dpi + pan)/zoom
          *   = (pt + offset) * scale  with  scale = dpi/zoom,
          *     offset = -(ox_pt + pan/dpi). */
-        const float dpi = ios_view_dpi();
-        SetMouseOffset((int)roundf(-(ox + v->x / dpi)),
-                       (int)roundf(-(oy + v->y / dpi)));
-        SetMouseScale(dpi / v->zoom, dpi / v->zoom);
+        SetMouseOffset((int)roundf(-(ox + v->g.x / dpi)),
+                       (int)roundf(-(oy + v->g.y / dpi)));
+        SetMouseScale(dpi / v->g.zoom, dpi / v->g.zoom);
     }
 #else
-    SetMouseOffset((int)roundf(-v->x), (int)roundf(-v->y));
-    SetMouseScale(1.0f / v->zoom, 1.0f / v->zoom);
+    // raylib's GetMousePosition() becomes the *unzoomed* virtual coordinate,
+    // so Clay hit testing and normal UI pointer math still agree with drawing.
+    SetMouseOffset((int)roundf(-v->g.x), (int)roundf(-v->g.y));
+    SetMouseScale(1.0f / v->g.zoom, 1.0f / v->g.zoom);
 #endif
+}
+
+int gui_touch_take_panel_scroll(int *slot)
+{
+    gui_android_viewport_state_t *v = &s_android_view;
+    const int steps = v->g.scroll_steps;
+    v->g.scroll_steps = 0;
+    if (!steps) return 0;
+    if (slot) *slot = v->g.scroll_slot;
+    v->pointer_at_gesture = true;
+    return steps;
+}
+
+void gui_touch_end_panel_scroll(void)
+{
+    s_android_view.pointer_at_gesture = false;
 }
 
 bool gui_android_viewport_block_controls(void)
 {
-    return s_android_view.block_controls;
+    return s_android_view.g.block_controls;
 }
 
 bool gui_android_viewport_click_pressed(int button)
 {
-    // Android taps are dispatched on release, only after excluding pans,
-    // pinches and double-taps. Desktop buttons never come through this path.
-    return button == MOUSE_LEFT_BUTTON && s_android_view.click_pulse;
+    // Taps are dispatched on release, only after excluding pans, pinches
+    // and double-taps. Desktop buttons never come through this path.
+    return button == MOUSE_LEFT_BUTTON && s_android_view.g.click_pulse;
 }
 
 Vector2 gui_android_viewport_pointer(void)
 {
+    /* The logic's positions are canvas px already (iOS: points converted
+     * in the update), so the mapping is the same on both platforms. */
     const gui_android_viewport_state_t *v = &s_android_view;
-    if (!v->click_pulse) return GetMousePosition();
-#if defined(MISRC_IOS)
-    {
-        /* click_screen comes from SDL touch/mouse events in WINDOW POINT
-         * space (UpdateTouchPointsSDL scales by screen.width/height =
-         * points; SDL mouse coords are window points). Canvas px:
-         * (pt * dpi) - origin_px, then pan/zoom. */
-        int ox, oy, cw, ch;
-        ios_view_fit_rect(&ox, &oy, &cw, &ch);
-        const float dpi = ios_view_dpi();
-        return (Vector2){ (v->click_screen.x * dpi - (float)ox - v->x) / v->zoom,
-                          (v->click_screen.y * dpi - (float)oy - v->y) / v->zoom };
+    gtf_vec2 c;
+    if (v->pointer_at_gesture) {
+        c = gtf_screen_to_canvas_global(&v->g, v->g.scroll_screen);   // own-zoom panels are never magnified
+    } else if (v->g.click_pulse) {
+        c = gtf_screen_to_canvas(&v->g, v->g.click_screen);
+    } else if (gtf_magnified(&v->g)) {
+        c = gtf_screen_to_canvas(&v->g, v->g.last_screen);
+    } else {
+        return GetMousePosition();
     }
-#else
-    return (Vector2){ (v->click_screen.x - v->x) / v->zoom,
-                      (v->click_screen.y - v->y) / v->zoom };
-#endif
+    return (Vector2){ c.x, c.y };
 }
 
 /* Draw the *elements* at the final pinch zoom instead of magnifying a
@@ -421,15 +367,15 @@ static void android_view_apply_canvas_transform(const gui_android_viewport_state
 {
     /* Android model: layout == canvas px 1:1; only the pinch zoom (and
      * its pan, already in canvas px) is applied. No DPI pre-scale. */
-    rlTranslatef(v->x, v->y, 0.0f);
-    rlScalef(v->zoom, v->zoom, 1.0f);
+    rlTranslatef(v->g.x, v->g.y, 0.0f);
+    rlScalef(v->g.zoom, v->g.zoom, 1.0f);
 }
 
 void gui_android_viewport_get_render_transform(float *zoom, float *x, float *y)
 {
-    if (zoom) *zoom = s_android_view.zoom;
-    if (x) *x = s_android_view.x;
-    if (y) *y = s_android_view.y;
+    if (zoom) *zoom = s_android_view.g.zoom;
+    if (x) *x = s_android_view.g.x;
+    if (y) *y = s_android_view.g.y;
 }
 
 bool gui_android_viewport_begin_canvas(void)
@@ -449,6 +395,18 @@ bool gui_android_viewport_begin_canvas(void)
     const int w = GetRenderWidth(), h = GetRenderHeight();
 #endif
     if (w <= 0 || h <= 0) return false;
+    /* Panels drawn in the frame now finishing are what the next gesture
+     * update hits (focus / pinch); start fresh lists for this frame. */
+    for (int i = 0; i < v->drawn_count; i++) v->seen[i] = v->drawn[i];
+    v->seen_count = v->drawn_count;
+    v->drawn_count = 0;
+    for (int i = 0; i < v->overlay_drawn_count; i++) v->overlay_seen[i] = v->overlay_drawn[i];
+    v->overlay_seen_count = v->overlay_drawn_count;
+    v->overlay_drawn_count = 0;
+    v->fs_seen_slot = v->fs_drawn_slot;
+    v->fs_seen_rect = v->fs_drawn_rect;
+    v->fs_seen_own_zoom = v->fs_drawn_own_zoom;
+    v->fs_drawn_slot = -1;
     if (w != v->canvas_width || h != v->canvas_height) {
         if (v->canvas.id) UnloadRenderTexture(v->canvas);
         v->canvas = LoadRenderTexture(w, h);
@@ -457,7 +415,7 @@ bool gui_android_viewport_begin_canvas(void)
         if (v->canvas.id) SetTextureFilter(v->canvas.texture, TEXTURE_FILTER_BILINEAR);
     }
     if (!v->canvas.id) {
-        v->zoom = 1.0f; v->x = v->y = 0.0f;
+        v->g.zoom = 1.0f; v->g.x = v->g.y = 0.0f;
         SetMouseOffset(0, 0); SetMouseScale(1, 1);
         return false;
     }
@@ -521,11 +479,65 @@ void gui_android_viewport_restore_canvas_after_texture(void)
     android_view_apply_canvas_transform(v);
 }
 
+/* Focused-panel magnify: the panel is drawn into its own texture at the
+ * screen's native resolution (as the pop-out windows draw panels), with the
+ * magnify zoom / pan applied, then shown in the panel's place. Sharp at any
+ * zoom, clipped to the panel, and panels that draw through their own
+ * textures (phosphor) return into this one. */
+bool gui_touch_magnify_begin(int slot, Rectangle bounds, float ui_scale, gui_touch_magnify_t *ctx)
+{
+    gui_android_viewport_state_t *v = &s_android_view;
+    if (!ctx || slot != v->g.focus_slot || !gtf_magnified(&v->g)) return false;
+    if (bounds.width <= 0 || bounds.height <= 0 || ui_scale <= 0) return false;
+    const float k = ui_scale * v->g.zoom;          /* framebuffer pixels per layout unit */
+    const int tw = (int)ceilf(bounds.width * k), th = (int)ceilf(bounds.height * k);
+    if (tw < 2 || th < 2) return false;
+    if (tw != v->magnify_w || th != v->magnify_h || !v->magnify_rt.id) {
+        if (v->magnify_rt.id) UnloadRenderTexture(v->magnify_rt);
+        v->magnify_rt = LoadRenderTexture(tw, th);
+        v->magnify_w = tw;
+        v->magnify_h = th;
+        if (!v->magnify_rt.id) return false;
+        SetTextureFilter(v->magnify_rt.texture, TEXTURE_FILTER_BILINEAR);
+    }
+    ctx->outer_modelview = rlGetMatrixModelview();
+    ctx->bounds = bounds;
+    ctx->tex_w = tw;
+    ctx->tex_h = th;
+    rlDrawRenderBatchActive();
+    ctx->scissor_was_on = clay_raylib_scissor_active;
+    if (ctx->scissor_was_on) rlDisableScissorTest();   /* framebuffer-space clip of the outer pass */
+    BeginTextureMode(v->magnify_rt);
+    phosphor_rt_set_outer_target(&v->magnify_rt);
+    ClearBackground(BLACK);
+    /* layout P -> texture pixel: k * ((P - R) * mz + m / ui_scale) */
+    const float mz = v->g.mz;
+    rlTranslatef(k * (v->g.mx / ui_scale - mz * bounds.x), k * (v->g.my / ui_scale - mz * bounds.y), 0.0f);
+    rlScalef(k * mz, k * mz, 1.0f);
+    return true;
+}
+
+void gui_touch_magnify_end(gui_touch_magnify_t *ctx)
+{
+    gui_android_viewport_state_t *v = &s_android_view;
+    if (!ctx) return;
+    rlDrawRenderBatchActive();
+    phosphor_rt_set_outer_target(NULL);
+    EndTextureMode();
+    gui_android_viewport_restore_canvas_after_texture();
+    rlSetMatrixModelview(ctx->outer_modelview);
+    if (ctx->scissor_was_on) rlEnableScissorTest();
+    const Rectangle src = { 0, 0, (float)ctx->tex_w, -(float)ctx->tex_h };
+    DrawTexturePro(v->magnify_rt.texture, src, ctx->bounds, (Vector2){ 0, 0 }, 0.0f, WHITE);
+}
+
 void gui_android_viewport_shutdown(void)
 {
     s_android_view.canvas_active = false;
     if (s_android_view.canvas.id) UnloadRenderTexture(s_android_view.canvas);
     s_android_view.canvas = (RenderTexture2D){0};
+    if (s_android_view.magnify_rt.id) UnloadRenderTexture(s_android_view.magnify_rt);
+    s_android_view.magnify_rt = (RenderTexture2D){0};
     SetMouseOffset(0, 0);
     SetMouseScale(1, 1);
 }

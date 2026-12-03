@@ -145,4 +145,8 @@ void phosphor_rt_draw_waveform_xstep(phosphor_rt_t *prt,
 extern const float PHOSPHOR_CHANNEL_COLOR_A[3];  // Green
 extern const float PHOSPHOR_CHANNEL_COLOR_B[3];  // Yellow
 
+/* Outer render target to re-enter after an inner phosphor pass (touch
+ * magnify texture); NULL = the default / touch canvas. */
+void phosphor_rt_set_outer_target(const RenderTexture2D *target);
+
 #endif // GUI_PHOSPHOR_RT_H
