@@ -289,14 +289,6 @@ void gui_display_thread_stop(display_thread_t *dt) {
 }
 
 /*
- * Check if new display samples are available
- */
-bool gui_display_thread_samples_ready(display_thread_t *dt) {
-    if (!dt) return false;
-    return atomic_load(&dt->samples.ready);
-}
-
-/*
  * Acquire display samples for rendering
  */
 bool gui_display_thread_acquire_samples(display_thread_t *dt,
@@ -315,20 +307,4 @@ bool gui_display_thread_acquire_samples(display_thread_t *dt,
     if (out_count) *out_count = dt->samples.sample_count;
 
     return true;
-}
-
-/*
- * Get display thread statistics
- */
-void gui_display_thread_get_stats(display_thread_t *dt,
-                                   uint64_t *frames_processed,
-                                   uint64_t *frames_dropped) {
-    if (!dt) return;
-
-    if (frames_processed) {
-        *frames_processed = atomic_load(&dt->frames_processed);
-    }
-    if (frames_dropped) {
-        *frames_dropped = atomic_load(&dt->frames_dropped);
-    }
 }

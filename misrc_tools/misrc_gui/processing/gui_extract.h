@@ -88,17 +88,6 @@ void gui_extract_init_record_rbs(gui_app_t *app);
 // Check if recording is enabled and get FLAC mode
 bool gui_extract_is_recording(bool *use_flac);
 
-// Get the extraction function pointer (for direct use)
-typedef void (*extract_fn_t)(uint32_t *buf, size_t num_samples, size_t *clip,
-                             uint8_t *aux_buf, int16_t *buf_a, int16_t *buf_b,
-                             uint16_t *peak);
-extract_fn_t gui_extract_get_function(void);
-
-// Get extraction output buffers (for direct use)
-int16_t *gui_extract_get_buf_a(void);
-int16_t *gui_extract_get_buf_b(void);
-uint8_t *gui_extract_get_buf_aux(void);
-
 // Update clip counts and peak values from extracted samples
 // Processes sample buffers and updates app's atomic counters
 void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
@@ -106,14 +95,6 @@ void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
 
 // Note: gui_extract_update_display() has been removed - display processing is now
 // handled by the display thread via panel_process_all()
-
-// Get the "data available" event (callback signals this after writing to ringbuffer)
-// Returns NULL if extraction is not initialized
-rb_event_t *gui_extract_get_data_event(void);
-
-// Get the "space available" event (extraction signals this after consuming from ringbuffer)
-// Returns NULL if extraction is not initialized
-rb_event_t *gui_extract_get_space_event(void);
 
 // Note: Record space events now managed by buffer manager
 // Use bufmgr_get_space_event(&app->buffers, BUF_RECORD_A/B) if needed

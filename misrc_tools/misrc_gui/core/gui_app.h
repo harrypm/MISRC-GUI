@@ -779,7 +779,6 @@ void gui_app_stop_recording(gui_app_t *app);
 
 // Update functions (called each frame)
 void gui_app_update_vu_meters(gui_app_t *app, float dt);
-void gui_app_update_display_buffer(gui_app_t *app);
 
 // Clear display (called when device disconnects)
 void gui_app_clear_display(gui_app_t *app);

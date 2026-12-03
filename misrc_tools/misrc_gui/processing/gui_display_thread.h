@@ -101,16 +101,6 @@ int gui_display_thread_start(display_thread_t *dt,
 void gui_display_thread_stop(display_thread_t *dt);
 
 /*
- * Check if new display samples are available
- *
- * Called by render thread to check if display thread has new data.
- *
- * @param dt    Display thread state
- * @return true if new samples available
- */
-bool gui_display_thread_samples_ready(display_thread_t *dt);
-
-/*
  * Acquire display samples for rendering
  *
  * Called by render thread. Returns pointers to the sample buffers.
@@ -126,12 +116,5 @@ bool gui_display_thread_acquire_samples(display_thread_t *dt,
                                          const int16_t **out_a,
                                          const int16_t **out_b,
                                          size_t *out_count);
-
-/*
- * Get display thread statistics
- */
-void gui_display_thread_get_stats(display_thread_t *dt,
-                                   uint64_t *frames_processed,
-                                   uint64_t *frames_dropped);
 
 #endif /* GUI_DISPLAY_THREAD_H */

@@ -97,10 +97,6 @@ static uint64_t record_source_tail(const gui_app_t *app) {
 static conv_16to8_t s_conv_16to8 = NULL;
 static conv_16to32_t s_conv_16to8to32 = NULL;
 
-// Event signaling for producer/consumer synchronization
-static rb_event_t s_data_event;       // Signaled when new data is available in ringbuffer
-static rb_event_t s_space_event;      // Signaled when space becomes available in ringbuffer
-static bool s_events_initialized = false;
 
 // Note: Record buffer events now managed by buffer manager
 
@@ -293,7 +289,7 @@ static void independent_channel_stats(gui_app_t *app, int channel,
 // skips the record path entirely (recording is impossible during
 // playback - the Record control is the pause toggle there).
 static int extraction_thread_independent(void *ctx) {
-    gui_app_t *app = (gui_app_t *)ctx;
+    (void)ctx;
     uint32_t frame_count = 0;
 
     fprintf(stderr, "[EXTRACT] Independent mixed-rate playback extraction started\n");
@@ -842,17 +838,7 @@ void gui_extract_init(void) {
 
 
 
-    // Initialize synchronization events
-    if (!s_events_initialized) {
-        if (rb_event_init(&s_data_event) == 0 && rb_event_init(&s_space_event) == 0) {
-            s_events_initialized = true;
-            fprintf(stderr, "[EXTRACT] Event signaling initialized\n");
-        } else {
-            fprintf(stderr, "[EXTRACT] Warning: Failed to initialize events, falling back to polling\n");
-        }
-    }
-
-    // Note: Record buffer events now managed by buffer manager
+    // Note: Capture and record buffer events are managed by buffer manager
 
     s_initialized = true;
 }
@@ -864,13 +850,6 @@ void gui_extract_cleanup(void) {
     s_rf_marks = NULL;
 
     // Note: Record buffers now managed by buffer manager (cleanup via bufmgr_cleanup)
-
-    // Destroy synchronization events
-    if (s_events_initialized) {
-        rb_event_destroy(&s_data_event);
-        rb_event_destroy(&s_space_event);
-        s_events_initialized = false;
-    }
 
     // Free extraction buffers
     if (s_initialized) {
@@ -1089,26 +1068,6 @@ bool gui_extract_is_recording(bool *use_flac) {
     return (atomic_load(&s_record_publish_state) & RECORD_PUBLISH_OPEN) != 0;
 }
 
-extract_fn_t gui_extract_get_function(void) {
-    if (!s_initialized) gui_extract_init();
-    return (extract_fn_t)s_extract_fn;
-}
-
-int16_t *gui_extract_get_buf_a(void) {
-    if (!s_initialized) gui_extract_init();
-    return s_buf_a;
-}
-
-int16_t *gui_extract_get_buf_b(void) {
-    if (!s_initialized) gui_extract_init();
-    return s_buf_b;
-}
-
-uint8_t *gui_extract_get_buf_aux(void) {
-    if (!s_initialized) gui_extract_init();
-    return s_buf_aux;
-}
-
 void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
                               const int16_t *buf_b, size_t num_samples) {
     // Gated clip forensics (MISRC_DEBUG): the first few frames that count
@@ -1210,13 +1169,4 @@ void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
 
 }
 
-rb_event_t *gui_extract_get_data_event(void) {
-    if (!s_events_initialized) return NULL;
-    return &s_data_event;
-}
-
-rb_event_t *gui_extract_get_space_event(void) {
-    if (!s_events_initialized) return NULL;
-    return &s_space_event;
-}
 
