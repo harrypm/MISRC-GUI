@@ -50,6 +50,7 @@ Use lowercase with underscores:
 | `prompt_spectro_player_quickwins_readme.md` | Spectro player mode: frames / fields span dropdown, field lock to the active Video decoder mode (`signal/gui_field_locate.c`), boundary markers, line scale, hover readout, Heat default, arrow-key field step |
 | `prompt_cut_markers_readme.md` | Playback cut markers for FLAC-Chop ([ | ] button, menu, I / O keys, `--markers`), repeat-glyph loop icon, paused field-step cue fix |
 | `prompt_video_field_view_readme.md` | Video panel View: Frame / Split / Field (tbc-analyse style; CVBS, Tape Decode, RF Preview), `--video-fields` |
+| [`prompt_capture_cpu_readme.md`](prompt_capture_cpu_readme.md) | Capture path CPU optimisation (branch `perf/capture-cpu`): perf recipe, line CRC by PCLMULQDQ / PMULL, vectorised clip / peak statistics, before / after profile, next candidates |
 | `docs_folder_rules.md` | HARD rule: user-facing sub-docs live in `docs/` (root keeps only README/CONTRIBUTING/INSTALLATION/TECHNICAL/UPDATE/LICENSE*); enforced by the docs layout CI guard |
 
 ### When starting a new prompt
