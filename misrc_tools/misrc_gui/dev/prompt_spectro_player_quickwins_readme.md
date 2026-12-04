@@ -403,6 +403,7 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
 - **Test:** `gui_rf_preview_worker`: the mock decoder marks each picture's newest field; a kept picture
   keeps its own after the decoder has moved on.
 - **harrypm, in the GUI (Field view, Spectro 1 field, Tape_04 at 01:41:33):** "Fixed!"
+- **Restore point:** `restore_points/2026-12-04_field-view-step-good_b115d13.zip`
 - **Open question, not changed:** with the Spectro at 1 frame a tap is a frame, so Field view shows the
   same parity each tap. Whether Field view should make a tap one field needs harrypm's sign-off
   (hard rule 0).
