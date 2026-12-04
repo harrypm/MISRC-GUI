@@ -237,12 +237,25 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
     first version kept and replaced both, which showed half-locked pictures on a step back.
   - Paused, the Video panel shows the kept picture whose frame the playhead is in (`gui_vhs_fm_take_step`).
   - Frame grid: the decoder pairs fields from wherever it locked, so a lead-in can decode frames one field
-    off the others. Only pictures on the grid of the picture shown count; a field step then changes the
-    picture every second step and never twice.
+    off the others. A picture on the grid of the picture shown is preferred; an off-grid one in the
+    playhead's frame still beats waiting for a re-decode. (Only on-grid pictures counting made the frames
+    kept during play useless after the first re-decode on the other grid: every third step back waited.)
+  - Tried and withdrawn: making the decoder always pair field 1 with field 2 (one grid everywhere). It
+    removed the grid problem (38 of 38 held-rate steps back within one drawn frame) but changes when every
+    format's first frame appears: 7 decoder tests failed (`gui_rf_preview`, `gui_rf_field_order`,
+    `gui_rf_svhs*`, `gui_rf_mesecam`, `gui_rf_laserdisc`). Left for a decision.
   - Behind the playhead the frames come from play or from earlier steps; each step's lead-in adds its
-    settled ones. **Ahead of the playhead nothing is pre-decoded**: a step forward into new material decodes
-    its frame on demand (no seek), then it is kept. Pre-decoding ahead needs the player to feed the RF
-    workers past the playhead without the live panels following; not done.
+    settled ones.
+- **Look-ahead** (`gui_playback.c`, `gui_extract.c`, worker):
+  - Once a step has landed and nothing has been queued for 250 ms, the playback thread asks
+    `gui_video_rf_step_ahead` how far to feed on. With fewer than 6 pictures kept in the next 12 frames it
+    feeds 14 frames past the playhead as `step_ahead` blocks.
+  - Those blocks reach the RF Preview workers only: the extraction thread skips the display, stats and
+    monitor copies; the Radio and Hi-Fi taps do not see them; the worker mutes the scope feed and puts
+    their pictures in the kept frames only, so its live frame stays the playhead's.
+  - The reader is then past the playhead, so the next step seeks (0.2 s lead-in) instead of running on;
+    a held key never waits 250 ms, so it keeps the cheaper run-on steps.
+  - Not near the end of the file (the last second).
 - **Kept Spectro windows** (`gui_spectrogram.c`, frame / field spans only):
   - The Spectro keeps up to 9 finished windows (the one shown and four steps each side, 2 MB each) and,
     with the reader idle, reads the next window not kept yet, the way the playhead last moved first.
@@ -265,13 +278,14 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   one has landed (shown from kept frames, or the hold over) and been on screen for one frame. Quick taps add
   up to one jump.
 - **Measured after** (same file, Spectro left at a 1-frame span, RF Preview right, timed steps through
-  `MISRC_DEBUG_FIELD_STEP`; "frame" = drawn frame after the one the playhead moved in):
-  - Frame steps back, 0.4 s apart: 11 of 11 with both panels changing in the same frame, frame +1.
-  - Frame steps back at 150 ms (held-key rate): 37 of 37 in the same frame; 29 at frame +0 or +1, the rest
-    up to +9 where the read-ahead had not finished.
-  - Frame steps forward at 150 ms: 39 of 39 in the same frame; 18 at frame +1, 19 at frame +5 (a frame
-    decoded on demand).
-  - Single-field steps back: the picture changes on every second step; 13 of 13 changes in the same frame.
+  `MISRC_DEBUG_FIELD_STEP`; "+n" = drawn frames after the one the playhead moved in; 60 frames per second):
+  - Every run: both panels changed in the same drawn frame on every step where both changed.
+  - Frame steps forward, 0.6 s apart (look-ahead used): 11 of 11 at +1.
+  - Frame steps forward at 150 ms (held-key rate, no look-ahead): 38 steps, 21 at +0 / +1, 17 at +3 to +5.
+  - Frame steps back at 150 ms: 34 steps, 20 within +2, 14 from +3 to +14 where the picture was not kept
+    (play had dropped blocks there, or only an unsettled re-decode covered it). Run to run this varies with
+    the stretch of tape: one run had 38 of 38 at +0 / +1.
+  - Single-field steps back: the picture changes on every second step, in the same frame as the Spectro.
   - Before the kept windows: the Spectro followed the Video by about 85 ms (read + FFT about 50 ms, field
     lock about 20 ms at a 1-frame span; 123 ms + 43 ms at 3 frames).
   - Three consecutive stepped pictures looked at in screenshots (dark scene at 01:30:15): no broken frames.
@@ -279,7 +293,7 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   lead-in older than 260 ms decoded in full; a replaced step skipped), `gui_rf_routes` (history follows file
   playback and empties on a file change; the decoder-busy query), `gui_step_sync` (alone, two panels in one
   frame either draw order, moved playhead, closed panel, stuck panel). Suite 68 of 71, the same three
-  failing as before.
+  failing as before. The look-ahead has no unit test of its own (checked in the app only).
 - **Not checked:** by harrypm yet; NTSC; 40 MSPS files; two RF Preview panels on one channel; spans other
   than 1 frame for the read-ahead; other platforms. FLAC-Chop (local build and v1.0.4) could not cut a test
   clip from Tape_04 past the STREAMINFO sample total ("sox could not reach the cut start"), so the runs used

@@ -320,8 +320,11 @@ static int extraction_thread_independent(void *ctx) {
                                 info,
                                 true);
 
+            // A block past the paused playhead (look-ahead) is for the RF
+            // Preview workers only: no stats, no display.
+            const bool ahead = stamp.info.preview_only && stamp.info.step_ahead;
             // Per-channel stats (clips/peaks/counters)
-            if (count > 0) {
+            if (count > 0 && !ahead) {
                 independent_channel_stats(s_extract_app, ch, samples, count);
                 if (ch == 0) {
                     atomic_fetch_add(&s_extract_app->samples_a, count);
@@ -334,7 +337,7 @@ static int extraction_thread_independent(void *ctx) {
             // Display FIFO (lossy): forward the block for the display thread.
             // Zero-count (metadata failure) blocks are dropped like the
             // paired path's preview-unsafe ranges.
-            if (count > 0) {
+            if (count > 0 && !ahead) {
                 size_t write_bytes = count * sizeof(int16_t);
                 uint8_t *disp = (uint8_t *)bufmgr_write_begin(
                     &s_extract_app->buffers, disp_id, write_bytes, NULL);
@@ -490,6 +493,12 @@ static int extraction_thread(void *ctx) {
             stamp.counts[0] = stamp.counts[1] = 0;
             stamp.info[0].discontinuity = stamp.info[1].discontinuity = true;
         }
+        // A playback block past the paused playhead (look-ahead): every channel
+        // it carries is marked. It is for the RF Preview workers only - no
+        // display, stats or monitor copies.
+        const bool ahead = (stamp.counts[0] || stamp.counts[1]) &&
+            (!stamp.counts[0] || (stamp.info[0].preview_only && stamp.info[0].step_ahead)) &&
+            (!stamp.counts[1] || (stamp.info[1].preview_only && stamp.info[1].step_ahead));
         // Extract samples (always - this is the core work)
         // Prefer known per-block presence over the producer's newest flag, but
         // preview-only metadata failures must not silence the recorded B data.
@@ -696,7 +705,7 @@ static int extraction_thread(void *ctx) {
         /* M-Server copies the latest ORIGINAL capture block only, at <=10 Hz.
          * Compression/resampling/FFT happen off the extraction worker in the
          * monitor HTTP thread, never blocking RF capture on slow clients. */
-        if (gui_monitor_server_active()) {
+        if (gui_monitor_server_active() && !ahead) {
             static uint64_t last_preview_ms;
             uint64_t now=get_time_ms();
             if(now-last_preview_ms>=100u){
@@ -714,7 +723,7 @@ static int extraction_thread(void *ctx) {
          * legacy BUF_DISPLAY queue; filling it wastes copies and creates a
          * perpetually full queue with drop counters increasing indefinitely.
          * Keep all other modes, including legacy headless Server, unchanged. */
-        if ((frame_count % ui_stride) == 0 &&
+        if ((frame_count % ui_stride) == 0 && !ahead &&
             !(s_extract_app->headless_server && gui_monitor_server_active())) {
             const size_t display_channel_size = BUFFER_READ_SIZE * sizeof(int16_t);
             const size_t display_frame_size = display_channel_size * 2;
@@ -756,13 +765,13 @@ static int extraction_thread(void *ctx) {
                                   memory_order_release);
         /* Continuous, bounded headless video input. Capture/record never wait
          * for a decoder, H.264 encoder, or slow monitor connection. */
-        if(gui_monitor_server_active())
+        if(gui_monitor_server_active() && !ahead)
             gui_monitor_video_server_capture(mapped_a,mapped_b,
                 stamp.counts[0],stamp.counts[1],stamp.info,
                 atomic_load(&s_extract_app->rf_preview_input_supported));
         source_offset += sample_count;
         // Update expensive UI stats at the same dynamic stride used for display.
-        if ((frame_count % ui_stride) == 0) {
+        if ((frame_count % ui_stride) == 0 && !ahead) {
             gui_extract_update_stats(s_extract_app, mapped_a, mapped_b, sample_count);
         }
 

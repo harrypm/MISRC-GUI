@@ -1840,6 +1840,7 @@ int main(int argc, char **argv) {
     gui_cvbs_set_ddd_query(gui_source_is_ddd);
     gui_hifi34_init(&app);
     gui_playback_set_decode_busy_query(gui_video_rf_decode_busy);
+    gui_playback_set_step_ahead_query(gui_video_rf_step_ahead);
     gui_video_set_rf_scope_provider(gui_rf_scopes_sink);   // Vector / WFM on RF Preview output
     gui_popout_restore(&app);   // queues saved pop-outs; opened on the first frame
 

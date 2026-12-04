@@ -171,6 +171,10 @@ bool gui_playback_display_hold_channel(gui_app_t *app, int channel);
 // has not yet received the stream `epoch` through `through_sample`, or still
 // has input to decode. Unset, the hold ends after the settle.
 void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoch, uint64_t through_sample));
+// Optional look-ahead: once a paused step has landed, the playback thread
+// asks how many samples past the playhead to feed on (0 = none). Those blocks
+// are marked step_ahead and reach the RF Preview workers only.
+void gui_playback_set_step_ahead_query(uint64_t (*query)(int channel, uint64_t cue_sample, uint32_t rate_hz));
 // Paused raw window (Waveform player-mode position marks): samples
 // [start, start+count) read from the file in the playback display container,
 // plus the field starts the field locator (GUI_FIELD_LOCATE_*; 0 = none)

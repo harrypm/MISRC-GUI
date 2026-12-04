@@ -196,6 +196,7 @@ typedef struct {
 struct gui_rf_decoder {
     /* Scope feed (gui_rf_scope_sink_t); NULL = none. */
     _Atomic(const gui_rf_scope_sink_t *) scope_sink;
+    bool scope_muted;   /* decode thread: this input is not for the scopes */
     float scope_ire[GUI_RF_FRAME_MAX_WIDTH], scope_u[GUI_RF_FRAME_MAX_WIDTH],
           scope_v[GUI_RF_FRAME_MAX_WIDTH];
     gui_rf_format_t format;
@@ -1457,7 +1458,7 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
                             void *context) {
     d->svhs_reverse_prepared=false;
     /* Scope feed (gui_rf_scope_sink_t): latched for the whole field. */
-    const gui_rf_scope_sink_t *scope=atomic_load(&d->scope_sink);
+    const gui_rf_scope_sink_t *scope=d->scope_muted ? NULL : atomic_load(&d->scope_sink);
     double lines[RF_MAX_LINES+1], periods[RF_MAX_LINES];
     rf_complex_t burst[RF_MAX_LINES], corrected[RF_MAX_LINES];
     double magnitudes[RF_MAX_LINES], gain[RF_MAX_LINES], luma_wow[RF_MAX_LINES];
@@ -2524,6 +2525,9 @@ gui_rf_decoder_t *gui_rf_decoder_create(gui_rf_format_t format) {
     return gui_rf_decoder_create_profile(format==GUI_RF_NTSC ? GUI_RF_PROFILE_NTSC_VHS : GUI_RF_PROFILE_PAL_VHS);
 }
 
+void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *d, bool muted) {
+    if (d) d->scope_muted = muted;
+}
 void gui_rf_decoder_set_scope_sink(gui_rf_decoder_t *d, const gui_rf_scope_sink_t *sink) {
     if (d) atomic_store(&d->scope_sink, sink);
 }

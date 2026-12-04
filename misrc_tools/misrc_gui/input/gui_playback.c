@@ -201,6 +201,14 @@ typedef struct playback_ctx {
     atomic_uint_fast64_t step_busy_until_ms[2];
     atomic_uint_fast64_t step_epoch[2];   // RF stream epoch of the last step seek
     bool step_feed[2];                    // playback thread: the running preroll is a step's
+    // Look-ahead (playback thread): once a step has landed, the preroll runs
+    // on past the playhead for the RF Preview workers only, so a step
+    // forward finds its picture kept (s_step_ahead_query).
+    uint64_t backfill_ahead[2];           // samples past backfill_target still to feed
+    bool ahead_want[2];                   // a step landed: ask whether to look ahead
+    bool ahead_feed[2];                   // the running preroll is the look-ahead
+    bool ahead_dirty[2];                  // the reader is past the playhead: the next step must seek
+    uint64_t ahead_idle_since_ms[2];      // when the landed step was first seen idle (0 = not yet)
 
     // Position tracking
     atomic_uint_fast64_t current_sample;
@@ -4725,7 +4733,12 @@ static void gui_playback_classify_job(playback_load_job_t *job) {
 // last frames before landing). The decoder runs at about real time, so this
 // is about the lead-in's length; the cap covers a decoder that never drains.
 #define PLAYBACK_STEP_DECODE_WAIT_MS 2000
+// Look-ahead starts only once a landed step has sat this long with nothing
+// queued: a held key (a step every 150 ms) keeps stepping without it, since
+// each step would cut the look-ahead short and cost a seek instead of a hop.
+#define PLAYBACK_STEP_AHEAD_IDLE_MS 250
 static bool (*s_decode_busy_query)(int channel, uint64_t epoch, uint64_t through_sample);
+static uint64_t (*s_step_ahead_query)(int channel, uint64_t cue_sample, uint32_t rate_hz);
 
 #if LIBFLAC_ENABLED == 1
 // libFLAC seek synchronously supplies the exact target slice to write_cb.
@@ -4963,9 +4976,12 @@ static int playback_thread_func(void *ctx_ptr) {
             if (step != PLAYBACK_NO_SEEK && requested_a == PLAYBACK_NO_SEEK) {
                 const uint64_t at = atomic_load(&ctx->current_sample_a);
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[0]);
-                if (paused_a && step > at && step - at <= hop && !ctx->seek_recovery_failed[0]) {
+                if (paused_a && step > at && step - at <= hop && !ctx->seek_recovery_failed[0] &&
+                    !ctx->ahead_dirty[0]) {
                     ctx->backfill_active_a = ctx->backfill_resume_a = true;
                     ctx->step_feed[0] = true;
+                    ctx->ahead_want[0] = true;
+                    ctx->ahead_idle_since_ms[0] = 0;
                     ctx->backfill_target_a = step;
                     atomic_store(&ctx->cue_sample[0], step);
                     deadline_us = 0;
@@ -5026,6 +5042,10 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_target_a = target;
             atomic_store(&ctx->step_lead_in[0], paused && step_a);
             ctx->step_feed[0] = paused && step_a;
+            ctx->backfill_ahead[0] = 0;
+            ctx->ahead_feed[0] = ctx->ahead_dirty[0] = false;
+            ctx->ahead_want[0] = paused && step_a;
+            ctx->ahead_idle_since_ms[0] = 0;
             epochs[0] = atomic_fetch_add(&app->rf_stream_epoch, 1) + 1;
             atomic_store(&ctx->step_epoch[0], epochs[0]);
             rf_discontinuity[0] = true;
@@ -5052,9 +5072,12 @@ static int playback_thread_func(void *ctx_ptr) {
             if (step != PLAYBACK_NO_SEEK && requested_b == PLAYBACK_NO_SEEK) {
                 const uint64_t at = atomic_load(&ctx->current_sample_b);
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[1]);
-                if (paused_b && step > at && step - at <= hop && !ctx->seek_recovery_failed[1]) {
+                if (paused_b && step > at && step - at <= hop && !ctx->seek_recovery_failed[1] &&
+                    !ctx->ahead_dirty[1]) {
                     ctx->backfill_active_b = ctx->backfill_resume_b = true;
                     ctx->step_feed[1] = true;
+                    ctx->ahead_want[1] = true;
+                    ctx->ahead_idle_since_ms[1] = 0;
                     ctx->backfill_target_b = step;
                     atomic_store(&ctx->cue_sample[1], step);
                     deadline_us = 0;
@@ -5112,6 +5135,10 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_target_b = target;
             atomic_store(&ctx->step_lead_in[1], paused && step_b);
             ctx->step_feed[1] = paused && step_b;
+            ctx->backfill_ahead[1] = 0;
+            ctx->ahead_feed[1] = ctx->ahead_dirty[1] = false;
+            ctx->ahead_want[1] = paused && step_b;
+            ctx->ahead_idle_since_ms[1] = 0;
             epochs[1] = atomic_fetch_add(&app->rf_stream_epoch, 1) + 1;
             atomic_store(&ctx->step_epoch[1], epochs[1]);
             rf_discontinuity[1] = true;
@@ -5127,11 +5154,17 @@ static int playback_thread_func(void *ctx_ptr) {
 
         // A scrub can backfill a paused track while its peer keeps playing.
         // Complete each window independently; a scrub never clears pause.
-        if (ctx->backfill_active_a && atomic_load(&ctx->current_sample_a) > ctx->backfill_target_a) {
+        if (ctx->backfill_active_a &&
+            atomic_load(&ctx->current_sample_a) > ctx->backfill_target_a + ctx->backfill_ahead[0]) {
             ctx->backfill_active_a = false;
+            ctx->backfill_ahead[0] = 0;
+            ctx->ahead_feed[0] = false;
         }
-        if (ctx->backfill_active_b && atomic_load(&ctx->current_sample_b) > ctx->backfill_target_b) {
+        if (ctx->backfill_active_b &&
+            atomic_load(&ctx->current_sample_b) > ctx->backfill_target_b + ctx->backfill_ahead[1]) {
             ctx->backfill_active_b = false;
+            ctx->backfill_ahead[1] = 0;
+            ctx->ahead_feed[1] = false;
         }
         for (int c = 0; c < 2; c++) {
             const bool active = c ? ctx->backfill_active_b : ctx->backfill_active_a;
@@ -5140,6 +5173,35 @@ static int playback_thread_func(void *ctx_ptr) {
                 atomic_store(&ctx->step_busy_until_ms[c], get_time_ms() + PLAYBACK_STEP_DECODE_WAIT_MS);
                 atomic_store(&ctx->step_lead_in[c], false);
             }
+        }
+
+        // Look-ahead: a step has landed (its hold is over) and nothing else is
+        // queued: run the preroll on past the playhead for the RF Preview
+        // workers only. Never near the end of the file (no EOF handling here).
+        for (int c = 0; c < 2; c++) {
+            const bool active = c ? ctx->backfill_active_b : ctx->backfill_active_a;
+            if (!ctx->ahead_want[c] || active) continue;
+            if (!gui_playback_transport_paused(ctx, c)) { ctx->ahead_want[c] = false; continue; }
+            if (atomic_load(&ctx->pending_step[c]) != PLAYBACK_NO_SEEK ||
+                atomic_load(&ctx->pending_seek[c]) != PLAYBACK_NO_SEEK ||
+                gui_playback_display_hold_channel(app, c)) { ctx->ahead_idle_since_ms[c] = 0; continue; }
+            if (!ctx->ahead_idle_since_ms[c]) ctx->ahead_idle_since_ms[c] = get_time_ms();
+            if (get_time_ms() - ctx->ahead_idle_since_ms[c] < PLAYBACK_STEP_AHEAD_IDLE_MS) continue;
+            ctx->ahead_idle_since_ms[c] = 0;
+            ctx->ahead_want[c] = false;
+            const uint64_t cue = atomic_load(&ctx->cue_sample[c]);
+            const uint64_t total = atomic_load(&ctx->channel_total_samples[c]);
+            const double rate = ctx->channel_rate_hz[c];
+            if (!s_step_ahead_query || cue == PLAYBACK_NO_SEEK || !(rate > 0.0)) continue;
+            const uint64_t ahead = s_step_ahead_query(c, cue, (uint32_t)rate);
+            if (!ahead || (total && cue + ahead + (uint64_t)rate >= total)) continue;
+            ctx->backfill_ahead[c] = ahead;
+            ctx->ahead_feed[c] = ctx->ahead_dirty[c] = true;
+            if (c) ctx->backfill_active_b = true; else ctx->backfill_active_a = true;
+            atomic_store(&ctx->step_busy_until_ms[c], 0);   // the step has landed: no hold for this
+            if (getenv("MISRC_STEP_TRACE"))
+                fprintf(stderr, "[STEP] look-ahead ch=%d playhead=%llu samples=%llu\n", c,
+                        (unsigned long long)cue, (unsigned long long)ahead);
         }
 
 #if LIBFLAC_ENABLED == 1
@@ -5423,6 +5485,7 @@ static int playback_thread_func(void *ctx_ptr) {
                         .discontinuity = rf_discontinuity[ch],
                         .preview_only = ch ? scrub_b : scrub_a,
                         .step_preview = (ch ? scrub_b : scrub_a) && ctx->step_feed[ch],
+                        .step_ahead = (ch ? scrub_b : scrub_a) && ctx->ahead_feed[ch],
                     };
                     if (gui_extract_stamp_playback_channel(ch, &info, out)) {
                         bufmgr_write_end(&app->buffers, rf_id, bytes);
@@ -5518,11 +5581,13 @@ static int playback_thread_func(void *ctx_ptr) {
                 {.sample_rate_hz = atomic_load(&app->rf_source_rate_hz[0]),
                  .start_sample = atomic_load(&ctx->current_sample_a), .epoch = epochs[0],
                  .discontinuity = channel_a_active && rf_discontinuity[0],
-                  .preview_only = scrub_a, .step_preview = scrub_a && ctx->step_feed[0]},
+                  .preview_only = scrub_a, .step_preview = scrub_a && ctx->step_feed[0],
+                  .step_ahead = scrub_a && ctx->ahead_feed[0]},
                 {.sample_rate_hz = atomic_load(&app->rf_source_rate_hz[1]),
                  .start_sample = atomic_load(&ctx->current_sample_b), .epoch = epochs[1],
                  .discontinuity = channel_b_active && rf_discontinuity[1],
-                  .preview_only = scrub_b, .step_preview = scrub_b && ctx->step_feed[1]}
+                  .preview_only = scrub_b, .step_preview = scrub_b && ctx->step_feed[1],
+                  .step_ahead = scrub_b && ctx->ahead_feed[1]}
             };
             size_t counts[2] = {channel_a_active ? samples_to_output : 0,
                                 channel_b_active ? samples_to_output : 0};
@@ -6822,6 +6887,10 @@ bool gui_playback_display_hold_channel(gui_app_t *app, int channel) {
 
 void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoch, uint64_t through_sample)) {
     s_decode_busy_query = query;
+}
+
+void gui_playback_set_step_ahead_query(uint64_t (*query)(int channel, uint64_t cue_sample, uint32_t rate_hz)) {
+    s_step_ahead_query = query;
 }
 
 void gui_playback_refresh_channel(gui_app_t *app, int channel) {

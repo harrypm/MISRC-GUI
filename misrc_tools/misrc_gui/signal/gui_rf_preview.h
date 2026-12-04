@@ -102,6 +102,9 @@ typedef struct {
     void (*end_field)(void *ctx, int parity, int field1_parity);
 } gui_rf_scope_sink_t;
 /* Any thread; the sink must outlive its use (gui_rf_scopes.c: static). */
+/* Decode thread only: while muted, decoded fields are not sent to the scope
+ * sink (input decoded ahead of a paused playhead). */
+void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *decoder, bool muted);
 void gui_rf_decoder_set_scope_sink(gui_rf_decoder_t *decoder, const gui_rf_scope_sink_t *sink);
 
 typedef struct {

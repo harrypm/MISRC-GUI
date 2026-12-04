@@ -9499,8 +9499,13 @@ void gui_video_submit_rf(gui_app_t *app, const int16_t *samples_a, const int16_t
                          bool input_supported) {
     /* The RTL-SDR producer supplies original I/Q independently of channel mapping. */
     if (!app || atomic_load(&app->rf_source_is_rtlsdr)) return;
-    if (s_radio_tap) s_radio_tap(app, samples_a, samples_b, count_a, count_b, NULL, 0, info);
-    if (s_rf_tap) s_rf_tap(app, samples_a, samples_b, count_a, count_b, info, input_supported);
+    // Input past the paused playhead (look-ahead) is for the RF Preview
+    // workers only: the Radio and the Hi-Fi decoder do not follow it.
+    const bool ahead = info && (count_a || count_b) &&
+        (!count_a || (info[0].preview_only && info[0].step_ahead)) &&
+        (!count_b || (info[1].preview_only && info[1].step_ahead));
+    if (s_radio_tap && !ahead) s_radio_tap(app, samples_a, samples_b, count_a, count_b, NULL, 0, info);
+    if (s_rf_tap && !ahead) s_rf_tap(app, samples_a, samples_b, count_a, count_b, info, input_supported);
     video_submit_rf(app, samples_a, samples_b, count_a, count_b, info, input_supported, NULL);
     // After the submit, so "fed" never runs ahead of the worker's queue.
     const size_t counts[2] = { count_a, count_b };
@@ -9509,6 +9514,35 @@ void gui_video_submit_rf(gui_app_t *app, const int16_t *samples_a, const int16_t
         atomic_store(&s_rf_fed_end[ch], info[ch].start_sample + counts[ch]);
         atomic_store(&s_rf_fed_epoch[ch], info[ch].epoch);
     }
+}
+
+// Look-ahead (gui_playback_set_step_ahead_query; playback thread): how many
+// source samples past the paused playhead to feed the channel's RF Preview
+// workers so that a step forward finds its picture kept. 0 when no worker
+// keeps pictures there or enough are kept already.
+#define RF_STEP_AHEAD_FRAMES 12u   /* pre-decoded past the playhead ... */
+#define RF_STEP_AHEAD_MIN 6u       /* ... when fewer than this are kept there */
+uint64_t gui_video_rf_step_ahead(int channel, uint64_t cue_sample, uint32_t rate_hz) {
+    if (channel < 0 || channel > 1 || !rate_hz) return 0;
+    uint64_t want = 0;
+    const uint64_t at = (cue_sample / rate_hz) * GUI_RF_DECODE_RATE_HZ +
+                        (cue_sample % rate_hz) * GUI_RF_DECODE_RATE_HZ / rate_hz;
+    atomic_fetch_add(&s_rf_route_readers, 1);
+    for (int sys = 0; sys < GUI_RF_PROFILE_COUNT; ++sys) {
+        gui_rf_preview_worker_t *worker = atomic_load(&s_rf_routes[channel][sys]);
+        if (!worker || gui_rf_profile_is_laserdisc((gui_rf_profile_t)sys) ||
+            gui_rf_profile_is_audio_only((gui_rf_profile_t)sys)) continue;
+        const uint64_t frame = gui_rf_profile_format((gui_rf_profile_t)sys) == GUI_RF_NTSC
+            ? GUI_RF_DECODE_RATE_HZ / 30000u * 1001u : GUI_RF_DECODE_RATE_HZ / 25u;
+        if (gui_rf_preview_worker_step_frames_ahead(worker, at, frame * RF_STEP_AHEAD_FRAMES) >= RF_STEP_AHEAD_MIN)
+            continue;
+        // Two more than wanted: the last pictures of a feed are still in the decoder.
+        const uint64_t samples = (frame * (RF_STEP_AHEAD_FRAMES + 2u)) / (GUI_RF_DECODE_RATE_HZ / 1000u) *
+                                 rate_hz / 1000u;
+        if (samples > want) want = samples;
+    }
+    atomic_fetch_sub(&s_rf_route_readers, 1);
+    return want;
 }
 
 bool gui_video_rf_step_shown(int channel, uint64_t cue_sample) {

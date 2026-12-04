@@ -43,6 +43,10 @@ typedef struct {
      * is paused, so the live latency bounds do not apply: every block is
      * decoded, in order, and a full queue makes the producer wait briefly. */
     bool step_preview;
+    /* With step_preview: input past the paused playhead, decoded ahead so a
+     * step forward finds its picture kept. Its pictures go to the step
+     * history only: not the live frame, the scopes or a monitor sink. */
+    bool step_ahead;
 } gui_rf_block_info_t;
 
 typedef struct {
@@ -176,10 +180,12 @@ void gui_rf_preview_worker_set_step_history(gui_rf_preview_worker_t *worker, boo
 void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *worker);
 /* The kept picture for RF position `sample` (20 MSPS axis, as
  * stats.frame_end_sample): the newest one that ends at or before it and less
- * than `reach` before it. With grid_period (one frame), only pictures whose
- * end is a whole number of frames from grid_end count, so stepping stays on
- * one field pairing. `has` only asks; `take` copies the picture (and sets
+ * than `reach` before it. With grid_period (one frame), a picture whose end
+ * is a whole number of frames from grid_end is preferred, so stepping stays
+ * on one field pairing while it can. `has` only asks; `take` copies the picture (and sets
  * *copied) when it is not *generation. Both are true when one is kept. */
+/* How many kept pictures end after `from` and no more than `span` after it. */
+unsigned gui_rf_preview_worker_step_frames_ahead(gui_rf_preview_worker_t *worker, uint64_t from, uint64_t span);
 bool gui_rf_preview_worker_has_step_frame(gui_rf_preview_worker_t *worker, uint64_t sample, uint64_t reach,
                                           uint64_t grid_end, uint64_t grid_period);
 bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *worker, uint64_t sample, uint64_t reach,

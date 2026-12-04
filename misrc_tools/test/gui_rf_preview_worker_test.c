@@ -95,6 +95,8 @@ void gui_rf_decoder_reset(gui_rf_decoder_t *d, gui_rf_format_t format) {
     atomic_fetch_add(&reset_calls, 1);
 }
 void gui_rf_decoder_get_status(const gui_rf_decoder_t *d, gui_rf_decode_status_t *s) { *s = d->status; }
+static atomic_bool scope_muted_seen;
+void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *d, bool muted) { (void)d; if (muted) atomic_store(&scope_muted_seen, true); }
 void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t count,
                             uint64_t first, gui_rf_frame_callback_t callback, void *context) {
     atomic_store(&process_entered, true);
@@ -487,8 +489,12 @@ static void test_step_history(uint8_t *frame) {
                                                 &generation, NULL, NULL, &stats, &copied) &&
           stats.frame_end_sample == end[3] + period / 2 && frame[0] == 64,
           "without a grid the newest picture before the playhead is picked");
-    check(!gui_rf_preview_worker_has_step_frame(w, end[1] + period * 3 / 4, reach, end[5], period),
-          "an off-grid picture does not stand in for a missing on-grid one");
+    check(gui_rf_preview_worker_take_step_frame(w, end[2] + period * 3 / 4, reach, end[5] + period / 2, period,
+                                                frame, capacity, &generation, NULL, NULL, &stats, &copied) &&
+          stats.frame_end_sample == end[2] + period / 2 && frame[0] == 63,
+          "the grid follows the picture shown");
+    check(!gui_rf_preview_worker_has_step_frame(w, end[1] + period / 4, reach, end[5], period),
+          "no picture kept in the playhead's frame, on the grid or off it");
     gui_rf_preview_worker_clear_step_history(w);
     check(!gui_rf_preview_worker_has_step_frame(w, end[5], reach, 0, 0), "clear empties the step history");
     gui_rf_preview_worker_destroy(w);

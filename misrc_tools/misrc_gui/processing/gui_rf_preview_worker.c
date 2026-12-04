@@ -203,6 +203,7 @@ struct gui_rf_preview_worker {
     uint64_t step_control;
     /* Pictures decoded since the decoder last started afresh (worker thread). */
     unsigned frames_since_reset;
+    bool block_step_ahead;      /* the block being decoded is past the paused playhead */
     rf_ld_frame_t step_frames[RF_STEP_HISTORY_FRAMES];
     /* Stream epoch of the newest paused step block submitted: queued blocks
      * of an older step are skipped, not decoded. */
@@ -817,6 +818,18 @@ static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
     }
     size_t bytes = (size_t)width * height * 4u;
     ++w->generation;
+    if (w->block_step_ahead) {
+        /* Decoded ahead of the paused playhead: kept for a step forward, and
+         * nothing else. The live frame stays the playhead's. */
+        if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed) &&
+            w->frames_since_reset >= RF_STEP_SETTLE_FRAMES)
+            rf_step_history_store(w, rgba, bytes, end_sample, width, height);
+        if (w->frames_since_reset < UINT_MAX) ++w->frames_since_reset;
+        rf_mutex_unlock(&w->frame_mutex);
+        w->work_since_frame_us = 0;
+        w->work_segment_us = rf_now_us(w);
+        return;
+    }
     uint8_t *destination = w->frame;
     if (laserdisc && atomic_load_explicit(&w->ld_sync_enabled, memory_order_relaxed)) {
         if (w->frame_source_generation != w->block_video_source_generation)
@@ -1492,6 +1505,8 @@ static int rf_worker_thread(void *context) {
                 w->block_enqueue_us = slot->enqueue_us;
                 w->block_source_end = w->expected_source_sample;
                 w->block_video_source_generation = slot->video_source_generation;
+                w->block_step_ahead = slot->info.preview_only && slot->info.step_ahead;
+                gui_rf_decoder_set_scope_muted(w->decoder, w->block_step_ahead);
                 w->work_segment_us = rf_now_us(w);
                 size_t output_count = 0;
                 /* Never assign a fresh audio epoch to an old block that was
@@ -2044,24 +2059,39 @@ void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *w) {
 /* frame_mutex held. The kept picture for RF position `sample`: the newest one
  * ending at or before it and less than `reach` before it. The decoder pairs
  * fields into frames from wherever it locked, so a re-decode can keep
- * pictures one field off the others: with grid_period, only pictures a whole
- * number of periods from grid_end count, so stepping stays on one pairing.
+ * pictures one field off the others: with grid_period, a picture a whole
+ * number of periods from grid_end is preferred, so stepping stays on one
+ * pairing while it can; an off-grid picture still beats none.
  * RF_STEP_HISTORY_FRAMES when none is kept. */
 static unsigned rf_step_pick(const gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
                              uint64_t grid_end, uint64_t grid_period) {
-    unsigned best = RF_STEP_HISTORY_FRAMES;
+    unsigned best = RF_STEP_HISTORY_FRAMES, on_grid = RF_STEP_HISTORY_FRAMES;
     if (!w->step_count || w->step_control != atomic_load_explicit(&w->control, memory_order_acquire)) return best;
     for (unsigned i = 0; i < w->step_count; ++i) {
         uint64_t end = w->step_frames[i].end_sample;
         if (end > sample || sample - end >= reach) continue;
-        if (grid_period) {
-            uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
-            if (off > grid_period / 2) off = grid_period - off;
-            if (off > grid_period / 8) continue;
-        }
         if (best == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best].end_sample) best = i;
+        if (!grid_period) continue;
+        uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
+        if (off > grid_period / 2) off = grid_period - off;
+        if (off <= grid_period / 8 &&
+            (on_grid == RF_STEP_HISTORY_FRAMES || end > w->step_frames[on_grid].end_sample)) on_grid = i;
     }
-    return best;
+    return on_grid != RF_STEP_HISTORY_FRAMES ? on_grid : best;
+}
+
+unsigned gui_rf_preview_worker_step_frames_ahead(gui_rf_preview_worker_t *w, uint64_t from, uint64_t span) {
+    if (!w) return 0;
+    unsigned count = 0;
+    rf_mutex_lock(&w->frame_mutex);
+    if (w->step_control == atomic_load_explicit(&w->control, memory_order_acquire)) {
+        for (unsigned i = 0; i < w->step_count; ++i) {
+            uint64_t end = w->step_frames[i].end_sample;
+            if (end > from && end - from <= span) ++count;
+        }
+    }
+    rf_mutex_unlock(&w->frame_mutex);
+    return count;
 }
 
 bool gui_rf_preview_worker_has_step_frame(gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
