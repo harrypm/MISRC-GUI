@@ -34,6 +34,7 @@ static void rf_mutex_unlock(rf_mutex_t *m) { pthread_mutex_unlock(m); }
 #define RF_QUEUE_SLOTS 256u
 #define RF_BLOCK_SAMPLES 65536u
 #define RF_QUEUE_MAX_US 200000u
+#define RF_STEP_SUBMIT_WAIT_US 500000u   /* longest producer wait for a paused step block */
 #define RF_AUDIO_QUEUE_SLOTS 32u
 #define RF_AUDIO_BLOCK_SAMPLES 32768u
 #define RF_AUDIO_MAX_US 100000u
@@ -48,6 +49,11 @@ _Static_assert(GUI_RF_LD_AUDIO_DTS <= RF_AUDIO_MODE_MASK, "LD audio mode must fi
 #define RF_MAX_RATE 200000000u
 #define RF_FRAME_BYTES ((size_t)GUI_RF_FRAME_MAX_WIDTH * GUI_RF_FRAME_MAX_HEIGHT * 4)
 #define RF_LD_HISTORY_FRAMES 16u
+/* Paused stepping (file playback): the decoded pictures kept around the
+ * playhead, so a field / frame step shows its picture without a re-decode.
+ * 48 PAL frames are about 2 s; at 768 x 626 x 4 bytes that is 92 MB. */
+#define RF_STEP_HISTORY_FRAMES 48u
+#define RF_STEP_SAME_FRAME (GUI_RF_DECODE_RATE_HZ / 10000u)   /* 0.1 ms: the same picture decoded again */
 #define RF_LD_FALLBACK_DELAY (GUI_RF_DECODE_RATE_HZ / 1000u * 240u)
 #define RF_LD_FRAME_TOLERANCE (GUI_RF_DECODE_RATE_HZ / 2000u)
 
@@ -185,6 +191,16 @@ struct gui_rf_preview_worker {
     unsigned ld_frame_next, ld_frame_count;
     uint32_t ld_frame_span;
     rf_ld_frame_t ld_frames[RF_LD_HISTORY_FRAMES];
+    /* Step history (frame_mutex): see RF_STEP_HISTORY_FRAMES. */
+    atomic_bool step_history_enabled;
+    uint8_t *step_pixels;
+    size_t step_stride;
+    unsigned step_next, step_count;
+    uint64_t step_control;
+    rf_ld_frame_t step_frames[RF_STEP_HISTORY_FRAMES];
+    /* Stream epoch of the newest paused step block submitted: queued blocks
+     * of an older step are skipped, not decoded. */
+    atomic_uint_fast64_t step_epoch;
     gui_rf_preview_stats_t stats;
 #ifdef _WIN32
     uint64_t timer_frequency;
@@ -501,6 +517,13 @@ static uint64_t rf_now_us(const gui_rf_preview_worker_t *w) {
     return get_time_us();
 }
 
+/* The live input-age bound. A paused step's lead-in has no live edge to keep
+ * up with: it is decoded in full however long that takes. */
+static bool rf_slot_expired(const gui_rf_preview_worker_t *w, const rf_input_slot_t *slot) {
+    if (slot->info.preview_only && slot->info.step_preview) return false;
+    return rf_now_us(w) - slot->enqueue_us > RF_QUEUE_MAX_US;
+}
+
 static uint64_t rf_scale_sample_rate(uint64_t sample, uint32_t rate, uint32_t output_rate) {
     return (sample / rate) * output_rate + (sample % rate) * output_rate / rate;
 }
@@ -727,6 +750,42 @@ static uint8_t *rf_ld_frame_destination(gui_rf_preview_worker_t *w, size_t bytes
     return w->ld_frame_pixels + next * w->ld_frame_stride;
 }
 
+/* frame_mutex held. Keep this picture for paused stepping. The same picture
+ * decoded again (a step's lead-in) replaces its old copy, so re-decodes do
+ * not push the pictures behind the playhead out. Allocation failure, or a
+ * change of the output controls or geometry, starts the history afresh. */
+static void rf_step_history_store(gui_rf_preview_worker_t *w, const uint8_t *rgba, size_t bytes,
+                                  uint64_t end_sample, int width, int height) {
+    if (w->step_control != w->applied_control || bytes > w->step_stride) {
+        w->step_count = w->step_next = 0;
+        w->step_control = w->applied_control;
+        if (bytes > w->step_stride) {
+            uint8_t *pixels = realloc(w->step_pixels, bytes * RF_STEP_HISTORY_FRAMES);
+            if (!pixels) return;
+            w->step_pixels = pixels;
+            w->step_stride = bytes;
+        }
+    }
+    unsigned slot = RF_STEP_HISTORY_FRAMES;
+    for (unsigned i = 0; i < w->step_count; ++i) {
+        const rf_ld_frame_t *f = &w->step_frames[i];
+        uint64_t apart = f->end_sample > end_sample ? f->end_sample - end_sample : end_sample - f->end_sample;
+        if (apart <= RF_STEP_SAME_FRAME && f->width == width && f->height == height) { slot = i; break; }
+    }
+    /* A re-decoded picture keeps its generation: a panel showing it has
+     * nothing new to fetch. */
+    uint64_t generation = w->generation;
+    if (slot == RF_STEP_HISTORY_FRAMES) {
+        slot = w->step_next;
+        w->step_next = (slot + 1u) % RF_STEP_HISTORY_FRAMES;
+        if (w->step_count < RF_STEP_HISTORY_FRAMES) ++w->step_count;
+    } else {
+        generation = w->step_frames[slot].generation;
+    }
+    w->step_frames[slot] = (rf_ld_frame_t){generation, end_sample, width, height};
+    memcpy(w->step_pixels + slot * w->step_stride, rgba, bytes);
+}
+
 static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
                               int height, uint64_t end_sample,
                               const gui_rf_decode_status_t *status) {
@@ -770,6 +829,8 @@ static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
         w->ld_frame_count = 0;
     }
     memcpy(destination, rgba, bytes);
+    if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed))
+        rf_step_history_store(w, rgba, bytes, end_sample, width, height);
     w->frame_width = width;
     w->frame_height = height;
     w->frame_control = w->applied_control;
@@ -1367,11 +1428,18 @@ static int rf_worker_thread(void *context) {
             continue;
         }
         rf_input_slot_t *slot = &w->queue[read % RF_QUEUE_SLOTS];
-        if (rf_now_us(w) - slot->enqueue_us > RF_QUEUE_MAX_US) {
+        if (rf_slot_expired(w, slot)) {
             rf_discard_queue(w);
             continue;
         }
         rf_lane_adapt(w, write - read);
+        /* A paused step that a newer one has replaced: not worth decoding. */
+        if (slot->info.preview_only && slot->info.step_preview &&
+            slot->info.epoch != atomic_load_explicit(&w->step_epoch, memory_order_acquire)) {
+            atomic_fetch_add_explicit(&w->pause_drops, 1, memory_order_relaxed);
+            w->stream_valid = false;
+            goto release_slot;
+        }
         if (slot->control == w->applied_control) {
             if (slot->pause_control != pause_control) {
                 atomic_fetch_add_explicit(&w->pause_drops, 1, memory_order_relaxed);
@@ -1392,9 +1460,9 @@ static int rf_worker_thread(void *context) {
             if (atomic_load_explicit(&w->pause_control, memory_order_acquire) != pause_control ||
                 atomic_load_explicit(&w->control, memory_order_acquire) != control ||
                 atomic_load_explicit(&w->stop, memory_order_acquire) ||
-                rf_now_us(w) - slot->enqueue_us > RF_QUEUE_MAX_US) {
+                rf_slot_expired(w, slot)) {
                 rf_finish_budget(w, begin_wall);
-                if (rf_now_us(w) - slot->enqueue_us > RF_QUEUE_MAX_US) rf_discard_queue(w);
+                if (rf_slot_expired(w, slot)) rf_discard_queue(w);
                 continue;
             }
             bool changed_input = slot->info.sample_rate_hz != w->source_rate ||
@@ -1548,6 +1616,8 @@ gui_rf_preview_worker_t *gui_rf_preview_worker_create_profile(gui_rf_profile_t p
     atomic_init(&w->requested_profile, profile);
     atomic_init(&w->requested_full_frame, false);
     atomic_init(&w->ld_sync_enabled, false);
+    atomic_init(&w->step_history_enabled, false);
+    atomic_init(&w->step_epoch, 0);
     w->profile = profile;
     atomic_init(&w->applied_control,1);
     w->interval_start_us = rf_now_us(w);
@@ -1614,6 +1684,7 @@ void gui_rf_preview_worker_destroy(gui_rf_preview_worker_t *w) {
     free(w->queue);
     free(w->frame);
     free(w->ld_frame_pixels);
+    free(w->step_pixels);
     rf_mutex_destroy(&w->frame_mutex);
 #ifdef _WIN32
     CloseHandle(w->input_event);
@@ -1778,8 +1849,21 @@ static bool rf_submit(gui_rf_preview_worker_t *w, const void *samples, size_t co
     /* Admit one low-rate I/Q batch so the worker can report an unsupported rate. */
     if (info->iq_center_hz && duration > RF_QUEUE_MAX_US) duration = RF_QUEUE_MAX_US;
     uint64_t end = w->producer_duration_us + duration;
-    if (write - read >= RF_QUEUE_SLOTS || end - freed > RF_QUEUE_MAX_US ||
-        atomic_load_explicit(&w->flush_requested, memory_order_acquire)) {
+    const bool step = info->preview_only && info->step_preview;
+    bool full = write - read >= RF_QUEUE_SLOTS || (!step && end - freed > RF_QUEUE_MAX_US);
+    if (step && full) {
+        /* Paused step lead-in: wait for a slot instead of dropping the block. */
+        uint64_t deadline = rf_now_us(w) + RF_STEP_SUBMIT_WAIT_US;
+        while (write - read >= RF_QUEUE_SLOTS && rf_now_us(w) < deadline &&
+               !atomic_load_explicit(&w->stop, memory_order_relaxed) &&
+               !atomic_load_explicit(&w->flush_requested, memory_order_acquire) &&
+               atomic_load_explicit(&w->pause_control, memory_order_acquire) == pause_control) {
+            thrd_sleep_ms(1);
+            read = atomic_load_explicit(&w->read_index, memory_order_acquire);
+        }
+        full = write - read >= RF_QUEUE_SLOTS;
+    }
+    if (full || atomic_load_explicit(&w->flush_requested, memory_order_acquire)) {
         rf_reject_block(w, true);
         if (reset_output) reset_output(w);
         atomic_flag_clear_explicit(&w->producer_busy, memory_order_release);
@@ -1801,6 +1885,7 @@ static bool rf_submit(gui_rf_preview_worker_t *w, const void *samples, size_t co
     w->producer_audio_rate=info->sample_rate_hz;w->producer_audio_next=info->start_sample+count;
     w->producer_iq_center = info->iq_center_hz;
     slot->count = count;
+    if (step) atomic_store_explicit(&w->step_epoch, info->epoch, memory_order_release);
     slot->enqueue_us = rf_now_us(w);
     slot->duration_end_us = end;
     slot->control = atomic_load_explicit(&w->control, memory_order_acquire);
@@ -1939,6 +2024,70 @@ bool gui_rf_preview_worker_take_frame(gui_rf_preview_worker_t *w, uint8_t *rgba,
                                      size_t capacity, uint64_t *generation,
                                      int *width, int *height, gui_rf_preview_stats_t *stats) {
     return rf_take_frame(w, rgba, capacity, generation, width, height, stats, false, false, 0);
+}
+
+void gui_rf_preview_worker_set_step_history(gui_rf_preview_worker_t *w, bool enabled) {
+    if (!w) return;
+    if (atomic_exchange_explicit(&w->step_history_enabled, enabled, memory_order_relaxed) == enabled) return;
+    gui_rf_preview_worker_clear_step_history(w);
+}
+
+void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *w) {
+    if (!w) return;
+    rf_mutex_lock(&w->frame_mutex);
+    w->step_count = w->step_next = 0;
+    rf_mutex_unlock(&w->frame_mutex);
+}
+
+bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
+                                           uint64_t grid_end, uint64_t grid_period,
+                                           uint8_t *rgba, size_t capacity, uint64_t *generation,
+                                           int *width, int *height, gui_rf_preview_stats_t *stats,
+                                           bool *copied) {
+    if (copied) *copied = false;
+    if (!w || !rgba || !generation) return false;
+    bool found = false;
+    rf_mutex_lock(&w->frame_mutex);
+    if (w->step_count && w->step_control == atomic_load_explicit(&w->control, memory_order_acquire)) {
+        /* The decoder pairs fields into frames from wherever it locked, so a
+         * re-decode can keep pictures one field off the others. Stay on the
+         * grid of the picture already shown where one of its frames is kept:
+         * a step then changes the picture once, not again when a re-decode
+         * adds an off-grid frame nearer the playhead. */
+        unsigned best = RF_STEP_HISTORY_FRAMES, best_on_grid = RF_STEP_HISTORY_FRAMES;
+        for (unsigned i = 0; i < w->step_count; ++i) {
+            uint64_t end = w->step_frames[i].end_sample;
+            if (end > sample || sample - end >= reach) continue;
+            if (best == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best].end_sample) best = i;
+            if (!grid_period) continue;
+            uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
+            if (off > grid_period / 2) off = grid_period - off;
+            if (off <= grid_period / 8 &&
+                (best_on_grid == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best_on_grid].end_sample))
+                best_on_grid = i;
+        }
+        if (best_on_grid != RF_STEP_HISTORY_FRAMES) best = best_on_grid;
+        if (best != RF_STEP_HISTORY_FRAMES) {
+            const rf_ld_frame_t frame = w->step_frames[best];
+            size_t bytes = (size_t)frame.width * frame.height * 4u;
+            found = capacity >= bytes;
+            if (found && frame.generation != *generation) {
+                memcpy(rgba, w->step_pixels + best * w->step_stride, bytes);
+                *generation = frame.generation;
+                if (width) *width = frame.width;
+                if (height) *height = frame.height;
+                if (copied) *copied = true;
+            }
+            if (found && stats) {
+                rf_refresh_interval(w, rf_now_us(w));
+                rf_copy_stats(w, stats);
+                stats->generation = frame.generation;
+                stats->frame_end_sample = frame.end_sample;
+            }
+        }
+    }
+    rf_mutex_unlock(&w->frame_mutex);
+    return found;
 }
 
 bool gui_rf_preview_worker_take_ld_frame(gui_rf_preview_worker_t *w, uint8_t *rgba,

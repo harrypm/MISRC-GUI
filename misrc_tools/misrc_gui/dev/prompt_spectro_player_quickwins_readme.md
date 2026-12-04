@@ -208,6 +208,61 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   timecode, and the metadata / record-limit / version windows.
 - **Flags.** A key binding, not a GUI control, so no launch flag.
 
+### Steps on the RF Preview decoder (2026-12-04, branch `perf/capture-cpu`, not user-verified yet)
+
+> skip back a frame & field is also buggy on RF Preview decoder rather then cleanly stepping back
+
+> frame/field advance is also kyed with spectograph so they both need to be fluid together that is the test case / left spectograph right video decoder
+
+> I think the easyist thing to do is load 20 frames ahead and behind in pause mode / or a whole 1 sec buffer
+
+- **Measured before** (`MISRC_STEP_TRACE=1`, Tape_04 PAL VHS, RF Preview, 1.00 core):
+  - A step back seeks 0.2 s before the playhead and replays that lead-in. The Video panel's hold ended 80 ms
+    after the lead-in was *fed*, but the RF worker decodes it at about real time: 3 to 4 lead-in frames played
+    on screen before the picture landed.
+  - The worker's live latency bounds (200 ms of queued input, 200 ms of input age) apply to the lead-in too,
+    which is 200 ms long: overlapping steps tripped them (`dropped=7`, frame cleared, picture gone until the
+    next step).
+- **Kept frames** (harrypm's buffer; `gui_rf_preview_worker.c`):
+  - While a file plays, each RF Preview worker keeps its last 48 decoded pictures by RF position
+    (`RF_STEP_HISTORY_FRAMES`; about 2 s of PAL, 92 MB at 768 x 626, not LaserDisc, not in capture).
+  - They survive seeks. A picture decoded again replaces its old copy. The history empties when the
+    channel's file changes, playback stops, or the output controls change.
+  - Paused, the Video panel shows the newest kept picture ending at or before the playhead
+    (`gui_vhs_fm_take_step`), within a frame and a half, instead of waiting for the lead-in.
+  - Frame grid: the decoder pairs fields from wherever it locked, so a lead-in can decode frames one field
+    off the others. The pick stays on the grid of the picture shown; a field step then changes the picture
+    every second step and never twice.
+  - Behind the playhead the frames come from play or from earlier steps; each step's lead-in adds five more
+    behind, so a held Left keeps finding them. Ahead of the playhead nothing is pre-decoded: a step forward
+    decodes its one frame on demand (no seek), then it is kept.
+- **When the picture is not kept** (first pause far from decoded material, LaserDisc):
+  - `gui_playback_display_hold_channel` now lasts until the worker has been fed the step's stream past the
+    playhead and has nothing left to decode (`gui_video_rf_decode_busy`, capped at 2 s), so only the landing
+    frame shows.
+- **Lead-in blocks** (`gui_rf_block_info_t.step_preview`): exempt from both live bounds, so every block is
+  decoded; a full queue makes the extraction thread wait (at most 0.5 s) instead of dropping; a step that a
+  newer one replaced is skipped, not decoded.
+- **Keys** (`misrc_gui.c`): taps and the held repeat queue their fields; a queued step starts once the last
+  one has landed (shown from kept frames, or the hold over) and been on screen for one frame. Quick taps add
+  up to one jump.
+- **Spectro:** unchanged. Its paused window publishes about 85 ms after a step at a 1-frame span (read +
+  FFT about 50 ms, field lock about 20 ms; a 3-frame span measured 123 ms + 43 ms), in the same runs.
+- **Measured after** (same file, Spectro left, RF Preview right, timed steps through `MISRC_DEBUG_FIELD_STEP`):
+  - 70 frame steps back at 150 ms (held-key rate): every one shown from kept frames in the frame the playhead
+    moved, one picture change each except two places where play had dropped blocks (filled by the lead-in).
+    No blocks dropped while stepping.
+  - 12 single-field steps back at 0.4 s: one picture change every second step.
+  - Not kept case before the kept frames existed in this session: 8 steps back, held through the whole
+    lead-in, released once on the landing frame.
+- **Tests:** `gui_rf_preview_worker` (kept pictures by position, re-decode replaces, grid pick, clear; a
+  328 ms lead-in older than 260 ms is decoded in full; a replaced step is skipped) and `gui_rf_routes`
+  (history follows file playback and empties on a file change; the decoder-busy query). Suite 67 of 70, the
+  same three failing as before.
+- **Not checked:** by eye on the screen (trace only); NTSC; 40 MSPS files; two RF Preview panels on one
+  channel; other platforms. FLAC-Chop (local build and v1.0.4) could not cut a test clip from Tape_04 past
+  the STREAMINFO sample total ("sox could not reach the cut start"), so the runs used the whole file.
+
 ## Verification
 
 - Build clean; suite 58 / 59 (`update_cli` environmental;

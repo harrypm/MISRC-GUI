@@ -74,6 +74,7 @@ void gui_vhs_fm_cleanup(vhs_fm_decoder_t *decoder);
 bool gui_vhs_fm_bind_worker(vhs_fm_decoder_t *decoder, gui_rf_preview_worker_t *worker);
 void gui_vhs_fm_reset(vhs_fm_decoder_t *decoder);
 void gui_vhs_fm_swap_buffers(vhs_fm_decoder_t *decoder);
+bool gui_vhs_fm_take_step(vhs_fm_decoder_t *decoder, uint64_t sample, uint64_t frame);
 void gui_vhs_fm_latch_ld_tail(vhs_fm_decoder_t *decoder);
 // controls_hidden: the panel-wide chrome-hide flag (video_panel_state_t.chrome
 // in gui_cvbs.c) — it hides the stats readout and the reason line too.

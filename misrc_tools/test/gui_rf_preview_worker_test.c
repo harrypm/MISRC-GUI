@@ -406,6 +406,135 @@ static void test_unsupported_rate(void) {
     gui_rf_preview_worker_destroy(w);
 }
 
+static bool submit_step(gui_rf_preview_worker_t *w, const int16_t *samples, size_t count,
+                        uint64_t offset, uint64_t epoch, bool gap) {
+    gui_rf_block_info_t info = { 20000000u, offset, epoch, gap };
+    info.preview_only = true;
+    info.step_preview = true;
+    return gui_rf_preview_worker_submit(w, samples, count, &info);
+}
+
+/* Paused stepping: the worker keeps its decoded pictures by RF position, so a
+ * step shows its picture without a re-decode. */
+static void test_step_history(uint8_t *frame) {
+    const size_t capacity = GUI_RF_FRAME_MAX_WIDTH * GUI_RF_FRAME_MAX_HEIGHT * 4;
+    gui_rf_preview_worker_t *w = gui_rf_preview_worker_create(GUI_RF_PAL);
+    check(w != NULL, "step history worker creation");
+    if (!w) return;
+    gui_rf_preview_stats_t stats;
+    uint64_t generation = 0, end[4] = {0};
+    bool copied = false;
+    check(submit_marker(w, 20000000u, 0, 1, false, 40) && gui_rf_preview_worker_wait_idle(w, 3000) &&
+          !gui_rf_preview_worker_take_step_frame(w, UINT64_MAX / 2, UINT64_MAX / 2, 0, 0, frame, capacity,
+                                                 &generation, NULL, NULL, &stats, &copied),
+          "nothing is kept while the step history is off");
+    gui_rf_preview_worker_set_step_history(w, true);
+    for (unsigned i = 0; i < 4; i++) {
+        /* Far enough apart to be different pictures (not one re-decoded). */
+        check(submit_marker(w, 20000000u, 8192u * i, 1, false, (int16_t)(41 + i)) &&
+              gui_rf_preview_worker_wait_idle(w, 3000), "step history frame decoded");
+        gui_rf_preview_worker_get_stats(w, &stats);
+        end[i] = stats.frame_end_sample;
+    }
+    const uint64_t period = end[1] - end[0];
+    check(period > 0 && end[2] - end[1] == period && end[3] - end[2] == period, "fixture frames are evenly spaced");
+    generation = 0;
+    check(gui_rf_preview_worker_take_step_frame(w, end[1], period * 3 / 2, 0, 0, frame, capacity, &generation,
+                                                NULL, NULL, &stats, &copied) &&
+          copied && frame[0] == 42 && stats.frame_end_sample == end[1],
+          "the kept picture ending at the playhead is shown");
+    check(gui_rf_preview_worker_take_step_frame(w, end[1] + period / 2, period * 3 / 2, 0, 0, frame, capacity,
+                                                &generation, NULL, NULL, &stats, &copied) &&
+          !copied && stats.frame_end_sample == end[1],
+          "a playhead inside the next frame keeps the same picture without a new copy");
+    check(!gui_rf_preview_worker_take_step_frame(w, end[0] - 1, period * 3 / 2, 0, 0, frame, capacity,
+                                                 &generation, NULL, NULL, NULL, &copied) && !copied,
+          "no picture ends at or before a playhead ahead of the kept frames");
+    check(!gui_rf_preview_worker_take_step_frame(w, end[3] + 4 * period, period * 3 / 2, 0, 0, frame, capacity,
+                                                 &generation, NULL, NULL, NULL, &copied),
+          "a playhead beyond the reach of the newest kept frame is not served");
+    /* A step back re-decodes its lead-in: the discontinuity resets the decoder,
+     * the kept pictures stay, and the same picture is replaced, not added. */
+    check(submit_marker(w, 20000000u, 8192, 2, true, 52) && gui_rf_preview_worker_wait_idle(w, 3000),
+          "lead-in re-decode after a seek back");
+    check(gui_rf_preview_worker_take_step_frame(w, end[1], period * 3 / 2, 0, 0, frame, capacity, &generation,
+                                                NULL, NULL, &stats, &copied) && !copied,
+          "a re-decoded picture is not fetched again by a panel already showing it");
+    generation = 0;
+    check(gui_rf_preview_worker_take_step_frame(w, end[1], period * 3 / 2, 0, 0, frame, capacity, &generation,
+                                                NULL, NULL, &stats, &copied) && copied && frame[0] == 52,
+          "the re-decoded picture replaced its old copy");
+    check(gui_rf_preview_worker_take_step_frame(w, end[3], period * 3 / 2, 0, 0, frame, capacity, &generation,
+                                                NULL, NULL, &stats, &copied) && copied && frame[0] == 44,
+          "pictures ahead of the seek are still kept");
+    /* The decoder can pair fields one field off after a seek: a frame half a
+     * period off the grid of the picture shown must not replace an on-grid one. */
+    check(submit_marker(w, 20000000u, 8192 + period / 2, 3, true, 60) && gui_rf_preview_worker_wait_idle(w, 3000),
+          "off-grid frame decoded");
+    check(gui_rf_preview_worker_take_step_frame(w, end[2] - 1, period * 3 / 2, end[3], period, frame, capacity,
+                                                &generation, NULL, NULL, &stats, &copied) &&
+          stats.frame_end_sample == end[1] && frame[0] == 52,
+          "the pick stays on the grid of the picture shown");
+    check(gui_rf_preview_worker_take_step_frame(w, end[2] - 1, period * 3 / 2, 0, 0, frame, capacity,
+                                                &generation, NULL, NULL, &stats, &copied) &&
+          stats.frame_end_sample == end[1] + period / 2 && frame[0] == 60,
+          "without a grid the newest picture before the playhead is picked");
+    gui_rf_preview_worker_clear_step_history(w);
+    check(!gui_rf_preview_worker_take_step_frame(w, end[3], period * 3 / 2, 0, 0, frame, capacity, &generation,
+                                                 NULL, NULL, NULL, &copied),
+          "clear empties the step history");
+    gui_rf_preview_worker_destroy(w);
+}
+
+/* A paused step's lead-in is decoded in full: the live queue bounds (200 ms of
+ * input, 200 ms of age) do not drop it, and a step that a newer one replaced
+ * is skipped. */
+static void test_step_lead_in_is_kept(void) {
+    gui_rf_preview_worker_t *w = gui_rf_preview_worker_create(GUI_RF_PAL);
+    check(w != NULL, "step lead-in worker creation");
+    if (!w) return;
+    int16_t *samples = calloc(65536, sizeof(*samples));
+    check(samples != NULL, "step lead-in fixture allocation");
+    if (!samples) { gui_rf_preview_worker_destroy(w); return; }
+    gui_rf_preview_stats_t stats;
+    atomic_store(&process_entered, false);
+    atomic_store(&hold_process, true);
+    check(submit_step(w, samples, 65536, 0, 9, true), "first lead-in block");
+    uint64_t until = get_time_ms() + 3000;
+    while (!atomic_load(&process_entered) && get_time_ms() < until) thrd_sleep_ms(1);
+    check(atomic_load(&process_entered), "step lead-in fixture entered decoder");
+    unsigned int accepted = 0;
+    for (unsigned int i = 1; i <= 100; i++)   /* 100 blocks = 328 ms of 20 MSPS input */
+        if (submit_step(w, samples, 65536, (uint64_t)i * 65536, 9, false)) accepted++;
+    check(accepted == 100, "a step lead-in longer than the live 200 ms bound is queued in full");
+    thrd_sleep_ms(260);                        /* older than the live age bound */
+    unsigned int before = atomic_load(&process_calls);
+    atomic_store(&hold_process, false);
+    check(gui_rf_preview_worker_wait_idle(w, 5000), "step lead-in drains");
+    gui_rf_preview_worker_get_stats(w, &stats);
+    check(stats.blocks_dropped == 0 && atomic_load(&process_calls) - before == 101,
+          "every lead-in block is decoded, however old");
+    /* A newer step replaces a queued one. */
+    atomic_store(&process_entered, false);
+    atomic_store(&hold_process, true);
+    check(submit_step(w, samples, 65536, 0, 10, true), "second step first block");
+    until = get_time_ms() + 3000;
+    while (!atomic_load(&process_entered) && get_time_ms() < until) thrd_sleep_ms(1);
+    for (unsigned int i = 1; i <= 20; i++) (void)submit_step(w, samples, 65536, (uint64_t)i * 65536, 10, false);
+    check(submit_step(w, samples, 65536, 0, 11, true) && submit_step(w, samples, 65536, 65536, 11, false),
+          "third step queued behind the second");
+    before = atomic_load(&process_calls);
+    const uint64_t skipped_before = stats.pause_drops;
+    atomic_store(&hold_process, false);
+    check(gui_rf_preview_worker_wait_idle(w, 5000), "replaced step drains");
+    gui_rf_preview_worker_get_stats(w, &stats);
+    check(atomic_load(&process_calls) - before == 3 && stats.pause_drops - skipped_before == 20 &&
+          stats.blocks_dropped == 0,
+          "the replaced step's queued blocks are skipped, the new step is decoded");
+    free(samples);
+    gui_rf_preview_worker_destroy(w);
+}
+
 static void test_queue_overload(uint8_t *frame) {
     gui_rf_preview_worker_t *w = gui_rf_preview_worker_create(GUI_RF_PAL);
     check(w != NULL, "overflow worker creation");
@@ -1516,6 +1645,8 @@ int main(int argc, char **argv) {
     test_ld_rf_tail_finish(true);
     test_unsupported_rate();
     test_queue_overload(frame);
+    test_step_history(frame);
+    test_step_lead_in_is_kept();
     test_pause_and_counters(frame);
     test_shared_budget_and_interrupt();
     test_long_running_counters();

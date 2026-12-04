@@ -16,6 +16,8 @@ typedef struct {
     bool ld_sync;
     atomic_bool paused, audio_enabled;
     atomic_int submits;
+    bool step_history, busy;
+    int step_clears;
 } route_worker_t;
 static const void *monitor_source;
 static bool transport_running,transport_paused[2];
@@ -295,6 +297,16 @@ bool gui_rf_preview_worker_set_ld_audio(gui_rf_preview_worker_t *w,gui_rf_ld_aud
     bool changed = ((route_worker_t*)w)->ld_audio != mode;
     ((route_worker_t*)w)->ld_audio=mode;
     return changed;
+}
+void gui_rf_preview_worker_set_step_history(gui_rf_preview_worker_t *w, bool enabled) {
+    assert(w); ((route_worker_t*)w)->step_history = enabled;
+}
+void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *w) {
+    assert(w); ++((route_worker_t*)w)->step_clears;
+}
+bool gui_rf_preview_worker_wait_idle(gui_rf_preview_worker_t *w, uint32_t timeout_ms) {
+    assert(w && !timeout_ms);   /* The UI only ever asks, never waits. */
+    return !((route_worker_t*)w)->busy;
 }
 void gui_rf_preview_worker_set_ld_sync(gui_rf_preview_worker_t *w, bool enabled) {
     assert(w && gui_rf_profile_is_laserdisc(((route_worker_t*)w)->profile));
@@ -1447,6 +1459,36 @@ int main(void) {
     assert(atomic_load(&creates)==7 && monitor_source==beta_right.vhs_fm.decoder.worker);
     assert(atomic_load(&((route_worker_t*)monitor_source)->audio_enabled));
     assert(!atomic_load(&((route_worker_t*)beta_b.vhs_fm.decoder.worker)->audio_enabled));
+    // Paused stepping: workers keep their pictures only while a file plays,
+    // and start afresh when the channel's file changes.
+    {
+        route_worker_t *kept=(route_worker_t*)beta_right.vhs_fm.decoder.worker;
+        assert(!kept->step_history && !gui_video_rf_step_shown(0,0));
+        transport_running=true; snprintf(route_app.settings.playback_file_a,sizeof(route_app.settings.playback_file_a),"one.flac");
+        gui_video_update_rf_routes(&route_app);
+        assert(kept->step_history && kept->step_clears==1);
+        gui_video_update_rf_routes(&route_app);
+        assert(kept->step_clears==1);
+        snprintf(route_app.settings.playback_file_a,sizeof(route_app.settings.playback_file_a),"two.flac");
+        gui_video_update_rf_routes(&route_app);
+        assert(kept->step_history && kept->step_clears==2);
+        // A step's picture is held until the decoder has been fed the new
+        // stream past the playhead and has nothing left to decode.
+        int calls=atomic_load(&route_calls);
+        gui_video_submit_rf(&route_app,route_a,NULL,2,0,route_info,true);   // epoch 42, samples 123456..123457
+        assert(atomic_load(&route_calls)>calls);
+        assert(!gui_video_rf_decode_busy(0,42,123457));
+        assert(gui_video_rf_decode_busy(0,42,123458));
+        assert(gui_video_rf_decode_busy(0,43,0));
+        kept->busy=true; gui_video_update_rf_routes(&route_app);
+        assert(gui_video_rf_decode_busy(0,42,123457));
+        kept->busy=false; gui_video_update_rf_routes(&route_app);
+        assert(!gui_video_rf_decode_busy(0,42,123457));
+        transport_running=false; route_app.settings.playback_file_a[0]=0;
+        gui_video_update_rf_routes(&route_app);
+        assert(!kept->step_history);
+        assert(monitor_source==beta_right.vhs_fm.decoder.worker);
+    }
     video_detach_rf(&beta_left.vhs_fm.decoder);
     video_detach_rf(&beta_right.vhs_fm.decoder);
     video_detach_rf(&beta_b.vhs_fm.decoder);

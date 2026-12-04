@@ -166,6 +166,11 @@ void gui_playback_step_sample_channel(gui_app_t *app, int channel, uint64_t samp
 // channel: the Video panel keeps its previous picture instead of showing
 // the lead-in.
 bool gui_playback_display_hold_channel(gui_app_t *app, int channel);
+// Optional: lets the hold above last until the channel's decoder has decoded
+// the lead-in. The query (any thread) is true while a decoder on the channel
+// has not yet received the stream `epoch` through `through_sample`, or still
+// has input to decode. Unset, the hold ends after the settle.
+void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoch, uint64_t through_sample));
 // Paused raw window (Waveform player-mode position marks): samples
 // [start, start+count) read from the file in the playback display container,
 // plus the field starts the field locator (GUI_FIELD_LOCATE_*; 0 = none)

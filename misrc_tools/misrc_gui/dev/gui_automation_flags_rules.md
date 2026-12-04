@@ -161,6 +161,14 @@ GUI autoload trigger flag.**
   one channel the way its button does, on a timer (logs `[DEBUG] channel
   A paused|resumed`). Link mode starts Separate when A and B durations
   differ (> 0.1 s), logged `[PLAYBACK] Link mode: SEPARATE`. [2026-11-28]
+- Field / frame step keys (Left / Right in player mode, a key binding): env
+  `MISRC_DEBUG_FIELD_STEP=<fields>@<start s>:<period s>[x<count>]` queues
+  steps the way the keys do, on a timer (negative = back; logs `[DEBUG]
+  field step`). `MISRC_STEP_TRACE=1` logs each change of an RF Preview
+  panel's step state as `[STEP]` (hold, kept = shown from the kept frames,
+  the worker's and the shown frame's end, the playhead, dropped blocks).
+  `MISRC_PAUSED_TRACE=1` also logs each paused analysis window's read + FFT
+  and field lock times. [2026-12-04]
 - Waveform launch state and the paused player-mode Lock button (Line / HS):
   `--wave <key=value,...>` with zoom=<1..128> (samples per pixel),
   trig=off|rise|fall|sync|cvbs|hs (the Trig dropdown; hs = Head SW),

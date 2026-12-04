@@ -196,6 +196,11 @@ typedef struct playback_ctx {
     // (gui_playback_display_hold_channel).
     atomic_bool step_lead_in[2];
     atomic_uint_fast64_t step_hold_until_ms[2];
+    // After the settle: the hold lasts until the channel's RF Preview decoder
+    // has decoded the lead-in (s_decode_busy_query), at most until this time.
+    atomic_uint_fast64_t step_busy_until_ms[2];
+    atomic_uint_fast64_t step_epoch[2];   // RF stream epoch of the last step seek
+    bool step_feed[2];                    // playback thread: the running preroll is a step's
 
     // Position tracking
     atomic_uint_fast64_t current_sample;
@@ -4715,6 +4720,12 @@ static void gui_playback_classify_job(playback_load_job_t *job) {
 // picture this much longer while the decoders drain the lead-in (harrypm
 // 2026-11-19: stepping back replayed the lead-in like the old 1 s loop).
 #define PLAYBACK_STEP_HOLD_SETTLE_MS 80
+// ... and then until the channel's RF Preview decoder has decoded the lead-in
+// (harrypm 2026-12-04: stepping back on the RF Preview showed the lead-in's
+// last frames before landing). The decoder runs at about real time, so this
+// is about the lead-in's length; the cap covers a decoder that never drains.
+#define PLAYBACK_STEP_DECODE_WAIT_MS 2000
+static bool (*s_decode_busy_query)(int channel, uint64_t epoch, uint64_t through_sample);
 
 #if LIBFLAC_ENABLED == 1
 // libFLAC seek synchronously supplies the exact target slice to write_cb.
@@ -4954,6 +4965,7 @@ static int playback_thread_func(void *ctx_ptr) {
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[0]);
                 if (paused_a && step > at && step - at <= hop && !ctx->seek_recovery_failed[0]) {
                     ctx->backfill_active_a = ctx->backfill_resume_a = true;
+                    ctx->step_feed[0] = true;
                     ctx->backfill_target_a = step;
                     atomic_store(&ctx->cue_sample[0], step);
                     deadline_us = 0;
@@ -5013,7 +5025,9 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_active_a = ctx->backfill_resume_a = paused;
             ctx->backfill_target_a = target;
             atomic_store(&ctx->step_lead_in[0], paused && step_a);
+            ctx->step_feed[0] = paused && step_a;
             epochs[0] = atomic_fetch_add(&app->rf_stream_epoch, 1) + 1;
+            atomic_store(&ctx->step_epoch[0], epochs[0]);
             rf_discontinuity[0] = true;
             ld_loop_drain_deadline[0] = 0;
             consume_rem[0] = 0;
@@ -5040,6 +5054,7 @@ static int playback_thread_func(void *ctx_ptr) {
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[1]);
                 if (paused_b && step > at && step - at <= hop && !ctx->seek_recovery_failed[1]) {
                     ctx->backfill_active_b = ctx->backfill_resume_b = true;
+                    ctx->step_feed[1] = true;
                     ctx->backfill_target_b = step;
                     atomic_store(&ctx->cue_sample[1], step);
                     deadline_us = 0;
@@ -5096,7 +5111,9 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_active_b = ctx->backfill_resume_b = paused;
             ctx->backfill_target_b = target;
             atomic_store(&ctx->step_lead_in[1], paused && step_b);
+            ctx->step_feed[1] = paused && step_b;
             epochs[1] = atomic_fetch_add(&app->rf_stream_epoch, 1) + 1;
+            atomic_store(&ctx->step_epoch[1], epochs[1]);
             rf_discontinuity[1] = true;
             ld_loop_drain_deadline[1] = 0;
             consume_rem[1] = 0;
@@ -5120,6 +5137,7 @@ static int playback_thread_func(void *ctx_ptr) {
             const bool active = c ? ctx->backfill_active_b : ctx->backfill_active_a;
             if (!active && atomic_load(&ctx->step_lead_in[c])) {
                 atomic_store(&ctx->step_hold_until_ms[c], get_time_ms() + PLAYBACK_STEP_HOLD_SETTLE_MS);
+                atomic_store(&ctx->step_busy_until_ms[c], get_time_ms() + PLAYBACK_STEP_DECODE_WAIT_MS);
                 atomic_store(&ctx->step_lead_in[c], false);
             }
         }
@@ -5404,6 +5422,7 @@ static int playback_thread_func(void *ctx_ptr) {
                         .epoch = epochs[ch],
                         .discontinuity = rf_discontinuity[ch],
                         .preview_only = ch ? scrub_b : scrub_a,
+                        .step_preview = (ch ? scrub_b : scrub_a) && ctx->step_feed[ch],
                     };
                     if (gui_extract_stamp_playback_channel(ch, &info, out)) {
                         bufmgr_write_end(&app->buffers, rf_id, bytes);
@@ -5499,11 +5518,11 @@ static int playback_thread_func(void *ctx_ptr) {
                 {.sample_rate_hz = atomic_load(&app->rf_source_rate_hz[0]),
                  .start_sample = atomic_load(&ctx->current_sample_a), .epoch = epochs[0],
                  .discontinuity = channel_a_active && rf_discontinuity[0],
-                  .preview_only = scrub_a},
+                  .preview_only = scrub_a, .step_preview = scrub_a && ctx->step_feed[0]},
                 {.sample_rate_hz = atomic_load(&app->rf_source_rate_hz[1]),
                  .start_sample = atomic_load(&ctx->current_sample_b), .epoch = epochs[1],
                  .discontinuity = channel_b_active && rf_discontinuity[1],
-                  .preview_only = scrub_b}
+                  .preview_only = scrub_b, .step_preview = scrub_b && ctx->step_feed[1]}
             };
             size_t counts[2] = {channel_a_active ? samples_to_output : 0,
                                 channel_b_active ? samples_to_output : 0};
@@ -6792,7 +6811,17 @@ bool gui_playback_display_hold_channel(gui_app_t *app, int channel) {
     const int c = channel == 1 ? 1 : 0;
     if (atomic_load(&s_playback->pending_step[c]) != PLAYBACK_NO_SEEK) return true;
     if (atomic_load(&s_playback->step_lead_in[c])) return true;
-    return get_time_ms() < atomic_load(&s_playback->step_hold_until_ms[c]);
+    const uint64_t now = get_time_ms();
+    if (now < atomic_load(&s_playback->step_hold_until_ms[c])) return true;
+    // The lead-in has been fed: hold until the RF Preview decoder has decoded it.
+    const uint64_t cue = atomic_load(&s_playback->cue_sample[c]);
+    return s_decode_busy_query && cue != PLAYBACK_NO_SEEK &&
+           now < atomic_load(&s_playback->step_busy_until_ms[c]) &&
+           s_decode_busy_query(c, atomic_load(&s_playback->step_epoch[c]), cue);
+}
+
+void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoch, uint64_t through_sample)) {
+    s_decode_busy_query = query;
 }
 
 void gui_playback_refresh_channel(gui_app_t *app, int channel) {
@@ -7432,6 +7461,7 @@ static int gui_playback_analysis_worker(void *arg) {
             !locate && span > (2 * PLAYBACK_ANALYSIS_SEEK_GAP_SAMPLES) && active > 1;
         thrd_t tids[PLAYBACK_ANALYSIS_DECODE_SEGMENTS];
         size_t spawned = 0;
+        const uint64_t trace_t0 = get_time_us();
         for (size_t i = 0; i < a->seg_count; i++) {
             playback_analysis_segment_t *s = &a->segs[i];
             if (s->slice_count == 0) continue;
@@ -7447,6 +7477,7 @@ static int gui_playback_analysis_worker(void *arg) {
         for (size_t i = 0; i < spawned; i++) {
             thrd_join(tids[i], NULL);
         }
+        const uint64_t trace_t1 = get_time_us();
         if (locate) {
             a->mark_count[dst_idx] = gui_field_locate_finish(&a->fl, a->marks[dst_idx], 64);
             a->found_mode[dst_idx] = a->fl.found_mode;
@@ -7457,6 +7488,11 @@ static int gui_playback_analysis_worker(void *arg) {
             memcpy(a->hs_head[dst_idx], a->fl.hs_head, a->fl.hs_n * sizeof(int));
         }
         for (size_t i = 0; i < a->seg_count; i++) a->segs[i].fl = NULL;
+        if (getenv("MISRC_PAUSED_TRACE"))
+            fprintf(stderr, "[TRACE] analysis window: span %.1f ms, read + FFT %.0f ms, field lock %.0f ms%s\n",
+                    sync_rate > 0.0 ? 1000.0 * (double)span / sync_rate : 0.0,
+                    (double)(trace_t1 - trace_t0) / 1000.0, (double)(get_time_us() - trace_t1) / 1000.0,
+                    locate ? "" : " (off)");
         gui_playback_analysis_lock(a);
         atomic_store(&a->publish_idx, dst_idx);
         atomic_store(&a->done_seq, req);

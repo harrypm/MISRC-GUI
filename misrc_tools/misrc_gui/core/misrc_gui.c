@@ -972,6 +972,13 @@ static void gui_field_step(gui_app_t *app, int fields) {
     }
 }
 
+// Steps asked for (keys, MISRC_DEBUG_FIELD_STEP) but not yet started: a step
+// starts only once the previous one has landed and been on screen for a
+// frame, so quick taps add up to one jump instead of piling lead-ins on the
+// decoders (harrypm 2026-12-04: step back on the RF Preview was not clean).
+static int s_field_step_queued = 0;
+static bool s_field_step_landed = true;
+
 static void gui_field_step_keys(gui_app_t *app) {
     static int held_dir = 0;
     static double next_at = 0.0;
@@ -987,7 +994,7 @@ static void gui_field_step_keys(gui_app_t *app) {
     const double now = GetTime();
     if ((IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_LEFT)) && dir != 0) {
         if (gui_playback_get_state(app) == PLAYBACK_STATE_PLAYING) gui_playback_pause(app);
-        gui_field_step(app, dir);
+        s_field_step_queued += dir;
         held_dir = dir;
         next_at = now + FIELD_STEP_HOLD_DELAY_S;
         gui_app_set_status(app, dir > 0 ? "Field +1 (hold: frame advance)" : "Field -1 (hold: frame back)");
@@ -997,12 +1004,36 @@ static void gui_field_step_keys(gui_app_t *app) {
         held_dir = 0;
         return;
     }
-    // Held: the next frame only once the last step has landed on screen
-    // (a step-back lead-in holds the Video panel; see gui_playback.c).
-    if (now >= next_at && !gui_playback_display_hold_channel(app, 0) &&
-        !gui_playback_display_hold_channel(app, 1)) {
-        gui_field_step(app, 2 * dir);
+    // Held: the next frame, once nothing else is waiting to start.
+    if (now >= next_at && s_field_step_queued == 0) {
+        s_field_step_queued = 2 * dir;
         next_at = now + FIELD_STEP_HOLD_PERIOD_S;
+    }
+}
+
+// Starts the queued step once the last one has landed on screen (a step-back
+// lead-in holds the Video panel; see gui_playback.c).
+static void gui_field_step_pump(gui_app_t *app) {
+    if (!app->is_capturing || !gui_playback_is_running(app)) {
+        s_field_step_queued = 0;
+        s_field_step_landed = true;
+        return;
+    }
+    // In flight: a channel still holds its picture for the step's lead-in,
+    // unless its RF Preview already shows the playhead from its kept frames.
+    for (int ch = 0; ch < 2; ch++) {
+        if (gui_playback_display_hold_channel(app, ch) &&
+            !gui_video_rf_step_shown(ch, gui_playback_get_cue_samples_channel(app, ch))) {
+            s_field_step_landed = false;
+            return;
+        }
+    }
+    if (s_field_step_queued != 0 && s_field_step_landed) {
+        gui_field_step(app, s_field_step_queued);
+        s_field_step_queued = 0;
+        s_field_step_landed = false;
+    } else {
+        s_field_step_landed = true;   // this frame shows the landed picture
     }
 }
 
@@ -1102,6 +1133,31 @@ static void gui_debug_channel_pause(gui_app_t *app) {
     gui_playback_toggle_pause_channel(app, ch);
     fprintf(stderr, "[DEBUG] channel %c %s (%d left)\n", ch ? 'B' : 'A',
             was ? "resumed" : "paused", left - 1);
+    if (--left <= 0) state = 2;
+}
+
+// Diagnostics: MISRC_DEBUG_FIELD_STEP=<fields>@<start s>:<period s>[x<count>]
+// steps the playhead the way the Left / Right keys do (negative = back), on
+// a timer, for automated checks of paused stepping. With MISRC_STEP_TRACE=1
+// the RF Preview panel logs each step's hold and the frame it lands on.
+static void gui_debug_field_step(gui_app_t *app) {
+    static int state = 0;   // 0 unparsed, 1 armed, 2 off
+    static int fields = 0, left = 0;
+    static double next = 0.0, period = 1.0;
+    if (state == 2) return;
+    if (state == 0) {
+        const char *env = getenv("MISRC_DEBUG_FIELD_STEP");
+        double start = 0.0; int count = 10;
+        if (!env || sscanf(env, "%d@%lf:%lfx%d", &fields, &start, &period, &count) < 3 ||
+            fields == 0 || period <= 0.0) { state = 2; return; }
+        left = count; next = GetTime() + start; state = 1;
+    }
+    if (GetTime() < next) return;
+    next += period;
+    if (!app->is_capturing || !gui_playback_is_running(app)) return;
+    if (gui_playback_get_state(app) == PLAYBACK_STATE_PLAYING) gui_playback_pause(app);
+    s_field_step_queued += fields;
+    fprintf(stderr, "[DEBUG] field step %+d (%d left)\n", fields, left - 1);
     if (--left <= 0) state = 2;
 }
 
@@ -1783,6 +1839,7 @@ int main(int argc, char **argv) {
     // Hi-Fi on CH3/4 decoder's RF tap / monitor hooks.
     gui_cvbs_set_ddd_query(gui_source_is_ddd);
     gui_hifi34_init(&app);
+    gui_playback_set_decode_busy_query(gui_video_rf_decode_busy);
     gui_video_set_rf_scope_provider(gui_rf_scopes_sink);   // Vector / WFM on RF Preview output
     gui_popout_restore(&app);   // queues saved pop-outs; opened on the first frame
 
@@ -2385,6 +2442,8 @@ int main(int argc, char **argv) {
             }
 
             gui_field_step_keys(&app);
+            gui_debug_field_step(&app);
+            gui_field_step_pump(&app);
             // Diagnostics only (no GUI control): MISRC_DEBUG_AUTOSTEP=<n> steps
             // forward one field per second n times after --auto-pause, as the
             // Right arrow does - for paused-view jump traces without input.

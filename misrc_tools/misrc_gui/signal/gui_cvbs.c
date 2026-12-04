@@ -9131,6 +9131,17 @@ static gui_video_radio_tap_fn volatile s_radio_tap;   // Radio panel feed (gui_d
 // Scopes on the RF Preview output (gui_rf_scopes.c): the channel's sink while used.
 static const gui_rf_scope_sink_t *(*s_rf_scope_provider)(int channel);
 static gui_rf_preview_worker_t *(*s_rf_monitor_override)(gui_app_t *app);
+// Paused field / frame steps (gui_playback.c holds the picture until the
+// decoder has decoded the step's lead-in): per channel, the stream epoch and
+// end of the last RF block fed (extraction thread), and whether a bound RF
+// Preview worker still has input to decode (main thread, once per frame:
+// 0 = no RF Preview on the channel, 1 = idle, 2 = decoding).
+static atomic_uint_fast64_t s_rf_fed_epoch[2], s_rf_fed_end[2];
+static atomic_int s_rf_decode_state[2];
+// The paused playhead (file samples + 1; 0 = none) whose picture a channel's
+// RF Preview panel last showed from the worker's step history: that step
+// has landed on screen whatever its lead-in is still doing.
+static atomic_uint_fast64_t s_rf_step_shown[2];
 static void video_rf_audio(void *context, const float *stereo, size_t frames, uint64_t end_sample) {
     if (!stereo || !frames) {
         gui_audio_reset_hifi(context);
@@ -9253,6 +9264,33 @@ void gui_video_update_rf_routes(gui_app_t *app) {
             gui_rf_preview_worker_t *worker = atomic_load(&s_rf_routes[ch][sys]);
             if (worker) gui_rf_preview_worker_set_scope_sink(worker, worker == chosen ? sink : NULL);
         }
+    }
+    // Step history: kept while a file plays, emptied when the file changes.
+    {
+        static bool was_playback;
+        static char history_file[2][sizeof(app->settings.playback_file_a)];
+        const bool playback = gui_playback_is_running(app);
+        for (int ch=0; ch<2; ++ch) {
+            const char *path = ch ? app->settings.playback_file_b : app->settings.playback_file_a;
+            const bool changed = playback && (!was_playback || strcmp(path, history_file[ch]) != 0);
+            if (changed) snprintf(history_file[ch], sizeof(history_file[ch]), "%s", path);
+            for (int i=ch*2; i<ch*2+2; ++i) {
+                if (!desired[i] || !desired[i]->worker) continue;
+                gui_rf_preview_worker_set_step_history(desired[i]->worker, playback);
+                if (changed) gui_rf_preview_worker_clear_step_history(desired[i]->worker);
+            }
+            if (changed || !playback) atomic_store(&s_rf_step_shown[ch], 0);
+        }
+        was_playback = playback;
+    }
+    for (int ch=0; ch<2; ++ch) {
+        int state = 0;
+        for (int i=ch*2; i<ch*2+2; ++i) {
+            if (!desired[i] || !desired[i]->worker) continue;
+            if (!gui_rf_preview_worker_wait_idle(desired[i]->worker, 0)) state = 2;
+            else if (state == 0) state = 1;
+        }
+        atomic_store(&s_rf_decode_state[ch], state);
     }
     // Prefer the first playing RF audio panel (A before B). If all candidates
     // are paused, keep the first selected so monitoring stays on the RF route.
@@ -9464,6 +9502,25 @@ void gui_video_submit_rf(gui_app_t *app, const int16_t *samples_a, const int16_t
     if (s_radio_tap) s_radio_tap(app, samples_a, samples_b, count_a, count_b, NULL, 0, info);
     if (s_rf_tap) s_rf_tap(app, samples_a, samples_b, count_a, count_b, info, input_supported);
     video_submit_rf(app, samples_a, samples_b, count_a, count_b, info, input_supported, NULL);
+    // After the submit, so "fed" never runs ahead of the worker's queue.
+    const size_t counts[2] = { count_a, count_b };
+    for (int ch = 0; info && ch < 2; ++ch) {
+        if (!counts[ch]) continue;
+        atomic_store(&s_rf_fed_end[ch], info[ch].start_sample + counts[ch]);
+        atomic_store(&s_rf_fed_epoch[ch], info[ch].epoch);
+    }
+}
+
+bool gui_video_rf_step_shown(int channel, uint64_t cue_sample) {
+    return atomic_load(&s_rf_step_shown[channel == 1 ? 1 : 0]) == cue_sample + 1;
+}
+
+bool gui_video_rf_decode_busy(int channel, uint64_t epoch, uint64_t through_sample) {
+    const int ch = channel == 1 ? 1 : 0;
+    const int state = atomic_load(&s_rf_decode_state[ch]);
+    if (state == 0) return false;
+    if (state == 2) return true;
+    return atomic_load(&s_rf_fed_epoch[ch]) != epoch || atomic_load(&s_rf_fed_end[ch]) <= through_sample;
 }
 
 void gui_video_set_rf_tap(gui_video_rf_tap_fn tap,
@@ -10280,7 +10337,50 @@ static void cvbs_vtable_render(void *state, gui_app_t *app, int channel,
         gui_cvbs_swap_buffers(&panel->tape_decode.decoder);
     }
     atomic_store(&panel->vhs_fm.decoder.input_supported,atomic_load(&app->rf_preview_input_supported));
-    if (!hold) gui_vhs_fm_swap_buffers(&panel->vhs_fm.decoder);
+    // Paused file playback: the picture for the playhead comes from the
+    // worker's step history when it is kept there (harrypm 2026-12-04: keep
+    // the frames around the playhead so steps are instant), else live.
+    bool kept = false;
+    if (app && channel >= 0 && channel < 2 && panel->vhs_fm.decoder.worker &&
+        gui_playback_is_running(app) && gui_playback_is_channel_paused(app, channel)) {
+        const uint64_t rate = (uint64_t)atomic_load(&app->rf_source_rate_hz[channel]);
+        if (rate) {
+            const uint64_t cue = gui_playback_get_cue_samples_channel(app, channel);
+            const uint64_t at = (cue / rate) * GUI_RF_DECODE_RATE_HZ + (cue % rate) * GUI_RF_DECODE_RATE_HZ / rate;
+            const bool ntsc = gui_rf_profile_format(gui_vhs_fm_get_profile(&panel->vhs_fm.decoder)) == GUI_RF_NTSC;
+            const uint64_t frame = ntsc ? GUI_RF_DECODE_RATE_HZ / 30000u * 1001u : GUI_RF_DECODE_RATE_HZ / 25u;
+            kept = gui_vhs_fm_take_step(&panel->vhs_fm.decoder, at, frame);
+            if (kept && panel->active_plugin == VIDEO_PLUGIN_VHS_FM) atomic_store(&s_rf_step_shown[channel], cue + 1);
+        }
+    }
+    if (!kept && !hold) gui_vhs_fm_swap_buffers(&panel->vhs_fm.decoder);
+    {   // MISRC_STEP_TRACE=1: the hold and the decoder's frames around a step.
+        static int trace = -1;
+        if (trace < 0) trace = getenv("MISRC_STEP_TRACE") != NULL;
+        if (trace && app && panel->active_plugin == VIDEO_PLUGIN_VHS_FM && panel->vhs_fm.decoder.worker &&
+            channel >= 0 && channel < 2) {
+            static bool was_hold[2];
+            static uint64_t last_gen[2], last_drop[2], last_shown[2];
+            gui_rf_preview_stats_t st;
+            gui_rf_preview_worker_get_stats(panel->vhs_fm.decoder.worker, &st);
+            if (hold != was_hold[channel] || st.generation != last_gen[channel] ||
+                st.blocks_dropped != last_drop[channel] ||
+                panel->vhs_fm.decoder.generation != last_shown[channel]) {
+                last_shown[channel] = panel->vhs_fm.decoder.generation;
+                fprintf(stderr, "[STEP] t=%.3f ch=%d hold=%d kept=%d worker gen=%llu end=%llu shown gen=%llu end=%llu cue=%llu "
+                        "dropped=%llu resets=%llu locked=%d\n", GetTime(), channel, (int)hold, (int)kept,
+                        (unsigned long long)st.generation, (unsigned long long)st.frame_end_sample,
+                        (unsigned long long)panel->vhs_fm.decoder.generation,
+                        (unsigned long long)panel->vhs_fm.decoder.stats.frame_end_sample,
+                        (unsigned long long)gui_playback_get_cue_samples_channel(app, channel),
+                        (unsigned long long)st.blocks_dropped, (unsigned long long)st.resets,
+                        (int)st.decode.h_locked);
+                was_hold[channel] = hold;
+                last_gen[channel] = st.generation;
+                last_drop[channel] = st.blocks_dropped;
+            }
+        }
+    }
 
     if (panel->active_plugin == VIDEO_PLUGIN_VHS_FM) {
         gui_vhs_fm_render_frame(&panel->vhs_fm.decoder, bounds.x, bounds.y,

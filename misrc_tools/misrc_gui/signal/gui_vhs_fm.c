@@ -206,6 +206,21 @@ void gui_vhs_fm_swap_buffers(vhs_fm_decoder_t *decoder) {
     }
     if (copied) decoder->texture_dirty = true;
 }
+// Paused stepping: show the kept picture for RF position `sample` (20 MSPS
+// axis; `frame` = one frame on it) when the worker has one. False = not
+// kept: the caller falls back to the live picture.
+bool gui_vhs_fm_take_step(vhs_fm_decoder_t *decoder, uint64_t sample, uint64_t frame) {
+    if (!decoder || !decoder->worker || decoder->ld_tail_latched) return false;
+    bool copied = false;
+    // Up to a frame and a half back; on the shown picture's frame grid.
+    const uint64_t shown_end = decoder->generation ? decoder->stats.frame_end_sample : 0;
+    const bool kept = gui_rf_preview_worker_take_step_frame(decoder->worker, sample, frame + frame / 2,
+                          shown_end, shown_end ? frame : 0, decoder->rgba,
+                          RF_RGBA_BYTES, &decoder->generation, &decoder->width, &decoder->height,
+                          &decoder->stats, &copied);
+    if (copied) decoder->texture_dirty = true;
+    return kept;
+}
 // Draw one stats line, truncating with "..." when it is wider than the
 // panel so long counters stay readable on narrow or split panels.
 static void vhs_draw_stat_fitted(const char *text, float dx, float dy, int font_size,

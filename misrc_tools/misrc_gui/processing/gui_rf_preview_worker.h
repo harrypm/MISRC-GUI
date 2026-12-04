@@ -39,6 +39,10 @@ typedef struct {
     bool discontinuity;
     uint32_t iq_center_hz; /* Zero for real RF. */
     bool preview_only; /* Paused seek preroll must never be played as audio. */
+    /* With preview_only: the lead-in of a paused field / frame step. The source
+     * is paused, so the live latency bounds do not apply: every block is
+     * decoded, in order, and a full queue makes the producer wait briefly. */
+    bool step_preview;
 } gui_rf_block_info_t;
 
 typedef struct {
@@ -163,6 +167,22 @@ bool gui_rf_preview_worker_take_frame(gui_rf_preview_worker_t *worker,
                                       uint8_t *rgba, size_t capacity,
                                       uint64_t *generation, int *width,
                                       int *height, gui_rf_preview_stats_t *stats);
+/* Paused stepping in file playback. While enabled, the worker keeps its last
+ * decoded pictures (about 2 s, not LaserDisc) by their RF position, across
+ * seeks. Changing the setting, or clear, empties the history: clear it when
+ * the source file changes. */
+void gui_rf_preview_worker_set_step_history(gui_rf_preview_worker_t *worker, bool enabled);
+void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *worker);
+/* The newest kept picture that ends at or before `sample` (20 MSPS axis, as
+ * stats.frame_end_sample) and less than `reach` before it. With grid_period
+ * (one frame), a picture whose end is a whole number of frames from grid_end
+ * is preferred, so stepping stays on one field pairing. True when one is
+ * kept; it is copied (and *copied set) only when it is not *generation. */
+bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *worker, uint64_t sample, uint64_t reach,
+                                           uint64_t grid_end, uint64_t grid_period,
+                                           uint8_t *rgba, size_t capacity, uint64_t *generation,
+                                           int *width, int *height, gui_rf_preview_stats_t *stats,
+                                           bool *copied);
 /* Keep a bounded picture history while this LD worker is synchronized to its
  * selected audio. The ordinary take_frame API still returns the newest frame. */
 void gui_rf_preview_worker_set_ld_sync(gui_rf_preview_worker_t *worker, bool enabled);
