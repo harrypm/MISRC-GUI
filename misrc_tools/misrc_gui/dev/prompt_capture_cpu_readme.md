@@ -147,5 +147,8 @@ The RF Preview worker does more decoding for the same cycles (see change 3).
 - Decoder `atan2f` (0.26 G cycles/s with `atanf`): declined, see above.
 - Smaller: 4-way CRC folding (0.14), AVX2 `extract_AB` (0.11), the per-line re-parse in
   `frame_copy_payloads_cb` (0.07).
-- Capture thread priority (no RT / nice permission for a normal user; see the RockPro64 note).
-- Board check: build this branch on the RockPro64 and repeat the profile under live capture.
+- Capture thread priority: nice through rtkit since 2026-12-04, no realtime, never for the misrc_gui UI
+  thread. Cores: desktops use half the fast cluster (at least 4), low-power systems every core
+  (`prompt_capture_core_set_bug.md`).
+- Board check: build this branch on the RockPro64 and repeat the profile under live capture. The log
+  should read `[THREAD] Low-power system (not x86): every CPU; capture threads on 4-5, FLAC workers on 0-5`.

@@ -51,6 +51,8 @@ Use lowercase with underscores:
 | `prompt_cut_markers_readme.md` | Playback cut markers for FLAC-Chop ([ | ] button, menu, I / O keys, `--markers`), repeat-glyph loop icon, paused field-step cue fix |
 | `prompt_video_field_view_readme.md` | Video panel View: Frame / Split / Field (tbc-analyse style; CVBS, Tape Decode, RF Preview), `--video-fields` |
 | [`prompt_capture_cpu_readme.md`](prompt_capture_cpu_readme.md) | Capture path CPU optimisation (branch `perf/capture-cpu`): perf recipe, line CRC by PCLMULQDQ / PMULL, vectorised clip / peak statistics, before / after profile, next candidates |
+| [`prompt_capture_core_set_bug.md`](prompt_capture_core_set_bug.md) | Missed frames beside vrecord: ntfs-3g output drive and 4 KB writes (glibc ignores setvbuf's size with a NULL buffer), the FLAC output queue, Turbo Boost Max 3.0 favoured cores taken for a big cluster (v1.2.8), the core policy (desktops half the fast cluster, low-power systems every core; `MISRC_CPU_CORES`), rtkit nice fallback, FLAC verify throughput |
+| [`output_stdio_buffer_and_rf_rate_provisions.md`](output_stdio_buffer_and_rf_rate_provisions.md) | HARD note: capture output buffering for every device and target (8 MB stdio buffer, FLAC output queue and its size rule, core rule), RF rate provisions, byte-rate table for qualifying an output target |
 | `docs_folder_rules.md` | HARD rule: user-facing sub-docs live in `docs/` (root keeps only README/CONTRIBUTING/INSTALLATION/TECHNICAL/UPDATE/LICENSE*); enforced by the docs layout CI guard |
 
 ### When starting a new prompt

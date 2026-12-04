@@ -1,5 +1,35 @@
 # MISRC GUI development notes
 
+## 2026-12-04 Missed frames beside vrecord: ntfs-3g output drive + 4 KB writes (glibc setvbuf); FLAC output queue; core policy + rtkit priority (NOT yet user-verified)
+
+- harrypm 2026-12-04: missed-frame dropouts while vrecord recorded; "MISRC GUI should use 4-8 cores in
+  standard practice, not allowing it's selft to get overloaded by outer apps".
+- Main cause:
+  - The output drive is a 20 TB NTFS disk through ntfs-3g (FUSE, one thread), and the spill file goes there too.
+  - MISRC's 8 MB output buffer never applied on Linux: glibc ignores the size when setvbuf gets a NULL buffer, so writes are 4 KB.
+  - Result: the production writer reached 0.54x real time on that drive (1.05x with a real 8 MB buffer, 1.66x on the NVMe).
+  - v1.2.7 captures failed the same way.
+- Also:
+  - The big.LITTLE pinning from afd25c1 (v1.2.8) took the i9-7980XE's two Turbo Boost Max 3.0 favoured
+    cores (4.4 vs 4.2 GHz) for a big cluster and kept the whole GUI on CPUs 8,10,26,28. FLAC level 8 +
+    verify barely kept up there (1.05x real time).
+  - The capture threads never got their nice level (RLIMIT_NICE 0, no CAP_SYS_NICE).
+- Fix:
+  - The 8 MB output buffer is passed in, so it applies on Linux.
+  - FLAC output queue: a writer thread of its own writes the encoder's output in 8 MB chunks, so the
+    drive's stalls no longer stall encoding and verify. Sized from the memory budget (budget/16 per
+    channel on desktops, budget/4 on low-power systems, 64 MB-1 GB, capped by RAM). On the 20 TB ntfs-3g
+    disk: 0.58x real time before, 1.66x now (NVMe 1.68x). Rules and table (HARD):
+    `output_stdio_buffer_and_rf_rate_provisions.md`.
+  - Core policy: desktops get half the fast cluster's cores, at least 4, no cap (18 cores -> 9), process-wide.
+    Low-power systems (not x86, battery, or 4 or fewer fast cores of a hybrid; not Android) use every
+    core: hot path on the fast cluster, FLAC workers on all cores, UI free. `MISRC_CPU_CORES` overrides
+    it; 0 turns it off.
+  - rtkit grants the capture threads' negative nice when `setpriority()` is refused (misrc_gui only,
+    libsystemd by dlopen); never the UI thread.
+- Open: where to record and spill (the NVMe, or the kernel ntfs3 driver instead of ntfs-3g); a board run.
+- Full log: `prompt_capture_core_set_bug.md`.
+
 ## 2026-11-30 RockPro64 (arm64) CPU baseline + rebuild on 8279d77 (OPEN: 6-core use)
 
 - harrypm 2026-11-30: "pull the rockpro 64 data for arm64 optimisations";
@@ -60,6 +90,9 @@
 - Open: decide whether the AppImage / udev step should grant RT priority
   (limits.conf rtprio / CAP_SYS_NICE) or whether the GUI should stop trying.
   Never use whole-process chrt SCHED_FIFO (2026-11-29: the app never syncs).
+  2026-12-04: the capture threads' nice level now comes through rtkit where `setpriority()` is
+  refused (no install step; realtime still not requested). Not run on the board yet; see
+  `prompt_capture_core_set_bug.md`.
 
 ### arm64 patch merged to main (cfb8f29 rebased)
 
