@@ -80,7 +80,34 @@ typedef struct {
     size_t (*sink_write)(const void *data, size_t size, size_t count, FILE *file);
     int (*sink_seek)(FILE *file, int64_t offset, int whence);
     int64_t (*sink_tell)(FILE *file);
+
+    /* Background output queue (stream mode; default 0 = off).
+     * Off: libFLAC's write callback writes each frame on the thread that
+     * calls flac_writer_process(), the thread that also runs verify, so a
+     * slow or stalling target (ntfs-3g, SMB, USB disks, SD cards) stalls the
+     * encoder itself.
+     * On: the callback copies the output into FLAC_WRITER_OUTPUT_CHUNK_BYTES
+     * chunks and a thread of the writer's own writes whole chunks to the
+     * file (sink_write when set, else fwrite). The encoder only waits when
+     * this many bytes are allocated to the queue. Chunks are allocated as
+     * the backlog grows and freed as it drains, so memory follows the
+     * backlog, not the limit. Rounded down to whole chunks, at least two.
+     * libFLAC's metadata update at finish drains the queue first. A failed
+     * write fails the next process() call, as a direct write would. */
+    size_t async_output_bytes;
 } flac_writer_config_t;
+
+#define FLAC_WRITER_OUTPUT_CHUNK_BYTES ((size_t)8 * 1024 * 1024)
+
+/* The output queue's state (flac_writer_get_output_stats). */
+typedef struct {
+    size_t limit_bytes;        // queue size (0 = off: direct writes)
+    size_t queued_bytes;       // handed to the queue, not on the file yet
+    size_t peak_bytes;         // most bytes queued at once
+    uint64_t encoder_waits;    // times the encoder found the queue full
+    double encoder_wait_s;     // time the encoder spent waiting for room
+    double longest_write_s;    // longest single chunk write (a target stall)
+} flac_writer_output_stats_t;
 
 /* ============================================================================
  * Writer Context (Opaque)
@@ -147,6 +174,10 @@ uint64_t flac_writer_get_samples_written(flac_writer_t *writer);
 
 // Get total compressed bytes written so far (stream mode only)
 uint64_t flac_writer_get_bytes_written(flac_writer_t *writer);
+
+// The output queue's state (all zero when it is off). Safe from any thread
+// while the writer exists.
+void flac_writer_get_output_stats(flac_writer_t *writer, flac_writer_output_stats_t *stats);
 
 // Check if FLAC support is compiled in
 bool flac_writer_available(void);

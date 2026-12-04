@@ -115,8 +115,8 @@ endif
 
 if host_system == 'linux'
   # Expose GNU extensions (cpu_set_t / CPU_* macros, sched_setaffinity,
-  # pthread_attr_setaffinity_np) used by the big.LITTLE thread affinity
-  # path in common/threading.h.
+  # pthread_attr_setaffinity_np) used by the core set affinity path in
+  # common/threading.h.
   cflags += ['-D_GNU_SOURCE']
 endif
 
@@ -805,6 +805,9 @@ if raylib_dep.found()
   elif host_system == 'linux'
     gui_ldflags += ['-lGL', '-lm', '-lpthread', '-ldl', '-lrt', '-lX11']
     sources_gui += 'misrc_capture/simple_capture/simple_capture_v4l2.c'
+    # rtkit priority fallback for the capture threads (libsystemd's sd-bus,
+    # dlopen'd at run time - no build dependency; see common/threading.h)
+    sources_gui += 'common/thread_rtkit.c'
   elif host_system == 'android'
     # NativeActivity + raylib rcore_android.c use EGL + GLES. raylib 5.5 links
     # GLESv2 (see cmake/LibraryConfigurations.cmake); we also link GLESv3
@@ -1439,6 +1442,48 @@ rf_policy_test = executable('gui_rf_preview_policy_test',
   ['test/gui_rf_preview_policy_test.c', 'misrc_gui/processing/gui_rf_preview_policy.c'],
   c_args: cflags)
 test('gui_rf_preview_policy', rf_policy_test)
+
+if host_system == 'linux'
+  # MISRC's core policy (common/threading.h): half the fast cluster (at
+  # least 4, no cap) on desktops, every core on low-power systems, turbo
+  # bins are not a big.LITTLE cluster, user affinity limits kept.
+  thread_core_set_test = executable('thread_core_set_test',
+    ['test/thread_core_set_test.c'],
+    dependencies: [dependency('threads')],
+    c_args: cflags,
+    link_args: ldflags)
+  test('thread_core_set', thread_core_set_test)
+  # rtkit priority fallback (common/thread_rtkit.c): skipped (77) where
+  # rtkit or an active session is missing (CI runners, SSH).
+  thread_rtkit_test = executable('thread_rtkit_test',
+    ['test/thread_rtkit_test.c', 'common/thread_rtkit.c'],
+    dependencies: [dependency('threads')],
+    c_args: cflags,
+    link_args: ldflags + ['-ldl'])
+  test('thread_rtkit', thread_rtkit_test)
+  if flac_dep.found()
+    # Low-power core policy: libFLAC's encoder workers spread over every
+    # core while the writer keeps to the fast cluster (synthetic policy).
+    flac_writer_spread_test = executable('flac_writer_spread_test',
+      ['test/flac_writer_spread_test.c', 'common/flac_writer.c'],
+      dependencies: [flac_dep, dependency('threads')],
+      c_args: cflags,
+      link_args: ldflags)
+    test('flac_writer_spread', flac_writer_spread_test)
+  endif
+endif
+
+if flac_dep.found()
+  # FLAC writer output queue (common/flac_writer.c, async_output_bytes): files
+  # identical to direct writes, the encoder waits only when the queue is
+  # full, a failed write fails the encode.
+  flac_writer_async_test = executable('flac_writer_async_test',
+    ['test/flac_writer_async_test.c', 'common/flac_writer.c'],
+    dependencies: [flac_dep, dependency('threads')],
+    c_args: cflags,
+    link_args: ldflags)
+  test('flac_writer_async', flac_writer_async_test, timeout: 120)
+endif
 
 if windows_flac_affinity_deps.length() > 0
   flac_writer_affinity_test = executable('flac_writer_affinity_test',

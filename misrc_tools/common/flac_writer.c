@@ -23,6 +23,9 @@
 #include <sched.h>
 #include <pthread.h>
 typedef cpu_set_t flac_affinity_t;
+#if !defined(__ANDROID__)
+#include "threading.h"  // thrd_flac_worker_mask (core policy)
+#endif
 #elif LIBFLAC_ENABLED == 1 && defined(_WIN32) && defined(MISRC_WINDOWS_FLAC_AFFINITY)
 #define FLAC_AFFINITY_WINDOWS 1
 #include <windows.h>
@@ -296,6 +299,97 @@ static FLAC__uint64 flac_stream_max_offset(void) {
 }
 
 /* ============================================================================
+ * Background output queue primitives (config.async_output_bytes)
+ * ============================================================================ */
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+typedef SRWLOCK flac_q_lock_t;
+typedef CONDITION_VARIABLE flac_q_cond_t;
+typedef HANDLE flac_q_thread_t;
+static void flac_q_lock_init(flac_q_lock_t *lock) { InitializeSRWLock(lock); }
+static void flac_q_lock_destroy(flac_q_lock_t *lock) { (void)lock; }
+static void flac_q_lock(flac_q_lock_t *lock) { AcquireSRWLockExclusive(lock); }
+static void flac_q_unlock(flac_q_lock_t *lock) { ReleaseSRWLockExclusive(lock); }
+static void flac_q_cond_init(flac_q_cond_t *cond) { InitializeConditionVariable(cond); }
+static void flac_q_cond_destroy(flac_q_cond_t *cond) { (void)cond; }
+static void flac_q_cond_wait(flac_q_cond_t *cond, flac_q_lock_t *lock) {
+    SleepConditionVariableSRW(cond, lock, INFINITE, 0);
+}
+static void flac_q_cond_broadcast(flac_q_cond_t *cond) { WakeAllConditionVariable(cond); }
+static double flac_q_now(void) {
+    LARGE_INTEGER freq, count;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    return (double)count.QuadPart / (double)freq.QuadPart;
+}
+#else
+#include <pthread.h>
+#include <time.h>
+typedef pthread_mutex_t flac_q_lock_t;
+typedef pthread_cond_t flac_q_cond_t;
+typedef pthread_t flac_q_thread_t;
+static void flac_q_lock_init(flac_q_lock_t *lock) { pthread_mutex_init(lock, NULL); }
+static void flac_q_lock_destroy(flac_q_lock_t *lock) { pthread_mutex_destroy(lock); }
+static void flac_q_lock(flac_q_lock_t *lock) { pthread_mutex_lock(lock); }
+static void flac_q_unlock(flac_q_lock_t *lock) { pthread_mutex_unlock(lock); }
+static void flac_q_cond_init(flac_q_cond_t *cond) { pthread_cond_init(cond, NULL); }
+static void flac_q_cond_destroy(flac_q_cond_t *cond) { pthread_cond_destroy(cond); }
+static void flac_q_cond_wait(flac_q_cond_t *cond, flac_q_lock_t *lock) { pthread_cond_wait(cond, lock); }
+static void flac_q_cond_broadcast(flac_q_cond_t *cond) { pthread_cond_broadcast(cond); }
+static double flac_q_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+#endif
+
+typedef struct flac_out_chunk {
+    struct flac_out_chunk *next;
+    size_t used;
+    unsigned char data[FLAC_WRITER_OUTPUT_CHUNK_BYTES];
+} flac_out_chunk_t;
+
+// Written chunks kept for reuse; the rest are freed as the backlog drains.
+enum { FLAC_OUT_SPARE_CHUNKS = 2 };
+
+typedef struct {
+    flac_q_lock_t lock;
+    flac_q_cond_t work;              // writer thread: a chunk is queued, or stop
+    flac_q_cond_t room;              // encoder: a chunk came back; drain: all written
+    flac_q_thread_t thread;
+    size_t max_chunks;               // allocation limit, at least 2
+    size_t allocated_chunks;         // filling + queued + being written + spare
+    flac_out_chunk_t *head, *tail;   // queued, oldest first
+    flac_out_chunk_t *spare;
+    size_t spare_count;
+    size_t queued_bytes;             // queued + being written
+    bool writing;                    // the writer thread holds a chunk
+    bool stop;
+    int error;                       // first failed write (errno, EIO when unknown)
+    size_t peak_bytes;
+    uint64_t waits;
+    double wait_s;
+    double longest_write_s;
+    // Encoder thread only
+    flac_out_chunk_t *fill;          // chunk being filled
+    uint64_t logical_pos;            // file position as libFLAC sees it
+    bool direct;                     // after the first seek: synchronous writes
+    bool error_reported;
+} flac_out_queue_t;
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(MISRC_THRD_CORE_SET_AFFINITY) && \
+    MISRC_THRD_CORE_SET_AFFINITY && defined(HAVE_FLAC_THREADING) && HAVE_FLAC_THREADING && \
+    defined(FLAC_API_VERSION_CURRENT) && FLAC_API_VERSION_CURRENT >= 14
+#define FLAC_WRITER_SPREAD_WORKERS 1
+#else
+#define FLAC_WRITER_SPREAD_WORKERS 0
+#endif
+
+/* ============================================================================
  * Internal Writer Structure
  * ============================================================================ */
 struct flac_writer {
@@ -326,7 +420,284 @@ struct flac_writer {
     // Conversion buffer for int16->int32
     int32_t *conv_buffer;
     size_t conv_buffer_size;
+
+    // Background output queue (stream mode), NULL = direct writes
+    flac_out_queue_t *outq;
+
+#if FLAC_WRITER_SPREAD_WORKERS
+    // Low-power systems (common/threading.h): libFLAC starts its workers
+    // inside the first process() calls, from the calling thread, and they
+    // inherit its affinity - the fast cluster for a capture writer. Those
+    // calls run on every core so the workers do too.
+    uint64_t spread_until_samples;   // 0 = off
+    cpu_set_t worker_mask;
+#endif
 };
+
+static void flac_out_queue_report_error(flac_writer_t *writer);  // after report_error()
+
+/* ============================================================================
+ * Background output queue (config.async_output_bytes, stream mode)
+ *
+ * The write callback copies libFLAC's output into 8 MB chunks; a thread of
+ * the writer's own writes whole chunks to the file, so a slow or stalling
+ * target delays the queue instead of the encoder (and its verify). tell
+ * returns the logical position. The first seek (libFLAC's metadata update at
+ * finish) drains the queue; from then on this thread writes, still through
+ * the chunk: the update rewrites the seektable one 18-byte point at a time,
+ * 262,144 writes for MISRC's template, which reach the file as one. After a
+ * failed write the rest of the queue is dropped, and the next callback
+ * fails.
+ * ============================================================================ */
+static size_t flac_out_sink_write(flac_writer_t *writer, const void *data, size_t bytes) {
+    return writer->config.sink_write ?
+        writer->config.sink_write(data, 1, bytes, writer->output_file) :
+        fwrite(data, 1, bytes, writer->output_file);
+}
+
+static void flac_out_queue_run(flac_writer_t *writer) {
+    flac_out_queue_t *q = writer->outq;
+    flac_q_lock(&q->lock);
+    for (;;) {
+        while (!q->head && !q->stop) flac_q_cond_wait(&q->work, &q->lock);
+        flac_out_chunk_t *chunk = q->head;
+        if (!chunk) break;  // stop, and everything is written
+        q->head = chunk->next;
+        if (!q->head) q->tail = NULL;
+        q->writing = true;
+        int failed = q->error;
+        flac_q_unlock(&q->lock);
+
+        double start = flac_q_now();
+        int err = 0;
+        if (!failed) {  // after a failure, writing on would leave a gap in the file
+            errno = 0;
+            if (flac_out_sink_write(writer, chunk->data, chunk->used) != chunk->used) {
+                err = errno ? errno : EIO;
+            }
+        }
+        double took = flac_q_now() - start;
+
+        flac_q_lock(&q->lock);
+        q->writing = false;
+        if (took > q->longest_write_s) q->longest_write_s = took;
+        if (err && !q->error) q->error = err;
+        q->queued_bytes -= chunk->used;
+        bool keep = q->spare_count < FLAC_OUT_SPARE_CHUNKS;
+        if (keep) {
+            chunk->next = q->spare;
+            q->spare = chunk;
+            q->spare_count++;
+        } else {
+            q->allocated_chunks--;
+        }
+        flac_q_cond_broadcast(&q->room);
+        if (!keep) {
+            flac_q_unlock(&q->lock);
+            free(chunk);
+            flac_q_lock(&q->lock);
+        }
+    }
+    flac_q_unlock(&q->lock);
+}
+
+#if defined(_WIN32)
+static unsigned __stdcall flac_out_queue_thread(void *arg) {
+    flac_out_queue_run((flac_writer_t *)arg);
+    return 0;
+}
+static bool flac_q_thread_start(flac_q_thread_t *thread, flac_writer_t *writer) {
+    uintptr_t handle = _beginthreadex(NULL, 0, flac_out_queue_thread, writer, 0, NULL);
+    if (!handle) return false;
+    *thread = (HANDLE)handle;
+    return true;
+}
+static void flac_q_thread_join(flac_q_thread_t thread) {
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+}
+#else
+static void *flac_out_queue_thread(void *arg) {
+    flac_out_queue_run((flac_writer_t *)arg);
+    return NULL;
+}
+static bool flac_q_thread_start(flac_q_thread_t *thread, flac_writer_t *writer) {
+    return pthread_create(thread, NULL, flac_out_queue_thread, writer) == 0;
+}
+static void flac_q_thread_join(flac_q_thread_t thread) {
+    pthread_join(thread, NULL);
+}
+#endif
+
+// The encoder's next chunk: a spare, a new one while under the limit, or
+// the next one the writer thread brings back. NULL after a write error.
+static flac_out_chunk_t *flac_out_queue_take(flac_out_queue_t *q) {
+    flac_out_chunk_t *chunk = NULL;
+    bool waited = false;
+    double start = 0.0;
+    flac_q_lock(&q->lock);
+    while (!q->error) {
+        if (q->spare) {
+            chunk = q->spare;
+            q->spare = chunk->next;
+            q->spare_count--;
+            break;
+        }
+        if (q->allocated_chunks < q->max_chunks) {
+            q->allocated_chunks++;
+            flac_q_unlock(&q->lock);
+            chunk = (flac_out_chunk_t *)malloc(sizeof(*chunk));
+            flac_q_lock(&q->lock);
+            if (chunk) break;
+            // Out of memory: keep to the chunks there are.
+            q->allocated_chunks--;
+            q->max_chunks = q->allocated_chunks;
+            if (q->allocated_chunks == 0) q->error = ENOMEM;
+            continue;
+        }
+        if (!waited) {
+            waited = true;
+            q->waits++;
+            start = flac_q_now();
+        }
+        flac_q_cond_wait(&q->room, &q->lock);
+    }
+    if (waited) q->wait_s += flac_q_now() - start;
+    flac_q_unlock(&q->lock);
+    if (chunk) {
+        chunk->next = NULL;
+        chunk->used = 0;
+    }
+    return chunk;
+}
+
+static void flac_out_queue_submit(flac_out_queue_t *q, flac_out_chunk_t *chunk) {
+    flac_q_lock(&q->lock);
+    chunk->next = NULL;
+    if (q->tail) q->tail->next = chunk;
+    else q->head = chunk;
+    q->tail = chunk;
+    q->queued_bytes += chunk->used;
+    if (q->queued_bytes > q->peak_bytes) q->peak_bytes = q->queued_bytes;
+    flac_q_cond_broadcast(&q->work);
+    flac_q_unlock(&q->lock);
+}
+
+static void flac_out_queue_give_back(flac_out_queue_t *q, flac_out_chunk_t *chunk) {
+    flac_q_lock(&q->lock);
+    chunk->next = q->spare;
+    q->spare = chunk;
+    q->spare_count++;
+    flac_q_cond_broadcast(&q->room);
+    flac_q_unlock(&q->lock);
+}
+
+// After the first seek: write the filled part of the chunk on this thread,
+// at the file's current position. Returns the first write error, or 0.
+static int flac_out_direct_flush(flac_writer_t *writer) {
+    flac_out_queue_t *q = writer->outq;
+    int err = 0;
+    if (q->fill && q->fill->used) {
+        size_t used = q->fill->used;
+        q->fill->used = 0;
+        errno = 0;
+        if (flac_out_sink_write(writer, q->fill->data, used) != used) err = errno ? errno : EIO;
+    }
+    flac_q_lock(&q->lock);
+    if (err && !q->error) q->error = err;
+    err = q->error;
+    flac_q_unlock(&q->lock);
+    return err;
+}
+
+static bool flac_out_queue_write(flac_writer_t *writer, const FLAC__byte *data, size_t bytes) {
+    flac_out_queue_t *q = writer->outq;
+    while (bytes > 0) {
+        if (!q->fill && !(q->fill = flac_out_queue_take(q))) return false;
+        size_t room = FLAC_WRITER_OUTPUT_CHUNK_BYTES - q->fill->used;
+        size_t n = bytes < room ? bytes : room;
+        memcpy(q->fill->data + q->fill->used, data, n);
+        q->fill->used += n;
+        q->logical_pos += n;
+        data += n;
+        bytes -= n;
+        if (q->fill->used == FLAC_WRITER_OUTPUT_CHUNK_BYTES) {
+            if (q->direct) {
+                if (flac_out_direct_flush(writer) != 0) return false;
+            } else {
+                flac_out_queue_submit(q, q->fill);
+                q->fill = NULL;
+            }
+        }
+    }
+    return true;
+}
+
+// Hand over the partly filled chunk and wait until the writer thread has
+// written everything. Returns the first write error, or 0.
+static int flac_out_queue_drain(flac_out_queue_t *q) {
+    if (q->fill) {
+        if (q->fill->used) flac_out_queue_submit(q, q->fill);
+        else flac_out_queue_give_back(q, q->fill);
+        q->fill = NULL;
+    }
+    flac_q_lock(&q->lock);
+    while (q->head || q->writing) flac_q_cond_wait(&q->room, &q->lock);
+    int err = q->error;
+    flac_q_unlock(&q->lock);
+    return err;
+}
+
+// Start before init_stream (libFLAC writes the metadata blocks there). Off,
+// or not possible (a target without tell, no thread): direct writes.
+static void flac_out_queue_start(flac_writer_t *writer) {
+    size_t chunks = writer->config.async_output_bytes / FLAC_WRITER_OUTPUT_CHUNK_BYTES;
+    if (writer->config.async_output_bytes == 0) return;
+    flac_file_off_t pos = writer->config.sink_tell ?
+        (flac_file_off_t)writer->config.sink_tell(writer->output_file) :
+        FLAC_STREAM_FTELL(writer->output_file);
+    if (pos < 0) return;
+    flac_out_queue_t *q = (flac_out_queue_t *)calloc(1, sizeof(*q));
+    if (!q) return;
+    q->max_chunks = chunks < 2 ? 2 : chunks;
+    q->logical_pos = (uint64_t)pos;
+    flac_q_lock_init(&q->lock);
+    flac_q_cond_init(&q->work);
+    flac_q_cond_init(&q->room);
+    writer->outq = q;
+    if (!flac_q_thread_start(&q->thread, writer)) {
+        writer->outq = NULL;
+        flac_q_cond_destroy(&q->room);
+        flac_q_cond_destroy(&q->work);
+        flac_q_lock_destroy(&q->lock);
+        free(q);
+    }
+}
+
+// Write what is queued, end the thread, free the queue. Returns the first
+// write error, or 0.
+static int flac_out_queue_stop(flac_writer_t *writer) {
+    flac_out_queue_t *q = writer->outq;
+    if (!q) return 0;
+    int err = q->direct ? flac_out_direct_flush(writer) : flac_out_queue_drain(q);
+    flac_q_lock(&q->lock);
+    q->stop = true;
+    flac_q_cond_broadcast(&q->work);
+    flac_q_unlock(&q->lock);
+    flac_q_thread_join(q->thread);
+    free(q->fill);
+    while (q->spare) {
+        flac_out_chunk_t *chunk = q->spare;
+        q->spare = chunk->next;
+        free(chunk);
+    }
+    flac_q_cond_destroy(&q->room);
+    flac_q_cond_destroy(&q->work);
+    flac_q_lock_destroy(&q->lock);
+    writer->outq = NULL;
+    free(q);
+    return err;
+}
 
 /* ============================================================================
  * Thread count status strings (for FLAC API v14+)
@@ -367,10 +738,12 @@ static FLAC__StreamEncoderWriteStatus stream_write_callback(
     (void)encoder; (void)samples; (void)current_frame;
     flac_writer_t *writer = (flac_writer_t *)client_data;
 
-    size_t written = writer->config.sink_write ?
-        writer->config.sink_write(buffer, 1, bytes, writer->output_file) :
-        fwrite(buffer, 1, bytes, writer->output_file);
-    if (written != bytes) {
+    if (writer->outq) {
+        if (!flac_out_queue_write(writer, buffer, bytes)) {
+            flac_out_queue_report_error(writer);
+            return FLAC__STREAM_ENCODER_WRITE_STATUS_FATAL_ERROR;
+        }
+    } else if (flac_out_sink_write(writer, buffer, bytes) != bytes) {
         return FLAC__STREAM_ENCODER_WRITE_STATUS_FATAL_ERROR;
     }
 
@@ -395,6 +768,16 @@ static FLAC__StreamEncoderSeekStatus stream_seek_callback(
     if (absolute_byte_offset > flac_stream_max_offset()) {
         return FLAC__STREAM_ENCODER_SEEK_STATUS_ERROR;
     }
+    if (writer->outq) {
+        // The metadata update at finish: everything queued goes first, then
+        // this thread seeks and writes the rewrites itself.
+        int err = writer->outq->direct ? flac_out_direct_flush(writer) : flac_out_queue_drain(writer->outq);
+        writer->outq->direct = true;
+        if (err) {
+            flac_out_queue_report_error(writer);
+            return FLAC__STREAM_ENCODER_SEEK_STATUS_ERROR;
+        }
+    }
     if ((writer->config.sink_seek ?
          writer->config.sink_seek(writer->output_file, (int64_t)absolute_byte_offset, SEEK_SET) :
          FLAC_STREAM_FSEEK(writer->output_file, (flac_file_off_t)absolute_byte_offset, SEEK_SET)) != 0) {
@@ -411,6 +794,14 @@ static FLAC__StreamEncoderTellStatus stream_tell_callback(
 {
     (void)encoder;
     flac_writer_t *writer = (flac_writer_t *)client_data;
+    if (writer->outq && !writer->outq->direct) {
+        *absolute_byte_offset = (FLAC__uint64)writer->outq->logical_pos;
+        return FLAC__STREAM_ENCODER_TELL_STATUS_OK;
+    }
+    if (writer->outq && flac_out_direct_flush(writer) != 0) {
+        flac_out_queue_report_error(writer);
+        return FLAC__STREAM_ENCODER_TELL_STATUS_ERROR;
+    }
     flac_file_off_t pos = writer->config.sink_tell ?
         (flac_file_off_t)writer->config.sink_tell(writer->output_file) :
         FLAC_STREAM_FTELL(writer->output_file);
@@ -432,6 +823,18 @@ static void report_error(flac_writer_t *writer, flac_writer_error_t error, const
     if (writer->config.error_cb) {
         writer->config.error_cb(writer->config.callback_user_data, error, msg);
     }
+}
+
+static void flac_out_queue_report_error(flac_writer_t *writer) {
+    flac_out_queue_t *q = writer->outq;
+    flac_q_lock(&q->lock);
+    int err = q->error;
+    flac_q_unlock(&q->lock);
+    if (!err || q->error_reported) return;
+    q->error_reported = true;
+    char msg[256];
+    snprintf(msg, sizeof(msg), "FLAC output write failed: %s", strerror(err));
+    report_error(writer, FLAC_WRITER_ERR_PROCESS, msg);
 }
 
 #if defined(FLAC_AFFINITY_WINDOWS)
@@ -526,9 +929,24 @@ flac_writer_config_t flac_writer_default_config(void) {
         .seektable_spacing = 1 << 18,  // ~6.5 seconds at 40kHz
         .error_cb = NULL,
         .bytes_cb = NULL,
-        .callback_user_data = NULL
+        .callback_user_data = NULL,
+        .async_output_bytes = 0
     };
     return config;
+}
+
+/* Low-power systems: plan the first process() calls on every core. */
+static void flac_writer_plan_worker_spread(flac_writer_t *writer) {
+#if FLAC_WRITER_SPREAD_WORKERS
+    uint32_t threads = FLAC__stream_encoder_get_num_threads(writer->encoder);
+    if (writer->config.affinity_enabled || threads <= 1) return;  // a user's pin stands
+    if (thrd_flac_worker_mask(&writer->worker_mask) <= 0) return;
+    // One worker starts per frame until all are running; frames are at most
+    // 65535 samples.
+    writer->spread_until_samples = ((uint64_t)threads + 2u) * 65536u;
+#else
+    (void)writer;
+#endif
 }
 
 /* ============================================================================
@@ -723,6 +1141,7 @@ flac_writer_t *flac_writer_create_file(FILE *output_file, const flac_writer_conf
         free(writer);
         return NULL;
     }
+    flac_writer_plan_worker_spread(writer);
 
     FLAC__StreamEncoderInitStatus init_status =
         FLAC__stream_encoder_init_FILE(writer->encoder, output_file, NULL, NULL);
@@ -771,6 +1190,9 @@ flac_writer_t *flac_writer_create_stream(FILE *output_file, const flac_writer_co
         return NULL;
     }
 
+    flac_writer_plan_worker_spread(writer);
+    flac_out_queue_start(writer);
+
     // Use stream mode with seek/tell callbacks so libflac can update
     // STREAMINFO and seektable metadata after encoding completes.
     // This is critical for proper file loading in players like Audacity.
@@ -790,6 +1212,7 @@ flac_writer_t *flac_writer_create_stream(FILE *output_file, const flac_writer_co
                  FLAC__StreamEncoderInitStatusString[init_status]);
         report_error(writer, FLAC_WRITER_ERR_INIT, msg);
         FLAC__stream_encoder_delete(writer->encoder);
+        (void)flac_out_queue_stop(writer);
         if (writer->seektable) FLAC__metadata_object_delete(writer->seektable);
         if (writer->vorbis_comment) FLAC__metadata_object_delete(writer->vorbis_comment);
         if (writer->padding) FLAC__metadata_object_delete(writer->padding);
@@ -814,7 +1237,20 @@ int flac_writer_process(flac_writer_t *writer, const int32_t *samples, uint32_t 
     flac_writer_t *previous_writer = flac_starting_workers;
     flac_starting_workers = writer->affinity.Mask ? writer : NULL;
 #endif
+#if FLAC_WRITER_SPREAD_WORKERS
+    cpu_set_t saved_affinity;
+    bool widened = false;
+    if (writer->samples_written < writer->spread_until_samples &&
+        pthread_getaffinity_np(pthread_self(), sizeof(saved_affinity), &saved_affinity) == 0 &&
+        !CPU_EQUAL(&saved_affinity, &writer->worker_mask)) {
+        widened = pthread_setaffinity_np(pthread_self(), sizeof(writer->worker_mask),
+                                         &writer->worker_mask) == 0;
+    }
+#endif
     FLAC__bool ok = FLAC__stream_encoder_process(writer->encoder, channel_ptrs, num_samples);
+#if FLAC_WRITER_SPREAD_WORKERS
+    if (widened) (void)pthread_setaffinity_np(pthread_self(), sizeof(saved_affinity), &saved_affinity);
+#endif
 #if defined(FLAC_AFFINITY_WINDOWS)
     flac_starting_workers = previous_writer;
     if (writer->affinity.Mask) flac_writer_report_worker_affinity_error(writer);
@@ -886,6 +1322,15 @@ flac_writer_error_t flac_writer_finish(flac_writer_t *writer) {
         result = FLAC_WRITER_ERR_FINISH;
     }
 
+    // Normally already drained by the metadata update's seek.
+    int queue_err = flac_out_queue_stop(writer);
+    if (queue_err && result == FLAC_WRITER_OK) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "FLAC output write failed: %s", strerror(queue_err));
+        report_error(writer, FLAC_WRITER_ERR_FINISH, msg);
+        result = FLAC_WRITER_ERR_FINISH;
+    }
+
     // Cleanup
     if (writer->seektable) FLAC__metadata_object_delete(writer->seektable);
     if (writer->vorbis_comment) FLAC__metadata_object_delete(writer->vorbis_comment);
@@ -906,7 +1351,8 @@ void flac_writer_abort(flac_writer_t *writer) {
     if (writer->seektable) FLAC__metadata_object_delete(writer->seektable);
     if (writer->vorbis_comment) FLAC__metadata_object_delete(writer->vorbis_comment);
     if (writer->padding) FLAC__metadata_object_delete(writer->padding);
-    FLAC__stream_encoder_delete(writer->encoder);
+    FLAC__stream_encoder_delete(writer->encoder);  // no callbacks while deleting
+    (void)flac_out_queue_stop(writer);
     if (writer->conv_buffer) free(writer->conv_buffer);
     free(writer);
 }
@@ -924,6 +1370,21 @@ uint64_t flac_writer_get_samples_written(flac_writer_t *writer) {
 
 uint64_t flac_writer_get_bytes_written(flac_writer_t *writer) {
     return writer ? writer->bytes_written : 0;
+}
+
+void flac_writer_get_output_stats(flac_writer_t *writer, flac_writer_output_stats_t *stats) {
+    if (!stats) return;
+    memset(stats, 0, sizeof(*stats));
+    if (!writer || !writer->outq) return;
+    flac_out_queue_t *q = writer->outq;
+    flac_q_lock(&q->lock);
+    stats->limit_bytes = q->max_chunks * FLAC_WRITER_OUTPUT_CHUNK_BYTES;
+    stats->queued_bytes = q->queued_bytes;
+    stats->peak_bytes = q->peak_bytes;
+    stats->encoder_waits = q->waits;
+    stats->encoder_wait_s = q->wait_s;
+    stats->longest_write_s = q->longest_write_s;
+    flac_q_unlock(&q->lock);
 }
 
 bool flac_writer_available(void) {
@@ -987,6 +1448,10 @@ const char *flac_writer_get_error_string(flac_writer_t *w) {
 
 uint64_t flac_writer_get_samples_written(flac_writer_t *w) { (void)w; return 0; }
 uint64_t flac_writer_get_bytes_written(flac_writer_t *w) { (void)w; return 0; }
+void flac_writer_get_output_stats(flac_writer_t *w, flac_writer_output_stats_t *stats) {
+    (void)w;
+    if (stats) memset(stats, 0, sizeof(*stats));
+}
 bool flac_writer_available(void) { return false; }
 const char *flac_writer_get_flac_version(void) { return "N/A"; }
 bool flac_writer_multithreading_available(void) { return false; }

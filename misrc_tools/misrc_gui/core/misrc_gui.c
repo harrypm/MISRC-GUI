@@ -1465,6 +1465,18 @@ static void gui_panel_settings_apply(gui_app_t *app) {
 
 int main(int argc, char **argv) {
     if (!file_init_utf8_argv(&argc, &argv)) return 1;
+#if MISRC_THRD_CORE_SET_AFFINITY
+    {
+        /* MISRC's own cores (common/threading.h): set before any thread
+         * exists, so every one - capture, writers, preview, render -
+         * inherits it. Low-power systems keep every core instead.
+         * MISRC_CPU_CORES=<n> sizes it, 0 turns it off. */
+        char core_set[640];
+        thrd_set_main_is_ui();
+        (void)thrd_apply_process_core_set(core_set, sizeof(core_set));
+        fprintf(stderr, "[THREAD] %s\n", core_set);
+    }
+#endif
     bool debug_view = false;
     bool show_help = false;
     bool show_version = false;

@@ -827,6 +827,32 @@ static bool record_fixture_count_samples(writer_ctx_t *ctx, const int16_t *input
     return true;
 }
 
+/* FLAC output queue size (2026-12-04): budget/16 on desktops, budget/4 on
+ * low-power systems, 64 MB .. 1 GB, never more than an eighth of the RAM the
+ * budget leaves, never below two chunks. */
+static void check_output_queue_sizing(void) {
+    const uint64_t mb = 1024ull * 1024ull, gb = 1024ull * mb;
+    CHECK(gui_record_output_queue_bytes(4, 64 * gb, false) == 256 * mb);
+    CHECK(gui_record_output_queue_bytes(8, 93 * gb, false) == 512 * mb);   /* the i9 workstation */
+    CHECK(gui_record_output_queue_bytes(1, 64 * gb, false) == 64 * mb);    /* floor */
+    CHECK(gui_record_output_queue_bytes(0, 64 * gb, false) == 256 * mb);   /* 0 = the 4 GB default */
+    CHECK(gui_record_output_queue_bytes(16, 128 * gb, false) == (sizeof(void *) < 8 ? 256 : 1024) * mb);
+    CHECK(gui_record_output_queue_bytes(16, 16 * gb, false) == 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES);
+    CHECK(gui_record_output_queue_bytes(16, 0, false) == (sizeof(void *) < 8 ? 256 : 1024) * mb);
+    /* low-power: a 4 GB RockPro64 at 1 / 2 GB, an 8 GB RK3588 at 4 GB, a 1 GB board */
+    CHECK(gui_record_output_queue_bytes(1, 4 * gb, true) == 256 * mb);
+    CHECK(gui_record_output_queue_bytes(2, 4 * gb, true) == 256 * mb);
+    CHECK(gui_record_output_queue_bytes(4, 8 * gb, true) == 512 * mb);
+    CHECK(gui_record_output_queue_bytes(1, 1 * gb, true) == 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES);
+    /* the GUI's config asks for it; Local Save sinks turn it off */
+    gui_app_t *queue_app = calloc(1, sizeof(*queue_app));  /* large: not on the stack */
+    CHECK(queue_app != NULL);
+    queue_app->settings.memory_budget_gb = 8;
+    flac_writer_config_t config = gui_record_flac_config(queue_app);
+    CHECK(config.async_output_bytes >= 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES);
+    free(queue_app);
+}
+
 static void check_resampler_failure(void) {
     const int16_t input[12] = {0};
     int16_t output[12];
@@ -1302,6 +1328,7 @@ static void check_physical_audio_source_loss(gui_app_t *app) {
 }
 
 int main(void) {
+    check_output_queue_sizing();
     gui_app_t *app = calloc(1, sizeof(*app));
     if (!app) return 1;
     app->settings.auto_names_enabled = true;

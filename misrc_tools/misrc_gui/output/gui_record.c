@@ -110,11 +110,61 @@ static double gui_record_clock(const gui_app_t *app) {
 // separate write, which is round-trip bound on SMB/NFS targets.
 #define GUI_RECORD_OUTPUT_STDIO_BUFFER_BYTES ((size_t)8 * 1024 * 1024)
 
-static void gui_record_set_output_buffer(FILE *fp) {
-    if (fp) {
-        (void)mls_proxy_setvbuf(fp, NULL, _IOFBF, GUI_RECORD_OUTPUT_STDIO_BUFFER_BYTES);
+// The buffer is passed in: glibc ignores the size when setvbuf() gets NULL
+// and keeps st_blksize (4 KB), so the 8 MB request never took effect on
+// Linux (2026-12-04: 22,383 write() calls of 4096 bytes in 2 s of channel
+// A). One buffer per channel, allocated once and kept: a file using it is
+// closed before the next recording can start (gui_record_is_finalizing).
+static char *s_output_stdio_buffer[2];
+
+static void gui_record_set_output_buffer(FILE *fp, int channel) {
+    if (!fp || channel < 0 || channel > 1) return;
+    if (!s_output_stdio_buffer[channel]) {
+        s_output_stdio_buffer[channel] = (char *)malloc(GUI_RECORD_OUTPUT_STDIO_BUFFER_BYTES);
     }
+    (void)mls_proxy_setvbuf(fp, s_output_stdio_buffer[channel], _IOFBF,
+                            GUI_RECORD_OUTPUT_STDIO_BUFFER_BYTES);
 }
+
+#if LIBFLAC_ENABLED == 1
+// FLAC output queue per channel (flac_writer_config_t.async_output_bytes): the
+// encoder hands its output to a writer thread, so a slow or stalling target
+// (ntfs-3g, SMB, USB disks, SD cards) no longer stalls encoding and verify.
+// The queue takes memory only while the target is behind, so the ceiling is
+// generous: desktops budget/16, low-power systems (boards with slower,
+// stallier storage) budget/4; at least 64 MB and at most 1 GB (256 MB on
+// 32-bit); never more than an eighth of the RAM the buffer budget leaves
+// (both channels together a quarter), and never below two 8 MB chunks.
+// Budget 4 GB -> 256 MB, 8 GB -> 512 MB; a 4 GB board at 1 GB -> 256 MB.
+static size_t gui_record_output_queue_bytes(uint32_t budget_gb, uint64_t ram_bytes, bool low_power) {
+    const uint64_t mb = 1024ull * 1024ull;
+    if (budget_gb == 0) budget_gb = 4;  // as bufmgr_init_for_budget
+    if (budget_gb > 16) budget_gb = 16;
+    uint64_t budget = (uint64_t)budget_gb * 1024ull * mb;
+    uint64_t bytes = low_power ? budget / 4 : budget / 16;
+    uint64_t most = sizeof(void *) < 8 ? 256 * mb : 1024 * mb;
+    if (bytes < 64 * mb) bytes = 64 * mb;
+    if (bytes > most) bytes = most;
+    if (ram_bytes > 0) {
+        uint64_t spare = ram_bytes > budget ? (ram_bytes - budget) / 8 : 0;
+        if (bytes > spare) bytes = spare;
+    }
+    if (bytes < 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES) bytes = 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES;
+    return (size_t)bytes;
+}
+
+static uint64_t gui_record_physical_ram_bytes(void) {
+#if defined(_WIN32) || defined(_WIN64)
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? (uint64_t)status.ullTotalPhys : 0;
+#else
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long page_size = sysconf(_SC_PAGESIZE);
+    return (pages > 0 && page_size > 0) ? (uint64_t)pages * (uint64_t)page_size : 0;
+#endif
+}
+#endif
 
 // Format file size into human-readable string
 static void format_file_size_u64(uint64_t size, char *buf, size_t buf_size) {
@@ -3061,7 +3111,32 @@ static flac_writer_config_t gui_record_flac_config(const gui_app_t *app) {
     config.enable_seektable = true;
     config.error_cb = gui_flac_error_callback;
     config.bytes_cb = gui_flac_bytes_callback;
+    // M-Client Local Save sinks turn it off again (they write directly).
+    config.async_output_bytes = gui_record_output_queue_bytes(
+        app->settings.memory_budget_gb, gui_record_physical_ram_bytes(), thrd_system_is_low_power() != 0);
     return config;
+}
+
+static void gui_record_log_output_queue(const char *when, char channel, flac_writer_t *writer) {
+    if (!writer) return;
+    flac_writer_output_stats_t stats;
+    flac_writer_get_output_stats(writer, &stats);
+    const double mb = 1024.0 * 1024.0;
+    if (stats.limit_bytes == 0) {
+        gui_record_log_writef("INFO", "Channel %c FLAC output: direct writes (no queue)", channel);
+    } else if (!strcmp(when, "start")) {
+        gui_record_log_writef("INFO", "Channel %c FLAC output queue: up to %.0f MB (%s system)",
+                              channel, (double)stats.limit_bytes / mb,
+                              thrd_system_is_low_power() ? "low-power" : "desktop");
+    } else {
+        // The encoder waiting means the target fell behind by a whole queue.
+        gui_record_log_writef(stats.encoder_waits ? "WARN" : "INFO",
+                              "Channel %c FLAC output queue: peak %.0f of %.0f MB, encoder waited %.1f s "
+                              "(%llu times), longest write %.2f s",
+                              channel, (double)stats.peak_bytes / mb, (double)stats.limit_bytes / mb,
+                              stats.encoder_wait_s, (unsigned long long)stats.encoder_waits,
+                              stats.longest_write_s);
+    }
 }
 #endif
 
@@ -3078,7 +3153,7 @@ static int gui_record_start_rtlsdr_hifi(gui_app_t *app, const gui_record_output_
         gui_app_set_status(app, "Failed to open Hi-Fi RF output file");
         goto fail;
     }
-    gui_record_set_output_buffer(s_file_a);
+    gui_record_set_output_buffer(s_file_a, 0);
     s_ctx_a = (writer_ctx_t){
         .bufmgr = &app->buffers, .buf_id = BUF_RECORD_A, .file = s_file_a,
         .channel = 0, .rtl_converter = converter, .app = app
@@ -3099,6 +3174,7 @@ static int gui_record_start_rtlsdr_hifi(gui_app_t *app, const gui_record_output_
             goto fail;
         }
         s_ctx_a.writer = s_flac_writer_a;
+        gui_record_log_output_queue("start", 'A', s_flac_writer_a);
         s_record_sample_rate_a = config.sample_rate;
     }
 #endif
@@ -3285,8 +3361,8 @@ static int gui_record_start_confirmed(gui_app_t *app,
         // Open FLAC files (respect per-channel enable)
         s_file_a = record_a ? file_open_utf8(path_a, mode_a) : NULL;
         s_file_b = record_b ? file_open_utf8(path_b, mode_b) : NULL;
-        gui_record_set_output_buffer(s_file_a);
-        gui_record_set_output_buffer(s_file_b);
+        gui_record_set_output_buffer(s_file_a, 0);
+        gui_record_set_output_buffer(s_file_b, 1);
 
         if ((record_a && !s_file_a) || (record_b && !s_file_b)) {
             gui_app_set_status(app, "Failed to open output files");
@@ -3380,6 +3456,7 @@ static int gui_record_start_confirmed(gui_app_t *app,
                 config_a.sink_write=mls_proxy_write;
                 config_a.sink_seek=mls_proxy_seek;
                 config_a.sink_tell=mls_proxy_tell;
+                config_a.async_output_bytes=0;
             }
             s_flac_writer_a = flac_writer_create_stream(s_file_a, &config_a);
             if (!s_flac_writer_a) {
@@ -3395,6 +3472,7 @@ static int gui_record_start_confirmed(gui_app_t *app,
                 return RECORD_ERROR;
             }
             s_ctx_a.writer = s_flac_writer_a;
+            gui_record_log_output_queue("start", 'A', s_flac_writer_a);
         } else {
             s_flac_writer_a = NULL;
             s_ctx_a.writer = NULL;
@@ -3408,6 +3486,7 @@ static int gui_record_start_confirmed(gui_app_t *app,
                 config_b.sink_write=mls_proxy_write;
                 config_b.sink_seek=mls_proxy_seek;
                 config_b.sink_tell=mls_proxy_tell;
+                config_b.async_output_bytes=0;
             }
             s_flac_writer_b = flac_writer_create_stream(s_file_b, &config_b);
             if (!s_flac_writer_b) {
@@ -3424,6 +3503,7 @@ static int gui_record_start_confirmed(gui_app_t *app,
                 return RECORD_ERROR;
             }
             s_ctx_b.writer = s_flac_writer_b;
+            gui_record_log_output_queue("start", 'B', s_flac_writer_b);
         } else {
             s_flac_writer_b = NULL;
             s_ctx_b.writer = NULL;
@@ -3515,8 +3595,8 @@ static int gui_record_start_confirmed(gui_app_t *app,
         // RAW recording (respect per-channel enable)
         s_file_a = app->settings.capture_a ? file_open_utf8(path_a, mode_a) : NULL;
         s_file_b = app->settings.capture_b ? file_open_utf8(path_b, mode_b) : NULL;
-        gui_record_set_output_buffer(s_file_a);
-        gui_record_set_output_buffer(s_file_b);
+        gui_record_set_output_buffer(s_file_a, 0);
+        gui_record_set_output_buffer(s_file_b, 1);
 
         if ((app->settings.capture_a && !s_file_a) || (app->settings.capture_b && !s_file_b)) {
             gui_app_set_status(app, "Failed to open output files");
@@ -3766,12 +3846,14 @@ static void gui_record_finalize_stop_sync(gui_app_t *app, double stop_request_ti
     uint64_t flac_samples_a = 0, flac_samples_b = 0;
     if (flac_a) {
         flac_samples_a = flac_writer_get_samples_written(s_flac_writer_a);
+        gui_record_log_output_queue("stop", 'A', s_flac_writer_a);
         if (flac_writer_finish(s_flac_writer_a) != FLAC_WRITER_OK)
             atomic_store(&s_record_write_error[0], true);
         s_flac_writer_a = NULL;
     }
     if (flac_b) {
         flac_samples_b = flac_writer_get_samples_written(s_flac_writer_b);
+        gui_record_log_output_queue("stop", 'B', s_flac_writer_b);
         if (flac_writer_finish(s_flac_writer_b) != FLAC_WRITER_OK)
             atomic_store(&s_record_write_error[1], true);
         s_flac_writer_b = NULL;
