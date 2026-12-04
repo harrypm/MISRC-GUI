@@ -10350,8 +10350,16 @@ static void cvbs_vtable_render(void *state, gui_app_t *app, int channel,
             at = (cue / rate) * GUI_RF_DECODE_RATE_HZ + (cue % rate) * GUI_RF_DECODE_RATE_HZ / rate;
             const bool ntsc = gui_rf_profile_format(gui_vhs_fm_get_profile(&panel->vhs_fm.decoder)) == GUI_RF_NTSC;
             frame = ntsc ? GUI_RF_DECODE_RATE_HZ / 30000u * 1001u : GUI_RF_DECODE_RATE_HZ / 25u;
-            if (panel->active_plugin == VIDEO_PLUGIN_VHS_FM &&
-                gui_vhs_fm_has_step(&panel->vhs_fm.decoder, at, frame)) ready = true;
+            if (panel->active_plugin == VIDEO_PLUGIN_VHS_FM) {
+                // Ready: the playhead's picture is kept, or (not kept) the
+                // decoder has been fed past the playhead and has decoded it
+                // all, so the live picture is the playhead's. A step forward
+                // has no hold: without this the Spectro showed its window
+                // before the frame was decoded.
+                const bool caught_up = atomic_load(&s_rf_decode_state[channel]) != 2 &&
+                                       atomic_load(&s_rf_fed_end[channel]) > cue;
+                ready = gui_vhs_fm_has_step(&panel->vhs_fm.decoder, at, frame) || (!hold && caught_up);
+            }
         }
         present = gui_step_sync_present(&app->step_sync, channel, panel, cue, ready);
     }
