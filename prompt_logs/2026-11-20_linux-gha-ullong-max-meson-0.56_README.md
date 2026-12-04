@@ -97,13 +97,30 @@ Repo: `/home/harry/MISRC-GUI` (branch `main`, HEAD `f7649a7` after pull, was `cc
 - No user-interactable element changed (pure build fix) — real-world GUI
   confirmation not applicable.
 
+## Round 2 (2026-11-20 ~17:00): commit, push, CI verified green
+
+- User: "commit push and test".
+- Commit `1071f9c` — the fix (misrc_gui.c limits.h + meson_version >=0.56),
+  with Co-Authored-By attribution. Commit `90b809d` — this prompt log.
+  Pushed `f7649a7..90b809d` to `origin/main`. The pre-existing unstaged edit
+  to the 2026-11-09 prompt log was deliberately left out of both commits.
+- GitHub Actions run **44778945001** (push to main) completed with
+  **conclusion=success**:
+  - `Linux AppImage build (x86_64)` ✓ 2m45s (was FAIL in 44455004033)
+  - `Linux AppImage build (arm64)` ✓ 2m27s (was FAIL in 44455004033)
+  - `linux-zip-x86_64` / `linux-zip-arm64` artifacts uploaded
+  - All other jobs green (Windows x86_64/arm64 EXE, macOS x86_64/arm64/
+    universal, Android APK, all guard jobs, codec smoke, release link check)
+  - `Publish release assets` skipped, same as prior successful runs (tag-gated)
+- Round 2 logged; FUTO AI Notebook copy re-synced. This Round 2 log update is
+  itself uncommitted (left for user decision — every push to main triggers a
+  full CI run).
+
 ## Not done / boundaries
 
-- **Not committed / not pushed** — awaiting user confirmation. CI only goes
-  green once this lands on `origin/main`.
 - Restore point zip not created yet (per rule, created when the user confirms
-  the fix is fully working; the GitHub Actions run must be re-checked after
-  push regardless).
+  the fix is fully working).
 - Pre-existing unstaged edit to
   `prompt_logs/2026-11-09_docs-folder-hard-rule_decoder-modes_README.md`
   left untouched.
+- This Round 2 prompt-log update is uncommitted (see above).

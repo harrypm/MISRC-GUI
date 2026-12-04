@@ -97,12 +97,17 @@ Repo: `/home/harry/MISRC-GUI` (branch `main`, up-to-date with `origin/main`, HEA
   LaserDisc audio/digital chains, VHS Hi-Fi audio decoder, new selector
   layout, revised not-implemented list, PR #24 provenance note) so it was
   not pushed stale.
-- Committed the doc refresh separately, pushed, then watched the GitHub
-  Actions run to green per the CI gate rule.
+- Committed the doc refresh separately and pushed `e3f1ca3..cc29066`
+  (3 commits: 3ae127c prompt log, 51c85eb docs HARD rule, cc29066 decoder
+  doc refresh).
+- GitHub Actions run **42557846030** (Build and release binary, push to main)
+  completed with **conclusion=success** — the push is green per the CI gate
+  rule. Local `--static-only` guards: 46/46 PASS pre-push on the rebased tree.
 
 ## Not done / boundaries
 
-- No commit or push (not requested). Restore point/zip not created (no
-  "fully working/fixed" user confirmation yet — documentation-only change).
+- Commit and push DONE in Round 2 (see above; CI green). Restore point/zip
+  not created (no "fully working/fixed" user confirmation yet — documentation-
+  only change).
 - Real-world GUI confirmation not applicable (no user-interactable element
   changed; docs + guard only).
