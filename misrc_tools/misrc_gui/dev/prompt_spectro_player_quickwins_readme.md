@@ -385,6 +385,30 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
 - **harrypm, by eye on Tape_04:** "Just back mode on field view is an issue everything else looks good".
   Signed off: dropouts line up with the Split view, the Horizontal paused layout, frame steps both ways,
   forward field steps. Still open: back steps at the 1-field span.
+- **Restore point:** `restore_points/2026-12-04_spectro-video-split-aligned-good_432eb3c.zip`
+
+#### Follow-up: Field view back steps (same day, user-verified)
+
+- **Input (harrypm):** asked which view: "Video view: single field"; a back tap "Jumps back and forth".
+- **Cause:** the RF Preview's Field view picks the top or bottom block from `last_field_parity`, the
+  decoder's newest field. Paused, `gui_vhs_fm_take_step` runs every drawn frame and copied the worker's
+  live stats with the kept picture, so the parity was the field the decoder had reached since. A back
+  step's lead-in decodes 0.2 s, and that parity flips every field, so the same kept picture swapped
+  blocks. Frame and Split views do not read it.
+- **Changes:**
+  - Each kept picture stores the parity of its newest field (`rf_ld_frame_t.newest_parity`, from the
+    decode status at publish); `gui_rf_preview_worker_take_step_frame` returns it in place of the live one.
+  - `gui_vhs_fm_take_step`: a playhead in the older half of the kept picture shows the other parity, so
+    Field view shows the field the playhead is in (the Spectro's 1-field window).
+- **Test:** `gui_rf_preview_worker`: the mock decoder marks each picture's newest field; a kept picture
+  keeps its own after the decoder has moved on.
+- **harrypm, in the GUI (Field view, Spectro 1 field, Tape_04 at 01:41:33):** "Fixed!"
+- **Open question, not changed:** with the Spectro at 1 frame a tap is a frame, so Field view shows the
+  same parity each tap. Whether Field view should make a tap one field needs harrypm's sign-off
+  (hard rule 0).
+- **Not ours:** `gui_capture_watchdog_test` does not link (`test/gui_playback_audio_stub.c` defines
+  `gui_app_start_capture` / `gui_app_stop_capture`, also compiled in from `gui_capture.c`; since
+  `14ab280`).
 
 ## Verification
 

@@ -127,6 +127,7 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
     d->status.reject_parity++;
     d->status.color_losses++;
     snprintf(d->status.reason, sizeof(d->status.reason), "Test frame");
+    d->status.last_field_parity = (int)samples[0] & 1;   /* the picture's newest field, by marker */
     uint8_t rgba[8 * 6 * 4];
     int height = d->format == GUI_RF_PAL ? 6 : 4;
     /* Different values on alternating rows catch accidental bob/copy tearing. */
@@ -475,6 +476,12 @@ static void test_step_history(uint8_t *frame) {
     check(gui_rf_preview_worker_take_step_frame(w, end[2] - 1, reach, 0, 0, frame, capacity, &generation,
                                                 NULL, NULL, &stats, &copied) && copied && frame[0] == 43,
           "a re-decode does not replace the picture kept first");
+    gui_rf_preview_worker_get_stats(w, &stats);
+    check(stats.decode.last_field_parity == 0 &&
+          gui_rf_preview_worker_take_step_frame(w, end[2] - 1, reach, 0, 0, frame, capacity, &generation,
+                                                NULL, NULL, &stats, &copied) &&
+          stats.decode.last_field_parity == 1,
+          "a kept picture carries its own newest field, not the field the decoder reached since");
     check(!gui_rf_preview_worker_has_step_frame(w, end[1] - period / 2, reach, 0, 0),
           "the re-decode's own first pictures are not kept either");
     check(gui_rf_preview_worker_take_step_frame(w, end[5] - 1, reach, 0, 0, frame, capacity, &generation,

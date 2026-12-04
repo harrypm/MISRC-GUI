@@ -228,6 +228,12 @@ bool gui_vhs_fm_take_step(vhs_fm_decoder_t *decoder, uint64_t sample, uint64_t f
                           RF_RGBA_BYTES, &decoder->generation, &decoder->width, &decoder->height,
                           &decoder->stats, &copied);
     if (copied) decoder->texture_dirty = true;
+    // Field view shows the field the playhead is in (the Spectro's 1-field
+    // window): the kept picture's newest field ends at its end, so a
+    // playhead in the older half shows the other parity.
+    const uint64_t end = decoder->stats.frame_end_sample;
+    if (kept && end > sample && end - sample > frame / 2)
+        decoder->stats.decode.last_field_parity ^= 1;
     return kept;
 }
 // Draw one stats line, truncating with "..." when it is wider than the

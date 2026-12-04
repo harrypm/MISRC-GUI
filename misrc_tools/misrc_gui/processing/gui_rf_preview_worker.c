@@ -83,6 +83,7 @@ typedef struct {
 typedef struct {
     uint64_t generation, end_sample;
     int width, height;
+    int newest_parity;   /* kept step pictures: the parity of the field that ends at end_sample */
 } rf_ld_frame_t;
 
 struct gui_rf_preview_worker {
@@ -752,7 +753,7 @@ static uint8_t *rf_ld_frame_destination(gui_rf_preview_worker_t *w, size_t bytes
         w->ld_frame_stride = bytes;
     }
     unsigned next = w->ld_frame_next;
-    w->ld_frames[next] = (rf_ld_frame_t){w->generation, end_sample, width, height};
+    w->ld_frames[next] = (rf_ld_frame_t){w->generation, end_sample, width, height, 0};
     w->ld_frame_next = (next + 1u) % RF_LD_HISTORY_FRAMES;
     if (w->ld_frame_count < RF_LD_HISTORY_FRAMES) ++w->ld_frame_count;
     return w->ld_frame_pixels + next * w->ld_frame_stride;
@@ -764,7 +765,7 @@ static uint8_t *rf_ld_frame_destination(gui_rf_preview_worker_t *w, size_t bytes
  * out. Allocation failure, or a change of the output controls or geometry,
  * starts the history afresh. */
 static void rf_step_history_store(gui_rf_preview_worker_t *w, const uint8_t *rgba, size_t bytes,
-                                  uint64_t end_sample, int width, int height) {
+                                  uint64_t end_sample, int width, int height, int newest_parity) {
     if (w->step_control != w->applied_control || bytes > w->step_stride) {
         w->step_count = w->step_next = 0;
         w->step_control = w->applied_control;
@@ -783,7 +784,7 @@ static void rf_step_history_store(gui_rf_preview_worker_t *w, const uint8_t *rgb
     unsigned slot = w->step_next;
     w->step_next = (slot + 1u) % RF_STEP_HISTORY_FRAMES;
     if (w->step_count < RF_STEP_HISTORY_FRAMES) ++w->step_count;
-    w->step_frames[slot] = (rf_ld_frame_t){w->generation, end_sample, width, height};
+    w->step_frames[slot] = (rf_ld_frame_t){w->generation, end_sample, width, height, newest_parity};
     memcpy(w->step_pixels + slot * w->step_stride, rgba, bytes);
 }
 
@@ -823,7 +824,7 @@ static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
          * nothing else. The live frame stays the playhead's. */
         if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed) &&
             w->frames_since_reset >= RF_STEP_SETTLE_FRAMES)
-            rf_step_history_store(w, rgba, bytes, end_sample, width, height);
+            rf_step_history_store(w, rgba, bytes, end_sample, width, height, status->last_field_parity);
         if (w->frames_since_reset < UINT_MAX) ++w->frames_since_reset;
         rf_mutex_unlock(&w->frame_mutex);
         w->work_since_frame_us = 0;
@@ -844,7 +845,7 @@ static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
     memcpy(destination, rgba, bytes);
     if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed) &&
         w->frames_since_reset >= RF_STEP_SETTLE_FRAMES)
-        rf_step_history_store(w, rgba, bytes, end_sample, width, height);
+        rf_step_history_store(w, rgba, bytes, end_sample, width, height, status->last_field_parity);
     if (w->frames_since_reset < UINT_MAX) ++w->frames_since_reset;
     w->frame_width = width;
     w->frame_height = height;
@@ -1996,7 +1997,7 @@ static bool rf_take_frame(gui_rf_preview_worker_t *w, uint8_t *rgba,
     rf_mutex_lock(&w->frame_mutex);
     rf_refresh_interval(w, rf_now_us(w));
     rf_ld_frame_t frame = {w->stats.generation, w->stats.frame_end_sample,
-                          w->frame_width, w->frame_height};
+                          w->frame_width, w->frame_height, 0};
     bool paused = (atomic_load_explicit(&w->pause_control, memory_order_acquire) & 1u) != 0;
     if (w->frame_valid &&
         w->frame_control == atomic_load_explicit(&w->control, memory_order_acquire) &&
@@ -2135,6 +2136,11 @@ bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *w, uint64_t 
             rf_copy_stats(w, stats);
             stats->generation = frame.generation;
             stats->frame_end_sample = frame.end_sample;
+            /* The kept picture's own newest field, not the field the decoder
+             * reached since (a step's lead-in flips it every field, and the
+             * Video's Field view picked its block from it: harrypm 2026-12-04,
+             * Field view back steps "Jumps back and forth"). */
+            stats->decode.last_field_parity = frame.newest_parity;
         }
     }
     rf_mutex_unlock(&w->frame_mutex);

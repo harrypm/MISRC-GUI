@@ -1253,7 +1253,8 @@ static bool gui_parse_seek_arg(const char *arg) {
 // Applies --seek once every channel it names has its file open.
 static void gui_apply_seek_arg(gui_app_t *app) {
     if (s_seek_arg_s < 0.0 || !app->is_capturing || !gui_playback_is_running(app)) return;
-    playback_file_info_t info[2] = {{0}};
+    playback_file_info_t info[2];
+    memset(info, 0, sizeof(info));
     bool have[2] = {false, false};
     for (int ch = 0; ch < 2; ch++) {
         const char *path = ch ? app->settings.playback_file_b : app->settings.playback_file_a;
