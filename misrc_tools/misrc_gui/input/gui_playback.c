@@ -4737,8 +4737,14 @@ static void gui_playback_classify_job(playback_load_job_t *job) {
 // queued: a held key (a step every 150 ms) keeps stepping without it, since
 // each step would cut the look-ahead short and cost a seek instead of a hop.
 #define PLAYBACK_STEP_AHEAD_IDLE_MS 250
+// A step feeds the RF Preview this far past the playhead, so the frame that
+// holds the playhead is complete: the Video panel shows that frame, the one
+// the Spectro's window is in (harrypm 2026-12-04: "The lines should match up
+// with dropouts"). One PAL frame (40 ms) plus the next field's sync.
+#define PLAYBACK_STEP_TAIL_SECONDS 0.045
 static bool (*s_decode_busy_query)(int channel, uint64_t epoch, uint64_t through_sample);
 static uint64_t (*s_step_ahead_query)(int channel, uint64_t cue_sample, uint32_t rate_hz);
+static bool (*s_rf_preview_query)(int channel);
 
 #if LIBFLAC_ENABLED == 1
 // libFLAC seek synchronously supplies the exact target slice to write_cb.
@@ -4961,7 +4967,32 @@ static int playback_thread_func(void *ctx_ptr) {
     pace_timer = CreateWaitableTimerEx(NULL,NULL,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
 #endif
 
+    bool pause_was[2] = {true, true};
+    bool rf_was[2] = {false, false};
     while (atomic_load(&ctx->running)) {
+        // Paused from Play with an RF Preview on the channel: re-read the
+        // playhead as a step (lead-in + tail), so the paused picture is the
+        // frame the playhead is in, as the Spectro's window (harrypm
+        // 2026-12-04: "The lines should match up with dropouts"); the live
+        // picture runs ~0.25 s behind the reader.
+        // Also when an RF Preview appears on a paused channel (a panel switched
+        // to it, or opened paused at a --seek): it was not fed the paused
+        // read and would stay empty until the next step.
+        for (int c = 0; c < 2; c++) {
+            const bool now_paused = gui_playback_transport_paused(ctx, c);
+            const bool rf_now = s_rf_preview_query && s_rf_preview_query(c);
+            if (now_paused && rf_now && (!pause_was[c] || !rf_was[c]) &&
+                atomic_load(&ctx->channel_total_samples[c]) > 0 &&
+                atomic_load(&ctx->pending_seek[c]) == PLAYBACK_NO_SEEK &&
+                atomic_load(&ctx->pending_step[c]) == PLAYBACK_NO_SEEK) {
+                uint64_t here = atomic_load(&ctx->cue_sample[c]);
+                if (here == PLAYBACK_NO_SEEK || !pause_was[c])
+                    here = c ? atomic_load(&ctx->current_sample_b) : atomic_load(&ctx->current_sample_a);
+                atomic_store(&ctx->pending_step[c], here);
+            }
+            pause_was[c] = now_paused;
+            rf_was[c] = rf_now;
+        }
         // Seek while paused previews a preroll. Play always starts at its exact target.
         uint64_t requested_a = atomic_exchange(&ctx->pending_seek[0], PLAYBACK_NO_SEEK);
         bool paused_a = gui_playback_transport_paused(ctx, 0);
@@ -4976,8 +5007,13 @@ static int playback_thread_func(void *ctx_ptr) {
             if (step != PLAYBACK_NO_SEEK && requested_a == PLAYBACK_NO_SEEK) {
                 const uint64_t at = atomic_load(&ctx->current_sample_a);
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[0]);
-                if (paused_a && step > at && step - at <= hop && !ctx->seek_recovery_failed[0] &&
-                    !ctx->ahead_dirty[0]) {
+                const uint64_t tail = (uint64_t)(PLAYBACK_STEP_TAIL_SECONDS * ctx->channel_rate_hz[0]);
+                // The last step's tail may already be past the new playhead:
+                // the decoder has those samples, the preroll runs on from there.
+                if (paused_a && step > ctx->backfill_target_a && step + tail > at && step + tail - at <= hop + tail &&
+                    !ctx->seek_recovery_failed[0] && !ctx->ahead_dirty[0]) {
+                    const uint64_t total = atomic_load(&ctx->channel_total_samples[0]);
+                    ctx->backfill_ahead[0] = total && step + tail >= total ? 0 : tail;
                     ctx->backfill_active_a = ctx->backfill_resume_a = true;
                     ctx->step_feed[0] = true;
                     ctx->ahead_want[0] = true;
@@ -5042,7 +5078,11 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_target_a = target;
             atomic_store(&ctx->step_lead_in[0], paused && step_a);
             ctx->step_feed[0] = paused && step_a;
-            ctx->backfill_ahead[0] = 0;
+            // Any paused seek (a step, a click on the timeline, --seek): its
+            // picture is the frame the playhead is in, as the Spectro's window.
+            ctx->backfill_ahead[0] = paused
+                ? (uint64_t)(PLAYBACK_STEP_TAIL_SECONDS * ctx->channel_rate_hz[0]) : 0;
+            if (total_a && target + ctx->backfill_ahead[0] >= total_a) ctx->backfill_ahead[0] = 0;
             ctx->ahead_feed[0] = ctx->ahead_dirty[0] = false;
             ctx->ahead_want[0] = paused && step_a;
             ctx->ahead_idle_since_ms[0] = 0;
@@ -5072,8 +5112,13 @@ static int playback_thread_func(void *ctx_ptr) {
             if (step != PLAYBACK_NO_SEEK && requested_b == PLAYBACK_NO_SEEK) {
                 const uint64_t at = atomic_load(&ctx->current_sample_b);
                 const uint64_t hop = (uint64_t)(PLAYBACK_STEP_FORWARD_MAX_SECONDS * ctx->channel_rate_hz[1]);
-                if (paused_b && step > at && step - at <= hop && !ctx->seek_recovery_failed[1] &&
-                    !ctx->ahead_dirty[1]) {
+                const uint64_t tail = (uint64_t)(PLAYBACK_STEP_TAIL_SECONDS * ctx->channel_rate_hz[1]);
+                // The last step's tail may already be past the new playhead:
+                // the decoder has those samples, the preroll runs on from there.
+                if (paused_b && step > ctx->backfill_target_b && step + tail > at && step + tail - at <= hop + tail &&
+                    !ctx->seek_recovery_failed[1] && !ctx->ahead_dirty[1]) {
+                    const uint64_t total = atomic_load(&ctx->channel_total_samples[1]);
+                    ctx->backfill_ahead[1] = total && step + tail >= total ? 0 : tail;
                     ctx->backfill_active_b = ctx->backfill_resume_b = true;
                     ctx->step_feed[1] = true;
                     ctx->ahead_want[1] = true;
@@ -5135,7 +5180,11 @@ static int playback_thread_func(void *ctx_ptr) {
             ctx->backfill_target_b = target;
             atomic_store(&ctx->step_lead_in[1], paused && step_b);
             ctx->step_feed[1] = paused && step_b;
-            ctx->backfill_ahead[1] = 0;
+            // Any paused seek (a step, a click on the timeline, --seek): its
+            // picture is the frame the playhead is in, as the Spectro's window.
+            ctx->backfill_ahead[1] = paused
+                ? (uint64_t)(PLAYBACK_STEP_TAIL_SECONDS * ctx->channel_rate_hz[1]) : 0;
+            if (total_b && target + ctx->backfill_ahead[1] >= total_b) ctx->backfill_ahead[1] = 0;
             ctx->ahead_feed[1] = ctx->ahead_dirty[1] = false;
             ctx->ahead_want[1] = paused && step_b;
             ctx->ahead_idle_since_ms[1] = 0;
@@ -6891,6 +6940,10 @@ void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoc
 
 void gui_playback_set_step_ahead_query(uint64_t (*query)(int channel, uint64_t cue_sample, uint32_t rate_hz)) {
     s_step_ahead_query = query;
+}
+
+void gui_playback_set_rf_preview_query(bool (*query)(int channel)) {
+    s_rf_preview_query = query;
 }
 
 void gui_playback_refresh_channel(gui_app_t *app, int channel) {

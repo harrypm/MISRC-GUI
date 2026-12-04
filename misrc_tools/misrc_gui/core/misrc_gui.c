@@ -224,6 +224,11 @@ static void print_usage(const char *program_name) {
             "           Field = the newest field stretched; the View button).\n"
             "--wave <key=value,...>  launch state of Waveform panels: zoom=<1..128>\n"
             "           (samples per pixel), lock=line|hs (paused player-mode Lock).\n"
+            "--seek [a:|b:]<time>  player mode: move the playhead to <time> once\n"
+            "           playback runs; <time> = hh:mm:ss[.fff], mm:ss or seconds\n"
+            "           (the playback row's timecode). a: / b: = that channel only,\n"
+            "           else every playing channel. With --auto-pause 0 it opens\n"
+            "           paused there.\n"
             "--auto-pause <seconds>  pause playback once, that long after it starts\n"
             "           (the transport Pause; for paused-view automation).\n"
             "--markers <a|b>:in=<samples>,out=<samples>,menu=open|closed\n"
@@ -958,6 +963,27 @@ static double gui_field_step_seconds(const gui_app_t *app) {
     return lines == 525 ? 1001.0 / 60000.0 : 1.0 / 50.0;
 }
 
+// Fields one tap moves (harrypm 2026-12-04: "1 frames 2 parts 1 field 1
+// part" - at the Spectro's 1-frame span a tap took two presses to move the
+// Spectro and the video): a Spectro at a frame span makes a tap one frame,
+// at the 1-field span one field. Channel A's panels first, then B; no
+// Spectro (or a span in seconds) keeps the signed-off field tap.
+static int gui_field_step_tap_fields(const gui_app_t *app) {
+    const channel_panel_config_t *cfgs[2] = { &app->panel_config_a, &app->panel_config_b };
+    for (int c = 0; c < 2; c++) {
+        const channel_panel_config_t *cfg = cfgs[c];
+        const void *spectro[2] = {
+            cfg->left_view == PANEL_VIEW_SPECTROGRAPH ? cfg->left_state : NULL,
+            (cfg->split && cfg->right_view == PANEL_VIEW_SPECTROGRAPH) ? cfg->right_state : NULL,
+        };
+        for (int s = 0; s < 2; s++) {
+            const int fields = spectro[s] ? gui_spectrogram_step_fields(spectro[s]) : 0;
+            if (fields > 0) return fields;
+        }
+    }
+    return 1;
+}
+
 static void gui_field_step(gui_app_t *app, int fields) {
     const double field_s = gui_field_step_seconds(app);
     for (int ch = 0; ch < 2; ch++) {
@@ -994,10 +1020,15 @@ static void gui_field_step_keys(gui_app_t *app) {
     const double now = GetTime();
     if ((IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_LEFT)) && dir != 0) {
         if (gui_playback_get_state(app) == PLAYBACK_STATE_PLAYING) gui_playback_pause(app);
-        s_field_step_queued += dir;
+        const int tap = gui_field_step_tap_fields(app);
+        s_field_step_queued += dir * tap;
         held_dir = dir;
         next_at = now + FIELD_STEP_HOLD_DELAY_S;
-        gui_app_set_status(app, dir > 0 ? "Field +1 (hold: frame advance)" : "Field -1 (hold: frame back)");
+        if (tap == 2) {
+            gui_app_set_status(app, dir > 0 ? "Frame +1 (hold: frame advance)" : "Frame -1 (hold: frame back)");
+        } else {
+            gui_app_set_status(app, dir > 0 ? "Field +1 (hold: frame advance)" : "Field -1 (hold: frame back)");
+        }
         return;
     }
     if (dir == 0 || dir != held_dir) {
@@ -1175,6 +1206,76 @@ static void gui_cut_marker_keys(gui_app_t *app) {
         if (!path[0]) continue;
         (void)gui_ui_cut_marker_action(app, ch, set_in ? GUI_CUT_ACTION_SET_IN : GUI_CUT_ACTION_SET_OUT);
     }
+}
+
+// --seek [a:|b:]<time> (harrypm 2026-12-04: "do we have a CLI time pos in
+// player? if not add a load command"): the playhead goes to <time> once the
+// playback is running, on channel A, B or every playing channel (mask 1/2/3).
+static double s_seek_arg_s = -1.0;
+static int s_seek_arg_mask = 0;
+
+static bool gui_parse_seek_arg(const char *arg) {
+    int mask = 3;
+    const char *p = arg ? arg : "";
+    if ((p[0] == 'a' || p[0] == 'A' || p[0] == 'b' || p[0] == 'B') && p[1] == ':') {
+        mask = (p[0] == 'a' || p[0] == 'A') ? 1 : 2;
+        p += 2;
+    }
+    // [[hh:]mm:]ss[.fff]: up to three fields, the last may have a fraction.
+    double parts[3] = {0};
+    int n = 0;
+    while (*p && n < 3) {
+        char *end = NULL;
+        const double v = strtod(p, &end);
+        if (end == p || !(v >= 0.0)) break;
+        parts[n++] = v;
+        p = end;
+        if (*p == ':') p++;
+        else break;
+    }
+    bool ok = n > 0 && *p == '\0';
+    for (int k = 0; ok && k < n - 1; k++) ok = parts[k] == floor(parts[k]);   // only the seconds field has a fraction
+    for (int k = 1; ok && k < n; k++) ok = parts[k] < 60.0;                     // mm / ss below 60 after the first
+    if (!ok) {
+        fprintf(stderr, "--seek requires [a:|b:]<time>, time = hh:mm:ss[.fff], mm:ss[.fff] or seconds "
+                        "(e.g. 01:41:33, b:12:05.5, 6093)\n");
+        return false;
+    }
+    double secs = 0.0;
+    for (int k = 0; k < n; k++) secs = secs * 60.0 + parts[k];
+    s_seek_arg_s = secs;
+    s_seek_arg_mask = mask;
+    fprintf(stderr, "[AUTO] --seek: %s to %.3f s once playback runs\n",
+            mask == 3 ? "every playing channel" : mask == 1 ? "channel A" : "channel B", secs);
+    return true;
+}
+
+// Applies --seek once every channel it names has its file open.
+static void gui_apply_seek_arg(gui_app_t *app) {
+    if (s_seek_arg_s < 0.0 || !app->is_capturing || !gui_playback_is_running(app)) return;
+    playback_file_info_t info[2] = {{0}};
+    bool have[2] = {false, false};
+    for (int ch = 0; ch < 2; ch++) {
+        const char *path = ch ? app->settings.playback_file_b : app->settings.playback_file_a;
+        if (!(s_seek_arg_mask & (1 << ch)) || !path[0]) continue;
+        have[ch] = gui_playback_get_selected_file_info(app, ch, &info[ch]) &&
+                   info[ch].real_sample_rate_hz > 0.0 && info[ch].total_samples > 0;
+        if (!have[ch]) return;   // not open yet: try again next frame
+    }
+    for (int ch = 0; ch < 2; ch++) {
+        if (!have[ch]) continue;
+        double sample = s_seek_arg_s * info[ch].real_sample_rate_hz;
+        if (sample > (double)(info[ch].total_samples - 1)) {
+            fprintf(stderr, "[AUTO] --seek: %.3f s is past the end of channel %c's file (%.3f s); "
+                            "seeking to its end\n", s_seek_arg_s, ch ? 'B' : 'A',
+                    (double)info[ch].total_samples / info[ch].real_sample_rate_hz);
+            sample = (double)(info[ch].total_samples - 1);
+        }
+        gui_playback_seek_sample_channel(app, ch, (uint64_t)(sample + 0.5));
+        fprintf(stderr, "[AUTO] --seek: channel %c -> sample %llu (%.3f s)\n", ch ? 'B' : 'A',
+                (unsigned long long)(sample + 0.5), sample / info[ch].real_sample_rate_hz);
+    }
+    s_seek_arg_s = -1.0;
 }
 
 // --markers <a|b>:in=<samples>,out=<samples>,menu=open|closed (any subset):
@@ -1628,6 +1729,14 @@ int main(int argc, char **argv) {
             auto_capture = true;
             continue;
         }
+        if (strcmp(a, "--seek") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--seek requires [a:|b:]<time> (hh:mm:ss[.fff], mm:ss or seconds)\n");
+                return 1;
+            }
+            if (!gui_parse_seek_arg(argv[++i])) return 1;
+            continue;
+        }
         if (strcmp(a, "--auto-pause") == 0) {
             // --auto-pause <seconds>: pause playback once, that long after it
             // starts (the Pause control's launch state; automated paused-view
@@ -1841,6 +1950,7 @@ int main(int argc, char **argv) {
     gui_hifi34_init(&app);
     gui_playback_set_decode_busy_query(gui_video_rf_decode_busy);
     gui_playback_set_step_ahead_query(gui_video_rf_step_ahead);
+    gui_playback_set_rf_preview_query(gui_video_rf_preview_shown);
     gui_video_set_rf_scope_provider(gui_rf_scopes_sink);   // Vector / WFM on RF Preview output
     gui_popout_restore(&app);   // queues saved pop-outs; opened on the first frame
 
@@ -2474,6 +2584,7 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            gui_apply_seek_arg(&app);
             gui_cut_marker_keys(&app);
             gui_playback_name_hints(&app);
             gui_rtl_default_layout(&app);

@@ -175,6 +175,10 @@ void gui_playback_set_decode_busy_query(bool (*query)(int channel, uint64_t epoc
 // asks how many samples past the playhead to feed on (0 = none). Those blocks
 // are marked step_ahead and reach the RF Preview workers only.
 void gui_playback_set_step_ahead_query(uint64_t (*query)(int channel, uint64_t cue_sample, uint32_t rate_hz));
+// Whether a channel shows an RF Preview (gui_video_rf_preview_shown): a pause
+// from Play then re-reads the playhead like a step, so the paused picture is
+// the playhead's frame and not the decoder's last live one (~0.25 s behind).
+void gui_playback_set_rf_preview_query(bool (*query)(int channel));
 // Paused raw window (Waveform player-mode position marks): samples
 // [start, start+count) read from the file in the playback display container,
 // plus the field starts the field locator (GUI_FIELD_LOCATE_*; 0 = none)

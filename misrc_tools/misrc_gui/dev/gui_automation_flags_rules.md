@@ -58,6 +58,9 @@ GUI autoload trigger flag.**
   `8`). Select the Blog V4 on a desktop build with the patched librtlsdr
   and set `rtlsdr_gain_mode` to `1` (Manual) to apply the index on connect.
 - Playback: positional files / `playback_file_a|b` config keys.
+- Playback position: `--seek [a:|b:]<hh:mm:ss[.fff]|mm:ss|seconds>` (the playback
+  row's timecode; once playback runs; `[AUTO] --seek:` log lines). With
+  `--auto-pause 0` it opens paused there. [2026-12-04]
 - Overwrite confirmation popup: `overwrite_files` config key (documented in
   `--auto-record` usage as the unattended-run requirement).
 - Panel views (sidebar Layout/Left/Right/View, incl. the composite

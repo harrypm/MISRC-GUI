@@ -299,6 +299,93 @@ harrypm's answers: span control **both** (a dropdown, and pausing opens at
   clip from Tape_04 past the STREAMINFO sample total ("sox could not reach the cut start"), so the runs used
   the whole file.
 
+### Video and Spectro on the same fields (2026-12-04, branch `perf/capture-cpu`, user-verified except field back steps)
+
+- **Input (harrypm, after a real test on Tape_04 at 01:41:33, a stretch with dropouts):**
+  - "Field moves in sync but video still glitches when back stepping, when in frame mode with 2 fields shown
+    on spectograph its not stepping together.. 1 frames 2 parts 1 field 1 part etc"
+  - Asked what they saw: at the 1-frame span forward and back "it takes 2 presses"; back steps at the
+    1-field span "jumps back and forth", on single taps.
+  - "the spectogrpah is not 1/2 field mapped with video top/bottom there is a missmatch", "See you can see
+    the offset with a dropout", "The lines should match up with dropouts" (screenshot: Spectro Vertical at
+    1 frame, Video View: Split).
+  - "do we have a CLI time pos in player? if not add a load command".
+  - Also: "You failed to ask me for real world input". The earlier report rested on my timed traces only.
+- **Causes found:**
+  - A tap always moved one field. At a frame span the Spectro and the Video show whole frames, so the first
+    tap showed nothing new.
+  - The decoder publishes a frame as soon as two fields are in, and on every source it publishes on field 1
+    (`gui_rf_field_order_test`): each picture was field 2 of one Spectro frame plus field 1 of the next,
+    half a frame off.
+  - Paused, the Video showed the last picture that ended before the playhead; the Spectro shows the
+    frame / field the playhead is in.
+  - Vertical paused windows ran upward (field 1 at the bottom); the Split view has field 1 on top, scanning
+    down, so a dropout sat at mirrored heights.
+  - After a pause from Play the Video kept the decoder's last live picture, 0.24 s (6 frames) behind the
+    playhead.
+  - At the 1-field span the Spectro never locked to the syncs (a 1-field window often has no field 1
+    start): it used the nominal lattice from the file start, 17 lines off here.
+- **Changes** (behaviour changes signed off by harrypm in the quotes above, hard rule 0):
+  - Tap size follows the Spectro span (`gui_field_step_tap_fields`, `gui_spectrogram_step_fields`): a frame
+    span makes a tap one frame, the 1-field span one field; no Spectro or a span in seconds keeps the field
+    tap. Held keys still move a frame. Status line "Frame +1" / "Field +1".
+  - `gui_rf_decoder_set_field1_first`: the worker turns it on while the step history is on (file playback,
+    not LaserDisc); a field 2 + field 1 pair is then not published. Live capture and the decoder tests keep
+    the old pairing, which is why the withdrawn version (always on) failed 7 tests and this one fails none.
+  - Kept-picture pick: the first picture that ends after the playhead (the frame it is in).
+  - Every paused seek (step, timeline click, `--seek`) feeds 45 ms past the playhead
+    (`PLAYBACK_STEP_TAIL_SECONDS`) so that frame is complete; a forward step runs on from the end of the
+    last tail instead of seeking.
+  - A pause from Play on a channel with an RF Preview re-reads the playhead as a step
+    (`gui_playback_set_rf_preview_query`).
+  - Spectro Vertical, paused windows only: time runs down, field 1 on top. The rolling view keeps the
+    newest at the top. Labels, line ticks, field / HS / cut marks and the hover read the same way.
+  - Spectro lock: without a lock and with no field 1 start in the window, a field 2 start locks the
+    lattice one field earlier.
+  - `--seek [a:|b:]<hh:mm:ss[.fff]|mm:ss|seconds>` (inventory in `gui_automation_flags_rules.md`).
+- **Measured** (Tape_04 at `--seek 01:41:33`, Spectro + RF Preview, `MISRC_DEBUG_FIELD_STEP`, check script
+  comparing the Spectro window with the end of the picture shown):
+  - Frame steps forward 8 of 8, back 8 of 8, field steps back 11 of 11 (1-field span), after a paused seek
+    5 of 5, after a pause from Play 5 of 5: the picture is the Spectro's frame (field span: holds the
+    Spectro's field). The picture's frame boundary sits 3 lines (0.19 ms) before the Spectro's in every
+    run: the decoder and the Spectro's locator place a field's start differently. Not changed.
+  - Back steps: the picture moved exactly one frame back each time it changed, never forward.
+  - Before these changes: the first picture after a seek and after a pause was one frame and six frames
+    behind; the 1-field span sat 19 lines off.
+- **Tests:** `gui_rf_field_order` also runs with the pairing on (every frame ends on field 2; PAL, NTSC,
+  SECAM); `gui_rf_preview_worker` step-history checks rewritten for the new pick. Suite 68 of 71, the same
+  three failing.
+- **Not checked:** by harrypm (by eye: dropouts at the same height in Spectro and Split view); NTSC tape;
+  two channels.
+
+#### Follow-up: the Spectro was drawn upside down (same day)
+
+- **Input (harrypm):** "Top bottom orenetation is not correct on Spectogrpah? outherwise this looks good";
+  asked, "Fields swapped"; "in horisontal mode they should be top / bottom", "visually 1:1"; asked,
+  Horizontal "Same as Vertical", Vertical "is right"; "The issue is in split view I think" (screenshot,
+  Vertical 1 frame + Split, frame 152344).
+- **Ground truth:** that frame's RF read straight from the FLAC (6093.7589 s, 800000 samples): field syncs at
+  lines 5-18 and 318-333 (the window is on the fields), the long dropout (149 us) at 78.5 % of the frame, in
+  field 2. The Video's Split view showed it at 79 % (bottom block). The Spectro showed it at 21 %.
+- **Cause:** the texture was drawn with a negative source height (the render-target idiom), which flips an
+  ordinary texture: buffer row 0 at the bottom. Before today paused windows were drawn time-down while
+  their marks / labels ran up (the 42 % / 58 % mirror in the first screenshot); after the paused flip above
+  the data ran up and the marks down ("fields swapped"). The same flip put Horizontal's frequency axis
+  upside down against its labels and the rolling Vertical view's newest line at the bottom.
+- **Changes:**
+  - Draw the texture the right way up (all views: paused, rolling, both Dirs).
+  - Horizontal at a paused field / frame span is laid out as Vertical (`spectro_apply_dir`; the Dir button
+    keeps the user's pick; rolling and second spans stay Horizontal).
+  - A Spectro opened paused (no live frame yet) takes its frequency scale from the file's rate (it read
+    0..1).
+  - An RF Preview that appears on a paused channel (opened paused at `--seek`, or a panel switched to it)
+    re-reads the playhead like a step; it stayed empty until the next step.
+- **Measured after:** same frame, the Spectro's dropout at 78.5 % (row 662 of 843), the Video's at 79 %
+  (row 667), both in field 2. Suite 68 of 71, same three failing.
+- **harrypm, by eye on Tape_04:** "Just back mode on field view is an issue everything else looks good".
+  Signed off: dropouts line up with the Split view, the Horizontal paused layout, frame steps both ways,
+  forward field steps. Still open: back steps at the 1-field span.
+
 ## Verification
 
 - Build clean; suite 58 / 59 (`update_cli` environmental;

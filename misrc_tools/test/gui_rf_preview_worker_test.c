@@ -97,6 +97,7 @@ void gui_rf_decoder_reset(gui_rf_decoder_t *d, gui_rf_format_t format) {
 void gui_rf_decoder_get_status(const gui_rf_decoder_t *d, gui_rf_decode_status_t *s) { *s = d->status; }
 static atomic_bool scope_muted_seen;
 void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *d, bool muted) { (void)d; if (muted) atomic_store(&scope_muted_seen, true); }
+void gui_rf_decoder_set_field1_first(gui_rf_decoder_t *d, bool on) { (void)d; (void)on; }
 void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t count,
                             uint64_t first, gui_rf_frame_callback_t callback, void *context) {
     atomic_store(&process_entered, true);
@@ -448,52 +449,55 @@ static void test_step_history(uint8_t *frame) {
         end[i] = stats.frame_end_sample;
     }
     check(end[1] - end[0] == period && end[5] - end[4] == period, "fixture frames are one period apart");
-    check(!gui_rf_preview_worker_has_step_frame(w, end[1], reach, 0, 0) &&
-          gui_rf_preview_worker_has_step_frame(w, end[2], reach, 0, 0),
+    /* Picture k holds the playheads in (end[k] - period, end[k]]: a step shows
+     * the frame the playhead is in, the Spectro's frame. */
+    check(!gui_rf_preview_worker_has_step_frame(w, end[0], reach, 0, 0) &&
+          gui_rf_preview_worker_has_step_frame(w, end[1], reach, 0, 0),
           "the first two pictures after the decoder starts afresh are not kept");
-    check(gui_rf_preview_worker_take_step_frame(w, end[3], reach, 0, 0, frame, capacity, &generation,
+    check(gui_rf_preview_worker_take_step_frame(w, end[3] - period / 2, reach, 0, 0, frame, capacity, &generation,
                                                 NULL, NULL, &stats, &copied) &&
           copied && frame[0] == 44 && stats.frame_end_sample == end[3],
-          "the kept picture ending at the playhead is shown");
-    check(gui_rf_preview_worker_take_step_frame(w, end[3] + period / 2, reach, 0, 0, frame, capacity,
+          "the kept picture the playhead is in is shown");
+    check(gui_rf_preview_worker_take_step_frame(w, end[3] - 1, reach, 0, 0, frame, capacity,
                                                 &generation, NULL, NULL, &stats, &copied) &&
           !copied && stats.frame_end_sample == end[3],
-          "a playhead inside the next frame keeps the same picture without a new copy");
-    check(!gui_rf_preview_worker_take_step_frame(w, end[2] - 1, reach, 0, 0, frame, capacity,
+          "another playhead in the same frame keeps the same picture without a new copy");
+    check(!gui_rf_preview_worker_take_step_frame(w, end[1] - period / 2, reach, 0, 0, frame, capacity,
                                                  &generation, NULL, NULL, NULL, &copied) && !copied,
-          "no kept picture ends at or before a playhead ahead of them");
-    check(!gui_rf_preview_worker_has_step_frame(w, end[5] + 2 * period, reach, 0, 0),
-          "a playhead more than a frame past the newest kept picture is not served");
+          "a playhead in a frame that is not kept is not served from the next one");
+    check(!gui_rf_preview_worker_has_step_frame(w, end[5], reach, 0, 0),
+          "a playhead past the newest kept picture is not served");
     /* A step back re-decodes its lead-in: the decoder starts afresh, the kept
      * pictures stay, and a picture already kept is not replaced. */
     for (unsigned i = 0; i < 4; i++)
         check(submit_frame(w, period * i, 3, i == 0, (int16_t)(51 + i)), "lead-in re-decode after a seek back");
     generation = 0;
-    check(gui_rf_preview_worker_take_step_frame(w, end[2], reach, 0, 0, frame, capacity, &generation,
+    check(gui_rf_preview_worker_take_step_frame(w, end[2] - 1, reach, 0, 0, frame, capacity, &generation,
                                                 NULL, NULL, &stats, &copied) && copied && frame[0] == 43,
           "a re-decode does not replace the picture kept first");
-    check(!gui_rf_preview_worker_has_step_frame(w, end[1], reach, 0, 0),
+    check(!gui_rf_preview_worker_has_step_frame(w, end[1] - period / 2, reach, 0, 0),
           "the re-decode's own first pictures are not kept either");
-    check(gui_rf_preview_worker_take_step_frame(w, end[5], reach, 0, 0, frame, capacity, &generation,
+    check(gui_rf_preview_worker_take_step_frame(w, end[5] - 1, reach, 0, 0, frame, capacity, &generation,
                                                 NULL, NULL, &stats, &copied) && copied && frame[0] == 46,
           "pictures ahead of the seek are still kept");
-    /* The decoder can pair fields one field off after a seek: pictures half a
-     * period off the grid of the picture shown do not count. */
+    /* Pictures half a period off the grid of the picture shown (a decoder
+     * that paired its fields one field off) do not count while an on-grid
+     * picture holds the playhead. */
     for (unsigned i = 0; i < 4; i++)
         check(submit_frame(w, period / 2 + period * i, 4, i == 0, (int16_t)(61 + i)), "off-grid frames decoded");
-    check(gui_rf_preview_worker_take_step_frame(w, end[3] + period * 3 / 4, reach, end[5], period, frame, capacity,
+    check(gui_rf_preview_worker_take_step_frame(w, end[3] - period / 4, reach, end[5], period, frame, capacity,
                                                 &generation, NULL, NULL, &stats, &copied) &&
           stats.frame_end_sample == end[3] && frame[0] == 44,
           "the pick stays on the grid of the picture shown");
-    check(gui_rf_preview_worker_take_step_frame(w, end[3] + period * 3 / 4, reach, 0, 0, frame, capacity,
+    check(gui_rf_preview_worker_take_step_frame(w, end[3] + period / 4, reach, 0, 0, frame, capacity,
                                                 &generation, NULL, NULL, &stats, &copied) &&
           stats.frame_end_sample == end[3] + period / 2 && frame[0] == 64,
-          "without a grid the newest picture before the playhead is picked");
-    check(gui_rf_preview_worker_take_step_frame(w, end[2] + period * 3 / 4, reach, end[5] + period / 2, period,
+          "without a grid the first picture ending after the playhead is picked");
+    check(gui_rf_preview_worker_take_step_frame(w, end[3] + period / 4, reach, end[5] + period / 2, period,
                                                 frame, capacity, &generation, NULL, NULL, &stats, &copied) &&
-          stats.frame_end_sample == end[2] + period / 2 && frame[0] == 63,
+          stats.frame_end_sample == end[3] + period / 2 && frame[0] == 64,
           "the grid follows the picture shown");
-    check(!gui_rf_preview_worker_has_step_frame(w, end[1] + period / 4, reach, end[5], period),
+    check(!gui_rf_preview_worker_has_step_frame(w, end[0] + period / 4, reach, end[5], period),
           "no picture kept in the playhead's frame, on the grid or off it");
     gui_rf_preview_worker_clear_step_history(w);
     check(!gui_rf_preview_worker_has_step_frame(w, end[5], reach, 0, 0), "clear empties the step history");

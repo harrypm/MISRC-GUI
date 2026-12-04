@@ -755,6 +755,9 @@ bool gui_video_rf_step_shown(int channel, uint64_t cue_sample);
 // For gui_playback_set_step_ahead_query (any thread): source samples to feed
 // past the paused playhead for the channel's RF Preview workers; 0 = none.
 uint64_t gui_video_rf_step_ahead(int channel, uint64_t cue_sample, uint32_t rate_hz);
+// For gui_playback_set_rf_preview_query (any thread): an RF Preview panel
+// showed the channel in the last drawn frame.
+bool gui_video_rf_preview_shown(int channel);
 // Continuous RF input from extraction; samples are copied into bounded workers.
 #include "../processing/gui_rf_preview_worker.h"
 void gui_video_reset_rtlsdr(gui_app_t *app);

@@ -105,6 +105,11 @@ typedef struct {
 /* Decode thread only: while muted, decoded fields are not sent to the scope
  * sink (input decoded ahead of a paused playhead). */
 void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *decoder, bool muted);
+/* Decode thread only: while on, a frame is always field 1 then field 2 (the
+ * Spectro's frame), whichever field the decoder locked on first; a field 2
+ * then field 1 pair is not published. Paused file stepping only (harrypm
+ * 2026-12-04: Spectro lines must match the dropouts in the picture). */
+void gui_rf_decoder_set_field1_first(gui_rf_decoder_t *decoder, bool on);
 void gui_rf_decoder_set_scope_sink(gui_rf_decoder_t *decoder, const gui_rf_scope_sink_t *sink);
 
 typedef struct {

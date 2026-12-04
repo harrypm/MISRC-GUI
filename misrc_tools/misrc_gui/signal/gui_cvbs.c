@@ -9545,6 +9545,10 @@ uint64_t gui_video_rf_step_ahead(int channel, uint64_t cue_sample, uint32_t rate
     return want;
 }
 
+bool gui_video_rf_preview_shown(int channel) {
+    return atomic_load(&s_rf_decode_state[channel == 1 ? 1 : 0]) != 0;
+}
+
 bool gui_video_rf_step_shown(int channel, uint64_t cue_sample) {
     return atomic_load(&s_rf_step_shown[channel == 1 ? 1 : 0]) == cue_sample + 1;
 }

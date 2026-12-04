@@ -15,8 +15,12 @@
  *   magnitude frame (resampled to SPEC_FREQ_BINS, mapped through a 256-entry
  *   heatmap LUT that replicates the GPU phosphor intensityToHeatmap ramp) into
  *   the freed slot, upload the whole buffer to a Texture2D, and draw it with
- *   DrawTexturePro using a negative source height so buffer row 0 maps to the
- *   top of the screen.
+ *   DrawTexturePro the right way up: buffer row 0 at the top of the screen.
+ *   (Until 2026-12-04 the source height was negative - the render-target
+ *   idiom - which flips an ordinary texture: row 0 was drawn at the BOTTOM.
+ *   Paused windows ran the other way from their field marks and labels, and
+ *   a tape dropout showed mirrored against the Video panel; harrypm, Tape_04
+ *   at 01:41:33.)
  *
  *   Vertical:     freq on X (tex_w = SPEC_FREQ_BINS), time on Y scrolling down,
  *                 newest written at buffer row 0 (drawn at the top).
@@ -96,7 +100,8 @@ typedef struct {
 typedef struct spectro_engine {
     fft_state_t fft;                 // Reusable FFT engine (display thread writes back buffer)
 
-    bool time_on_x;                  // Dir: true = Horizontal (time X, freq Y), false = Vertical (freq X, time Y)
+    bool time_on_x;                  // Layout drawn: true = time X, freq Y; false = freq X, time Y
+    bool dir_horizontal;             // Dir picked: Horizontal / Vertical (see spectro_apply_dir)
     int  freq_bins;                  // == SPEC_FREQ_BINS (frequency axis length in the texture)
     int  time_bins;                  // == SPEC_TIME_BINS (time axis length in the texture)
 
@@ -435,6 +440,7 @@ bool gui_spectrogram_apply_launch_arg(const char *arg) {
 static void spectro_set_time_on_x(spectro_engine_t *e, bool time_on_x) {
     if (!e || e->time_on_x == time_on_x) return;
     e->time_on_x = time_on_x;
+    e->dir_horizontal = time_on_x;
     e->tex_w = time_on_x ? e->time_bins : e->freq_bins;
     e->tex_h = time_on_x ? e->freq_bins : e->time_bins;
     if (e->pixels) memset(e->pixels, 0, (size_t)e->tex_w * e->tex_h * 4);
@@ -459,8 +465,27 @@ static void spectro_set_span(spectro_engine_t *e, int idx) {
     e->analysis_rerequest = true;
 }
 
+// The layout drawn: the Dir picked, except that a paused field / frame span
+// is always laid out like Vertical - time running down, field 1 on top, as
+// the Video panel's Split view (harrypm 2026-12-04: "in horisontal mode they
+// should be top / bottom", "visually 1:1", "Same as Vertical"). The rolling
+// view and spans in seconds keep Horizontal.
+static void spectro_apply_dir(spectro_engine_t *e) {
+    if (!e) return;
+    spectro_set_time_on_x(e, e->dir_horizontal && !(e->analysis_active && e->analysis_span_fields > 0));
+}
+
 void gui_spectrogram_set_vertical(void *state, bool vertical) {
-    spectro_set_time_on_x((spectro_engine_t *)state, !vertical);
+    spectro_engine_t *e = (spectro_engine_t *)state;
+    if (!e) return;
+    e->dir_horizontal = !vertical;
+    spectro_apply_dir(e);
+}
+
+int gui_spectrogram_step_fields(const void *state) {
+    const spectro_engine_t *e = (const spectro_engine_t *)state;
+    if (!e || e->analysis_span_fields <= 0) return 0;
+    return (e->analysis_span_fields % 2 == 0) ? 2 : 1;
 }
 
 //-----------------------------------------------------------------------------
@@ -603,13 +628,16 @@ static void spectro_append_frame(spectro_engine_t *e) {
 
 // Write the current e->frame as time slice `index` (0 = window start).
 // Horizontal: slice 0 at the LEFT edge, newest (window end) at the right.
-// Vertical: slice 0 at the BOTTOM, newest at the top (matches live flow).
+// Vertical: slice 0 at the TOP, time running down like the picture's lines
+// (harrypm 2026-12-04: "The lines should match up with dropouts" - field 1
+// on top, as the Video panel's Split view; the rolling view keeps newest at
+// the top).
 static void spectro_write_slice_index(spectro_engine_t *e, int index) {
     if (!e || !e->frame_valid || index < 0) return;
 
     if (!e->time_on_x) {
-        // Vertical: freq on X (cols), time on Y (rows). Oldest at bottom.
-        int row = e->time_bins - 1 - index;
+        // Vertical: freq on X (cols), time on Y (rows). Oldest at the top.
+        int row = index;
         if (row < 0 || row >= e->tex_h) return;
         for (int f = 0; f < e->freq_bins && f < e->tex_w; f++) {
             const unsigned char *c = lut_lookup(e, e->frame[f]);
@@ -721,6 +749,26 @@ static void spectro_take_window(spectro_engine_t *e, gui_app_t *app, int channel
                 fprintf(stderr, "[TRACE] spectro ch%d marks incoherent (%zu of %zu field 1 agree): lattice kept\n",
                         channel, best, n_f1);
             anchor_mark = e->mark_count;
+        }
+    }
+    // Not locked yet and no field 1 start in the window (the 1-field span
+    // often holds only a field 2 start; traced 2026-12-04: it stayed on the
+    // nominal lattice, 17 lines off the picture): field 1 started one field
+    // before a field 2 start.
+    if (!e->lattice_locked && anchor_mark == e->mark_count) {
+        bool any_f1 = false;
+        for (size_t i = 0; i < e->mark_count; i++) any_f1 |= e->mark_field[i] == 1;
+        for (size_t i = 0; !any_f1 && i < e->mark_count; i++) {
+            if (e->mark_field[i] != 2) continue;
+            const double t1 = e->mark_t[i] - e->field_seconds;
+            if (getenv("MISRC_PAUSED_TRACE"))
+                fprintf(stderr, "[TRACE] spectro ch%d lock lattice %.6f -> %.6f from a field 2 start\n",
+                        channel, e->lattice_t0, t1);
+            e->lattice_t0 = t1;
+            e->lattice_locked = true;
+            e->lattice_pending = false;
+            e->analysis_rerequest = true;
+            return;
         }
     }
     for (size_t i = anchor_mark; i < e->mark_count; i++) {
@@ -973,8 +1021,9 @@ static void spectro_update_paused_window(spectro_engine_t *e, gui_app_t *app, in
     const bool present = gui_step_sync_present(sync, channel, e, playhead, hit != NULL);
     if (present && hit) {
         if (app && getenv("MISRC_STEP_TRACE") && (!e->shown_valid || e->shown_center != hit->center))
-            fprintf(stderr, "[STEP] spectro ch=%d frame=%llu window shown cue=%llu\n", channel,
-                    (unsigned long long)app->step_sync.frame, (unsigned long long)playhead);
+            fprintf(stderr, "[STEP] spectro ch=%d frame=%llu window shown cue=%llu t0=%.7f span=%.4f lattice=%.7f locked=%d\n",
+                    channel, (unsigned long long)app->step_sync.frame, (unsigned long long)playhead,
+                    hit->t0, e->analysis_span_seconds, e->lattice_t0, (int)e->lattice_locked);
         spectro_cache_show(e, hit);
         e->shown_valid = true;
         e->shown_center = hit->center;
@@ -1108,6 +1157,9 @@ static void spectro_draw_overlay(spectro_engine_t *e, double real_rate_hz,
     (void)plot;  // Labels are drawn inside bounds, so plot == bounds.
     uint32_t sr = e->last_sample_rate;
     double nyq = (double)sr * 0.5;
+    // Opened paused (e.g. --seek with --auto-pause 0): no live frame has set
+    // the rate yet; the paused window is the file's, at its real rate.
+    if (nyq <= 0.0 && e->analysis_active && real_rate_hz > 0.0) nyq = real_rate_hz * 0.5;
     if (nyq <= 0.0) nyq = 1.0;   // before first data, avoid divide-by-zero / nonsense labels
     // Axis labels are overlay chrome: hidden while the panel's chrome is
     // toggled off (gridlines, "now" marker and border keep rendering).
@@ -1160,7 +1212,8 @@ static void spectro_draw_overlay(spectro_engine_t *e, double real_rate_hz,
                 double t = -time_window_s * (double)frac;
                 char tb[24];
                 if (time_absolute) {
-                    format_window_time(tb, sizeof(tb), e, time_center_s - time_window_s / 2.0 + (double)(t_divs - d) / (double)t_divs * time_window_s, time_window_s);
+                    // Paused window: the start at the top (time runs down).
+                    format_window_time(tb, sizeof(tb), e, time_center_s - time_window_s / 2.0 + (double)d / (double)t_divs * time_window_s, time_window_s);
                 } else {
                     snprintf(tb, sizeof(tb), "%.2fs", t);
                 }
@@ -1172,9 +1225,11 @@ static void spectro_draw_overlay(spectro_engine_t *e, double real_rate_hz,
                 gui_text_draw_mono(tb, tx, ly, FONT_SIZE_OSC_SCALE, COLOR_TEXT);
             }
         }
-        // "Now" marker at the top edge (newest slice).
-        DrawLineEx((Vector2){bounds.x, bounds.y}, (Vector2){bounds.x + bounds.width, bounds.y},
-                   2.0f, COLOR_GRID_MAJOR);
+        // "Now" marker at the top edge (newest slice; rolling only).
+        if (!time_absolute) {
+            DrawLineEx((Vector2){bounds.x, bounds.y}, (Vector2){bounds.x + bounds.width, bounds.y},
+                       2.0f, COLOR_GRID_MAJOR);
+        }
     } else {
         // Horizontal: frequency on Y (0 at bottom, Nyquist at top).
         // Labels drawn just inside the left edge, vertically centered on each gridline.
@@ -1278,7 +1333,7 @@ static void spectro_draw_field_marks(spectro_engine_t *e, double real_rate_hz, R
                         DrawLineV((Vector2){ x, bounds.y + bounds.height - tl },
                                   (Vector2){ x, bounds.y + bounds.height }, tc);
                     } else {
-                        const float y = bounds.y + (1.0f - frac) * bounds.height;
+                        const float y = bounds.y + frac * bounds.height;   // paused: time runs down
                         DrawLineV((Vector2){ bounds.x, y }, (Vector2){ bounds.x + tl, y }, tc);
                     }
                 }
@@ -1299,7 +1354,7 @@ static void spectro_draw_field_marks(spectro_engine_t *e, double real_rate_hz, R
             if (tags) gui_text_draw_mono(e->hs_head[i] ? "HS2" : "HS1", x + 3.0f, bounds.y + 40.0f,
                                          FONT_SIZE_OSC_SCALE, hc);
         } else {
-            const float y = bounds.y + (1.0f - frac) * bounds.height;
+            const float y = bounds.y + frac * bounds.height;   // paused: time runs down
             for (float x = bounds.x; x < bounds.x + bounds.width; x += 8.0f)
                 DrawLineV((Vector2){ x, y }, (Vector2){ fminf(x + 4.0f, bounds.x + bounds.width), y }, hc);
             if (tags) gui_text_draw_mono(e->hs_head[i] ? "HS2" : "HS1", bounds.x + bounds.width - 44.0f,
@@ -1335,7 +1390,7 @@ static void spectro_draw_field_marks(spectro_engine_t *e, double real_rate_hz, R
             const float x = bounds.x + frac * bounds.width;
             DrawLineEx((Vector2){ x, bounds.y }, (Vector2){ x, bounds.y + bounds.height }, thick, c);
         } else {
-            const float y = bounds.y + (1.0f - frac) * bounds.height;   // newest at the top
+            const float y = bounds.y + frac * bounds.height;   // paused: time runs down
             DrawLineEx((Vector2){ bounds.x, y }, (Vector2){ bounds.x + bounds.width, y }, thick, c);
         }
         // Tag the field that starts here, if it has room on screen.
@@ -1347,8 +1402,9 @@ static void spectro_draw_field_marks(spectro_engine_t *e, double real_rate_hz, R
                     gui_text_draw_mono(tag, x, bounds.y + 26.0f, FONT_SIZE_OSC_SCALE, c);
                 }
             } else {
-                const float y = bounds.y + (1.0f - frac) * bounds.height - FONT_SIZE_OSC_SCALE - 2.0f;
-                if (y > bounds.y + 26.0f) {
+                // Just below the line: the field runs down from it.
+                const float y = bounds.y + frac * bounds.height + 2.0f;
+                if (y > bounds.y + 26.0f && y + FONT_SIZE_OSC_SCALE < bounds.y + bounds.height) {
                     gui_text_draw_mono(tag, bounds.x + bounds.width - 22.0f, y, FONT_SIZE_OSC_SCALE, c);
                 }
             }
@@ -1383,11 +1439,11 @@ static void spectro_draw_cut_marks(spectro_engine_t *e, gui_app_t *app, int chan
                 gui_text_draw_mono(tag, tx, bounds.y + bounds.height - 40.0f, FONT_SIZE_OSC_SCALE, c);
             }
         } else {
-            const float y = bounds.y + (1.0f - frac) * bounds.height;   // newest at the top
+            const float y = bounds.y + frac * bounds.height;   // paused: time runs down
             DrawRectangleRec((Rectangle){ bounds.x, y - 2.0f, bounds.width, 4.0f }, edge);
             DrawRectangleRec((Rectangle){ bounds.x, y - 1.0f, bounds.width, 2.0f }, c);
             if (tags) {
-                const float ty = k == 0 ? y - FONT_SIZE_OSC_SCALE - 3.0f : y + 3.0f;
+                const float ty = k == 0 ? y + 3.0f : y - FONT_SIZE_OSC_SCALE - 3.0f;
                 gui_text_draw_mono(tag, bounds.x + 30.0f, ty, FONT_SIZE_OSC_SCALE, c);
             }
         }
@@ -1402,16 +1458,19 @@ static void spectro_draw_hover(spectro_engine_t *e, double real_rate_hz, Rectang
     if (gui_chrome_hide_hidden(&e->chrome_hide) || e->palette_dropdown_open || e->dir_dropdown_open ||
         e->span_dropdown_open) return;
     Vector2 m = gui_ui_get_mouse_position();
-    if (!CheckCollisionPointRec(m, bounds) || e->last_sample_rate == 0) return;
+    const double rate_hz = e->last_sample_rate ? (double)e->last_sample_rate
+                         : e->analysis_active ? real_rate_hz : 0.0;   // opened paused: the file's rate
+    if (!CheckCollisionPointRec(m, bounds) || !(rate_hz > 0.0)) return;
     if (CheckCollisionPointRec(m, e->palette_btn_rect) || CheckCollisionPointRec(m, e->dir_btn_rect) ||
         (e->analysis_active && (CheckCollisionPointRec(m, e->span_btn_rect) ||
                                 CheckCollisionPointRec(m, e->marks_btn_rect)))) return;
     const double fx = (m.x - bounds.x) / bounds.width, fy = (m.y - bounds.y) / bounds.height;
-    const double nyq = (double)e->last_sample_rate * 0.5;
+    const double nyq = rate_hz * 0.5;
     // Frequency: Horizontal = Y (Nyquist at the top), Vertical = X.
     const double hz = nyq * (e->time_on_x ? 1.0 - fy : fx);
-    // Time: the fraction of the window from its oldest edge.
-    const double tf = e->time_on_x ? fx : 1.0 - fy;
+    // Time: the fraction of the window from its oldest edge (Vertical:
+    // paused windows run down, the rolling view has the newest at the top).
+    const double tf = e->time_on_x ? fx : e->analysis_active ? fy : 1.0 - fy;
     char fbuf[24], tbuf[24], line[64];
     if (hz >= 1.0e6)      snprintf(fbuf, sizeof(fbuf), "%.3f MHz", hz / 1.0e6);
     else if (hz >= 1.0e3) snprintf(fbuf, sizeof(fbuf), "%.1f kHz", hz / 1.0e3);
@@ -1517,6 +1576,10 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
         DrawRectangleLinesEx(bounds, 1, COLOR_GRID_MAJOR);
         return;
     }
+
+    // The layout for the state the last frame left (pause, span, Dir), before
+    // the texture is made for it.
+    spectro_apply_dir(e);
 
     // A direction change swapped the history's dimensions: re-create the
     // texture at the new size.
@@ -1706,7 +1769,7 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
     // Background + spectrogram.
     DrawRectangleRec(bounds, COLOR_METER_BG);
     DrawTexturePro(e->tex,
-                   (Rectangle){0, 0, (float)e->tex_w, -(float)e->tex_h},
+                   (Rectangle){0, 0, (float)e->tex_w, (float)e->tex_h},
                    (Rectangle){plot.x, plot.y, plot.width, plot.height},
                    (Vector2){0, 0}, 0.0f, WHITE);
 
@@ -1765,7 +1828,7 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
         };
         // No text label (harrypm 2026-11-18): the button reads Horizontal /
         // Vertical on its own, like the palette button.
-        spec_draw_dropdown_button(e->dir_btn_rect, s_dir_names[e->time_on_x ? SPEC_DIR_HORIZONTAL
+        spec_draw_dropdown_button(e->dir_btn_rect, s_dir_names[e->dir_horizontal ? SPEC_DIR_HORIZONTAL
                                                                             : SPEC_DIR_VERTICAL],
                                   e->dir_dropdown_open, to_logical_w);
         spec_draw_dropdown_button(e->palette_btn_rect, s_palette_names[s_spec_palette],
@@ -1793,7 +1856,7 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
         }
         if (e->dir_dropdown_open) {
             spec_draw_dropdown_options(e->dir_btn_rect, s_dir_names, SPEC_DIR_COUNT,
-                                       e->time_on_x ? SPEC_DIR_HORIZONTAL : SPEC_DIR_VERTICAL,
+                                       e->dir_horizontal ? SPEC_DIR_HORIZONTAL : SPEC_DIR_VERTICAL,
                                        e->dir_opts_rect, to_logical_w);
         }
         if (e->palette_dropdown_open) {
@@ -1844,10 +1907,12 @@ static bool spectro_handle_palette_click(spectro_engine_t *e, gui_app_t *app, in
     if (e->dir_dropdown_open) {
         for (int i = 0; i < SPEC_DIR_COUNT; i++) {
             if (CheckCollisionPointRec(click, e->dir_opts_rect[i])) {
-                const bool time_on_x = i == SPEC_DIR_HORIZONTAL;
-                if (e->time_on_x != time_on_x) {
-                    spectro_set_time_on_x(e, time_on_x);
-                    spectro_palette_reload(e, app, channel);
+                const bool horizontal = i == SPEC_DIR_HORIZONTAL;
+                if (e->dir_horizontal != horizontal) {
+                    e->dir_horizontal = horizontal;
+                    const bool was = e->time_on_x;
+                    spectro_apply_dir(e);
+                    if (e->time_on_x != was) spectro_palette_reload(e, app, channel);
                 }
                 e->dir_dropdown_open = false;
                 return true;

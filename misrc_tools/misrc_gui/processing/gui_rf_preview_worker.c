@@ -1507,6 +1507,10 @@ static int rf_worker_thread(void *context) {
                 w->block_video_source_generation = slot->video_source_generation;
                 w->block_step_ahead = slot->info.preview_only && slot->info.step_ahead;
                 gui_rf_decoder_set_scope_muted(w->decoder, w->block_step_ahead);
+                /* Paused file stepping: frames on the Spectro's frame grid. */
+                gui_rf_decoder_set_field1_first(w->decoder,
+                    atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed) &&
+                    !gui_rf_profile_is_laserdisc(w->profile));
                 w->work_segment_us = rf_now_us(w);
                 size_t output_count = 0;
                 /* Never assign a fresh audio epoch to an old block that was
@@ -2068,14 +2072,16 @@ static unsigned rf_step_pick(const gui_rf_preview_worker_t *w, uint64_t sample, 
     unsigned best = RF_STEP_HISTORY_FRAMES, on_grid = RF_STEP_HISTORY_FRAMES;
     if (!w->step_count || w->step_control != atomic_load_explicit(&w->control, memory_order_acquire)) return best;
     for (unsigned i = 0; i < w->step_count; ++i) {
+        /* The frame the playhead is in: the first picture that ends after
+         * it (harrypm 2026-12-04: the Spectro's window is that frame). */
         uint64_t end = w->step_frames[i].end_sample;
-        if (end > sample || sample - end >= reach) continue;
-        if (best == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best].end_sample) best = i;
+        if (end <= sample || end - sample > reach) continue;
+        if (best == RF_STEP_HISTORY_FRAMES || end < w->step_frames[best].end_sample) best = i;
         if (!grid_period) continue;
         uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
         if (off > grid_period / 2) off = grid_period - off;
         if (off <= grid_period / 8 &&
-            (on_grid == RF_STEP_HISTORY_FRAMES || end > w->step_frames[on_grid].end_sample)) on_grid = i;
+            (on_grid == RF_STEP_HISTORY_FRAMES || end < w->step_frames[on_grid].end_sample)) on_grid = i;
     }
     return on_grid != RF_STEP_HISTORY_FRAMES ? on_grid : best;
 }

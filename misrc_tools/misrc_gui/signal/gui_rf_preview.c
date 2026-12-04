@@ -197,6 +197,7 @@ struct gui_rf_decoder {
     /* Scope feed (gui_rf_scope_sink_t); NULL = none. */
     _Atomic(const gui_rf_scope_sink_t *) scope_sink;
     bool scope_muted;   /* decode thread: this input is not for the scopes */
+    bool field1_first;  /* decode thread: publish field 1 + field 2 pairs only */
     float scope_ire[GUI_RF_FRAME_MAX_WIDTH], scope_u[GUI_RF_FRAME_MAX_WIDTH],
           scope_v[GUI_RF_FRAME_MAX_WIDTH];
     gui_rf_format_t format;
@@ -1865,6 +1866,10 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
     d->status.line_period_us=average/5.0;
     d->ready_color[parity]=color;
     d->ready_fields|=1u<<parity;
+    if (d->ready_fields==3u && d->field1_first && parity==gui_rf_field1_parity(d->profile)) {
+        /* Field 2 then field 1: this field 1 starts the next frame. */
+        d->ready_fields=1u<<parity;
+    }
     if (d->ready_fields==3u) {
         d->status.frames_decoded++;
         d->status.color_locked=d->ready_color[0] && d->ready_color[1];
@@ -2523,6 +2528,10 @@ gui_rf_decoder_t *gui_rf_decoder_create_profile(gui_rf_profile_t profile) {
 
 gui_rf_decoder_t *gui_rf_decoder_create(gui_rf_format_t format) {
     return gui_rf_decoder_create_profile(format==GUI_RF_NTSC ? GUI_RF_PROFILE_NTSC_VHS : GUI_RF_PROFILE_PAL_VHS);
+}
+
+void gui_rf_decoder_set_field1_first(gui_rf_decoder_t *d, bool on) {
+    if (d) d->field1_first = on;
 }
 
 void gui_rf_decoder_set_scope_muted(gui_rf_decoder_t *d, bool muted) {

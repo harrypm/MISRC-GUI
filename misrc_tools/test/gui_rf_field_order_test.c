@@ -8,7 +8,12 @@
  * Test Gen frame start is field 2; one ending mid-frame is field 1. `end`'s
  * unit is the decoder's own, so the scale comes from the field spacing. The
  * test asserts gui_rf_field1_parity() per profile and that gui_rf_split_row
- * puts field 1's rows in the top block (one to one). */
+ * puts field 1's rows in the top block (one to one).
+ *
+ * Paused file stepping turns on gui_rf_decoder_set_field1_first (harrypm
+ * 2026-12-04: the Spectro's lines must match the dropouts in the picture):
+ * then every frame is field 1 + field 2, the Spectro's frame, and each
+ * publish is a field 2 completing. */
 #include "../misrc_gui/signal/gui_rf_preview.c"
 #include "../misrc_gui/signal/gui_testgen.h"
 #include <assert.h>
@@ -48,7 +53,7 @@ static void receive(void *context, const uint8_t *rgba, int width, int height,
     }
 }
 
-static void run(const char *name, gui_testgen_system_t system, gui_rf_profile_t profile) {
+static void run(const char *name, gui_testgen_system_t system, gui_rf_profile_t profile, bool field1_first) {
     const size_t fn = gui_testgen_frame_samples(system, TEST_RATE);
     int16_t *block = malloc(fn * TEST_FRAMES * sizeof(int16_t));
     float *rf = malloc(fn * TEST_FRAMES * sizeof(float));
@@ -60,6 +65,7 @@ static void run(const char *name, gui_testgen_system_t system, gui_rf_profile_t 
 
     gui_rf_decoder_t *decoder = gui_rf_decoder_create_profile(profile);
     assert(decoder);
+    gui_rf_decoder_set_field1_first(decoder, field1_first);
     events_t ev = {0};
     ev.decoder = decoder;
     for (size_t pos = 0; pos < fn * TEST_FRAMES;) {
@@ -112,9 +118,12 @@ static void run(const char *name, gui_testgen_system_t system, gui_rf_profile_t 
     }
     // The decoder publishes once per frame, as field 1 completes (measured),
     // so every publish must be a field 1 start on the Test Gen frame grid.
-    const bool ok = f1 >= 3 && f2 == 0 && !f1_bad && !f2_bad && !off_grid && rows > 0 && !split_bad;
-    printf("%-6s field 1 parity %d (%d seen, %d wrong), field 2 (%d seen, %d wrong), %d off grid, "
-           "Split: field 1 on top (%d of %d rows), %d bad: %s\n", name, want1, f1, f1_bad, f2, f2_bad,
+    // With field1_first every publish is a field 2 completing instead.
+    const bool order_ok = field1_first ? f2 >= 3 && f1 == 0 : f1 >= 3 && f2 == 0;
+    const bool ok = order_ok && !f1_bad && !f2_bad && !off_grid && rows > 0 && !split_bad;
+    printf("%-6s %s field 1 parity %d (%d seen, %d wrong), field 2 (%d seen, %d wrong), %d off grid, "
+           "Split: field 1 on top (%d of %d rows), %d bad: %s\n", name,
+           field1_first ? "f1+f2" : "any  ", want1, f1, f1_bad, f2, f2_bad,
            off_grid, top_rows, rows, split_bad, ok ? "ok" : "FAIL");
     if (!ok) failures++;
     free(block);
@@ -122,9 +131,11 @@ static void run(const char *name, gui_testgen_system_t system, gui_rf_profile_t 
 }
 
 int main(void) {
-    run("PAL", GUI_TESTGEN_PAL, GUI_RF_PROFILE_PAL_VHS);
-    run("NTSC", GUI_TESTGEN_NTSC, GUI_RF_PROFILE_NTSC_VHS);
-    run("SECAM", GUI_TESTGEN_SECAM, GUI_RF_PROFILE_SECAM_VHS);
+    for (int pairing = 0; pairing < 2; pairing++) {
+        run("PAL", GUI_TESTGEN_PAL, GUI_RF_PROFILE_PAL_VHS, pairing);
+        run("NTSC", GUI_TESTGEN_NTSC, GUI_RF_PROFILE_NTSC_VHS, pairing);
+        run("SECAM", GUI_TESTGEN_SECAM, GUI_RF_PROFILE_SECAM_VHS, pairing);
+    }
     if (failures) { printf("%d RF field order failure(s)\n", failures); return 1; }
     puts("RF field order: field 1 / 2 parity fixed per system; Split shows field 1 on top");
     return 0;

@@ -50,6 +50,11 @@ bool gui_spectrogram_apply_launch_arg(const char *arg);
 // the legacy --panel-view name "waterfall" opens Spectro vertical).
 void gui_spectrogram_set_vertical(void *state, bool vertical);
 
+// Fields one arrow-key step should move so this Spectro's paused window
+// moves exactly one step: 1 at the 1-field span, 2 at frame spans (their
+// windows sit on whole frames), 0 at second spans (no field lattice).
+int gui_spectrogram_step_fields(const void *state);
+
 //-----------------------------------------------------------------------------
 // Availability
 //-----------------------------------------------------------------------------
