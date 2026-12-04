@@ -73,6 +73,10 @@ Notes:
   calibration to 48 kHz stereo, Audio Mon gated; the GUI's SuperBeta preset
   uses the Hi-Fi-capable worker so Audio Mon works without changing the
   video profile.
+- **Hearing decoded audio**: audio decoded by an RF Preview panel (VHS /
+  Beta Hi-Fi, LaserDisc) plays through **Audio Mon** only while the channel
+  button next to it is on **CH3/4**. On **CH1/2**, Audio Mon plays the
+  capture device's CH1/2 inputs and no audio is decoded.
 - **Input rates**: 20/40/80 MHz native conversion; other 16–200 MHz rates
   via libsoxr. ED Beta and S-VHS use the dedicated wide-passband converter
   before their reduced-rate preview filters.

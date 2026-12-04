@@ -1312,6 +1312,7 @@ static void test_cvbs_generator_follow_50ohms(void) {
 
 int main(void) {
     test_cvbs_generator_follow_50ohms();
+    route_app.settings.audio_monitor_ch34=true;   // Decoded audio is monitored on CH3/4 only.
     atomic_store(&route_app.rf_source_rate_hz[0], 40000000);
     atomic_store(&route_app.rf_source_rate_hz[1], 40000000);
     video_panel_state_t *left=new_panel(), *right=new_panel(), *b=new_panel();
@@ -1429,6 +1430,19 @@ int main(void) {
     assert(monitor_source==beta_b.vhs_fm.decoder.worker);
     assert(atomic_load(&((route_worker_t*)monitor_source)->audio_enabled));
     atomic_store(&beta_right.active_plugin,VIDEO_PLUGIN_VHS_FM);
+    gui_video_update_rf_routes(&route_app);
+    assert(atomic_load(&creates)==7 && monitor_source==beta_right.vhs_fm.decoder.worker);
+    assert(atomic_load(&((route_worker_t*)monitor_source)->audio_enabled));
+    assert(!atomic_load(&((route_worker_t*)beta_b.vhs_fm.decoder.worker)->audio_enabled));
+    // CH1/2 picked: no decoder is the monitor source (the device's CH1/2 plays)
+    // and no decoder decodes audio; the pictures keep their workers.
+    route_app.settings.audio_monitor_ch34=false;
+    gui_video_update_rf_routes(&route_app);
+    assert(!monitor_source && atomic_load(&creates)==7 && atomic_load(&destroys)==4);
+    assert(!atomic_load(&((route_worker_t*)beta_right.vhs_fm.decoder.worker)->audio_enabled));
+    assert(!atomic_load(&((route_worker_t*)beta_b.vhs_fm.decoder.worker)->audio_enabled));
+    // Back on CH3/4 the same panel is heard again.
+    route_app.settings.audio_monitor_ch34=true;
     gui_video_update_rf_routes(&route_app);
     assert(atomic_load(&creates)==7 && monitor_source==beta_right.vhs_fm.decoder.worker);
     assert(atomic_load(&((route_worker_t*)monitor_source)->audio_enabled));

@@ -66,7 +66,8 @@ the **System** that matches the tape, PAL or NTSC.
 Use the corresponding frequency preset, **1.500 MHz (NTSC Hi-Fi)** or
 **1.600 MHz (PAL Hi-Fi)**, and keep both audio carriers inside the sampled
 band. The Hi-Fi I/Q path accepts **1.024, 1.200, 1.536, 2.048, or 2.400 MSPS**.
-Enable **Audio Mon** to listen to the decoded stereo audio. See the
+Enable **Audio Mon** and set the channel button next to it to **CH3/4** to
+listen to the decoded stereo audio. See the
 [VHS Hi-Fi decoder reference](DECODER_MODES.md#vhs-hi-fi-audio-decoder).
 
 ## Record a single Hi-Fi RF file
@@ -100,7 +101,8 @@ at 8 MSPS.
    This device handles both formats on builds with libFLAC playback support.
 3. In the **Video** panel for channel A, choose **RF Preview**, **Format: VHS**,
    **Preset: Hi-Fi**, and the tape's **System** (PAL or NTSC). Enable **Audio Mon**
-   to hear the decoded stereo audio.
+   and set the channel button next to it to **CH3/4** to hear the decoded
+   stereo audio.
 
 Keep the generated `_hifi_rf_16-bit_8.000msps.s16` filename ending when renaming
 a raw capture so playback can identify its sample rate and sample scaling.

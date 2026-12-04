@@ -9353,6 +9353,15 @@ void gui_video_update_rf_routes(gui_app_t *app) {
         ld_source = false;
         audio_paused = false;
     }
+    // Decoded audio is monitored on CH3/4 only (harrypm 2026-12-04): with
+    // CH1/2 picked no decoder is the monitor source, so Audio Mon plays the
+    // device's CH1/2 and no decoder spends time on audio.
+    if (!app->settings.audio_monitor_ch34) {
+        audio_source = NULL;
+        burst_audio = false;
+        ld_source = false;
+        audio_paused = false;
+    }
     // A replacement worker or track must not inherit an older tail on the same channel.
     if (file_playback && (!s_rf_audio_source || audio_source != s_rf_audio_source || track_changed))
         gui_playback_set_ld_audio_channel(app, -1);
