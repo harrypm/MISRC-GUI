@@ -309,3 +309,30 @@ HTTP/1.0, GET-only, socket→bind→listen→accept→per-client pthread. Endpoi
 - Client audio ingest uses the server-reported `audio_frame_bytes` for re-framing; correct for the common 24-bit/4ch (12-byte) case.
 - Mirrored device list replaces the local dropdown in client mode (intended master/slave); switching back to Local re-enumerates local devices.
 - Client-side local recording of the ingested stream is not wired in v1 (the record control forwards to the server, master/slave).
+
+### Follow-up to pick up: stream loaded files in player mode (2026-12-04, not started)
+
+- **Input (harrypm):** "make one quick dev note about streaming loaded files in player mode which I will
+  follow up on later for server --> client modes". Scope and design to come from harrypm; nothing built.
+- **Where it stands (code read, 2026-12-04):**
+  - The server's data tap (`gui_net_tap_rf` / `gui_net_tap_audio`) sits only at the end of
+    `gui_capture_callback` (`input/gui_capture.c`), the live-hardware path.
+  - Player mode (`input/gui_playback.c`) writes decoded FLAC samples straight into `BUF_CAPTURE_RF`,
+    `BUF_CAPTURE_RF_A` / `_B` and `BUF_CAPTURE_AUDIO` from its own thread and never calls the tap, so a
+    server playing a file sends clients nothing today.
+  - Clients ingest `/rf` + `/baseband` as a live capture; there is no notion of a file position, pause,
+    seek or paused step on the wire.
+- **Direction (harrypm, 2026-12-04):** "should stream like a live capture does on start/stop with
+  play/pause and seak actions calling data on demand".
+  - Start / Stop behave as they do for a live capture: the server streams the playing file to clients
+    over the existing `/rf` + `/baseband` feed.
+  - Play / pause and seek are transport actions forwarded to the server; the server reads and sends
+    the file's data on demand for the new position, rather than the client buffering the whole file.
+- **Answers (harrypm, 2026-12-04):** "buffers, A/B files are seperate they both are prsented and
+  streamed on demand, file picking remotly should be noted but would need some UX consideration when
+  in client mode".
+  - Field steps: buffers (read as: served from buffered data around the playhead, as the local player's
+    kept frames / look-ahead do, not a new on-demand fetch per step; to confirm at follow-up).
+  - A / B files are separate: each is presented and streamed on demand on its own.
+  - Remote file picking: wanted, noted here; it needs its own UX pass for client mode before any build
+    (hard rule 0). `net/gui_remote_fs.c` already browses server paths read-only.
