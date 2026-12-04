@@ -956,6 +956,14 @@ if raylib_dep.found()
     )
     test('gui_caption_logic', caption_logic_test)
 
+    # Paused step presentation in lockstep (core/gui_step_sync.h): the Video
+    # panel and the Spectro show a new playhead in the same drawn frame.
+    step_sync_test = executable('gui_step_sync_test',
+      ['test/gui_step_sync_test.c'],
+      c_args: gui_cflags,
+    )
+    test('gui_step_sync', step_sync_test)
+
     fft_label_test = executable('gui_fft_label_test',
       ['test/gui_fft_label_harness.c', 'misrc_gui/ui/gui_chrome_hide.c',
        'misrc_gui/visualization/gui_text.c'],

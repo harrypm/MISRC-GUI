@@ -7788,6 +7788,18 @@ size_t gui_playback_analysis_field_marks(gui_app_t *app, int channel,
 #endif
 }
 
+bool gui_playback_analysis_window_pending(gui_app_t *app, int channel) {
+    (void)app;
+    if (channel != 0 && channel != 1) return false;
+#if LIBFLAC_ENABLED == 1
+    playback_analysis_t *a = &s_analysis[channel];
+    if (!atomic_load(&s_playback->running) || a->owner != s_playback || a->failed) return false;
+    return atomic_load(&a->req_seq) != atomic_load(&a->done_seq);
+#else
+    return false;
+#endif
+}
+
 bool gui_playback_poll_analysis_window(gui_app_t *app, int channel,
                                         uint64_t *io_seq,
                                         const float **out_magnitudes,

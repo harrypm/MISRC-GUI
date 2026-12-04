@@ -342,6 +342,9 @@ size_t gui_playback_analysis_field_marks(gui_app_t *app, int channel,
 // render thread only resamples + LUT-maps these (no FFTs on the render path).
 // The array is pinned until the next successful poll on this channel or stop;
 // do not retain it across disconnect/reconnect.
+// True while the newest request's window is not finished yet (the poll
+// below would still return an older one, or nothing).
+bool gui_playback_analysis_window_pending(gui_app_t *app, int channel);
 bool gui_playback_poll_analysis_window(gui_app_t *app, int channel,
                                         uint64_t *io_seq,
                                         const float **out_magnitudes,

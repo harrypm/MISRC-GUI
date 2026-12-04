@@ -110,7 +110,9 @@ typedef struct spectro_engine {
     bool analysis_rerequest;         // Span/palette changed; re-request on next render
     uint64_t analysis_playhead;      // Playhead sample of the last request
     uint64_t analysis_req_center;    // Centre sample of the last request (snapped for field spans)
-    double analysis_t0;              // Window start (s) of the last request
+    double analysis_t0;              // Window start (s) of the window on screen
+    double analysis_req_t0;          // ... of the last request (becomes analysis_t0 when it publishes)
+    bool analysis_shown;             // A window has been published this paused session
     double line_seconds;             // One line of the Video System setting (64 / 63.56 us)
     // Field lock (harrypm 2026-11-19: "frame/field locked with the decoder
     // mode that is active"): the field lattice is anchored at lattice_t0, the
@@ -645,17 +647,31 @@ static void spectro_update_paused_window(spectro_engine_t *e, gui_app_t *app, in
         e->analysis_requested = true;
         e->analysis_rerequest = false;
         e->analysis_req_center = center;
-        e->analysis_t0 = t0;
-        e->mark_count = 0;          // until this window's marks publish
+        // The axis and the field marks stay with the window on screen until
+        // this one publishes (no blank marks or shifted labels in between).
+        e->analysis_req_t0 = t0;
+        if (!e->analysis_shown) {
+            e->analysis_t0 = t0;
+            e->mark_count = 0;
+        }
     }
     e->analysis_playhead = playhead;
 
     const float *mags = NULL;
     size_t slice_count = 0;
     size_t bins = 0;
-    if (gui_playback_poll_analysis_window(app, channel, &e->analysis_seq,
+    // Lockstep with the channel's other paused panels (the Video panel): the
+    // finished window goes on screen in the frame they show the same playhead.
+    const bool present = gui_step_sync_present(app ? &app->step_sync : NULL, channel, e, playhead,
+                                               !gui_playback_analysis_window_pending(app, channel));
+    if (present && gui_playback_poll_analysis_window(app, channel, &e->analysis_seq,
                                            &mags, &slice_count, &bins) &&
         mags && bins > 0) {
+        e->analysis_t0 = e->analysis_req_t0;
+        e->analysis_shown = true;
+        if (app && getenv("MISRC_STEP_TRACE"))
+            fprintf(stderr, "[STEP] spectro ch=%d frame=%llu window shown cue=%llu\n", channel,
+                    (unsigned long long)app->step_sync.frame, (unsigned long long)playhead);
         // The worker already FFT'd the full contiguous columns (gui_playback.c):
         // the render only resamples each magnitude frame to the panel's
         // frequency resolution and writes the column — no render-thread
@@ -1433,6 +1449,7 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
             e->analysis_rerequest = false;
             e->analysis_playhead = 0;
             e->analysis_seq = 0;
+            e->analysis_shown = false;
             spectro_set_span(e, s_spec_launch.span);
             e->lattice_t0 = 0.0;
             e->lattice_locked = false;

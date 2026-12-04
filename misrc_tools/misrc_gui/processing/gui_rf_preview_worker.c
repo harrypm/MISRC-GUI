@@ -13,6 +13,7 @@
 
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -54,6 +55,9 @@ _Static_assert(GUI_RF_LD_AUDIO_DTS <= RF_AUDIO_MODE_MASK, "LD audio mode must fi
  * 48 PAL frames are about 2 s; at 768 x 626 x 4 bytes that is 92 MB. */
 #define RF_STEP_HISTORY_FRAMES 48u
 #define RF_STEP_SAME_FRAME (GUI_RF_DECODE_RATE_HZ / 10000u)   /* 0.1 ms: the same picture decoded again */
+/* The first pictures after the decoder starts afresh (a seek, a dropped block)
+ * are decoded while it is still locking: never kept. */
+#define RF_STEP_SETTLE_FRAMES 2u
 #define RF_LD_FALLBACK_DELAY (GUI_RF_DECODE_RATE_HZ / 1000u * 240u)
 #define RF_LD_FRAME_TOLERANCE (GUI_RF_DECODE_RATE_HZ / 2000u)
 
@@ -197,6 +201,8 @@ struct gui_rf_preview_worker {
     size_t step_stride;
     unsigned step_next, step_count;
     uint64_t step_control;
+    /* Pictures decoded since the decoder last started afresh (worker thread). */
+    unsigned frames_since_reset;
     rf_ld_frame_t step_frames[RF_STEP_HISTORY_FRAMES];
     /* Stream epoch of the newest paused step block submitted: queued blocks
      * of an older step are skipped, not decoded. */
@@ -635,6 +641,7 @@ static void rf_reset_decoder_preserve(gui_rf_preview_worker_t *w, const char *re
     if (w->wide_resampler) gui_rf_resampler_reset(w->wide_resampler);
     w->narrow_stream_valid = false;
     w->stream_valid = false;
+    w->frames_since_reset = 0;
     rf_clear_frame(w, reason, preserve_frame);
 }
 
@@ -750,10 +757,11 @@ static uint8_t *rf_ld_frame_destination(gui_rf_preview_worker_t *w, size_t bytes
     return w->ld_frame_pixels + next * w->ld_frame_stride;
 }
 
-/* frame_mutex held. Keep this picture for paused stepping. The same picture
- * decoded again (a step's lead-in) replaces its old copy, so re-decodes do
- * not push the pictures behind the playhead out. Allocation failure, or a
- * change of the output controls or geometry, starts the history afresh. */
+/* frame_mutex held. Keep this picture for paused stepping. A picture that is
+ * already kept stays as it is: a step's lead-in decodes it again, no better
+ * than the first time, and must not push the pictures behind the playhead
+ * out. Allocation failure, or a change of the output controls or geometry,
+ * starts the history afresh. */
 static void rf_step_history_store(gui_rf_preview_worker_t *w, const uint8_t *rgba, size_t bytes,
                                   uint64_t end_sample, int width, int height) {
     if (w->step_control != w->applied_control || bytes > w->step_stride) {
@@ -766,23 +774,15 @@ static void rf_step_history_store(gui_rf_preview_worker_t *w, const uint8_t *rgb
             w->step_stride = bytes;
         }
     }
-    unsigned slot = RF_STEP_HISTORY_FRAMES;
     for (unsigned i = 0; i < w->step_count; ++i) {
         const rf_ld_frame_t *f = &w->step_frames[i];
         uint64_t apart = f->end_sample > end_sample ? f->end_sample - end_sample : end_sample - f->end_sample;
-        if (apart <= RF_STEP_SAME_FRAME && f->width == width && f->height == height) { slot = i; break; }
+        if (apart <= RF_STEP_SAME_FRAME && f->width == width && f->height == height) return;
     }
-    /* A re-decoded picture keeps its generation: a panel showing it has
-     * nothing new to fetch. */
-    uint64_t generation = w->generation;
-    if (slot == RF_STEP_HISTORY_FRAMES) {
-        slot = w->step_next;
-        w->step_next = (slot + 1u) % RF_STEP_HISTORY_FRAMES;
-        if (w->step_count < RF_STEP_HISTORY_FRAMES) ++w->step_count;
-    } else {
-        generation = w->step_frames[slot].generation;
-    }
-    w->step_frames[slot] = (rf_ld_frame_t){generation, end_sample, width, height};
+    unsigned slot = w->step_next;
+    w->step_next = (slot + 1u) % RF_STEP_HISTORY_FRAMES;
+    if (w->step_count < RF_STEP_HISTORY_FRAMES) ++w->step_count;
+    w->step_frames[slot] = (rf_ld_frame_t){w->generation, end_sample, width, height};
     memcpy(w->step_pixels + slot * w->step_stride, rgba, bytes);
 }
 
@@ -829,8 +829,10 @@ static void rf_frame_callback(void *context, const uint8_t *rgba, int width,
         w->ld_frame_count = 0;
     }
     memcpy(destination, rgba, bytes);
-    if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed))
+    if (!laserdisc && atomic_load_explicit(&w->step_history_enabled, memory_order_relaxed) &&
+        w->frames_since_reset >= RF_STEP_SETTLE_FRAMES)
         rf_step_history_store(w, rgba, bytes, end_sample, width, height);
+    if (w->frames_since_reset < UINT_MAX) ++w->frames_since_reset;
     w->frame_width = width;
     w->frame_height = height;
     w->frame_control = w->applied_control;
@@ -2039,6 +2041,38 @@ void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *w) {
     rf_mutex_unlock(&w->frame_mutex);
 }
 
+/* frame_mutex held. The kept picture for RF position `sample`: the newest one
+ * ending at or before it and less than `reach` before it. The decoder pairs
+ * fields into frames from wherever it locked, so a re-decode can keep
+ * pictures one field off the others: with grid_period, only pictures a whole
+ * number of periods from grid_end count, so stepping stays on one pairing.
+ * RF_STEP_HISTORY_FRAMES when none is kept. */
+static unsigned rf_step_pick(const gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
+                             uint64_t grid_end, uint64_t grid_period) {
+    unsigned best = RF_STEP_HISTORY_FRAMES;
+    if (!w->step_count || w->step_control != atomic_load_explicit(&w->control, memory_order_acquire)) return best;
+    for (unsigned i = 0; i < w->step_count; ++i) {
+        uint64_t end = w->step_frames[i].end_sample;
+        if (end > sample || sample - end >= reach) continue;
+        if (grid_period) {
+            uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
+            if (off > grid_period / 2) off = grid_period - off;
+            if (off > grid_period / 8) continue;
+        }
+        if (best == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best].end_sample) best = i;
+    }
+    return best;
+}
+
+bool gui_rf_preview_worker_has_step_frame(gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
+                                          uint64_t grid_end, uint64_t grid_period) {
+    if (!w) return false;
+    rf_mutex_lock(&w->frame_mutex);
+    const bool kept = rf_step_pick(w, sample, reach, grid_end, grid_period) != RF_STEP_HISTORY_FRAMES;
+    rf_mutex_unlock(&w->frame_mutex);
+    return kept;
+}
+
 bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *w, uint64_t sample, uint64_t reach,
                                            uint64_t grid_end, uint64_t grid_period,
                                            uint8_t *rgba, size_t capacity, uint64_t *generation,
@@ -2048,42 +2082,23 @@ bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *w, uint64_t 
     if (!w || !rgba || !generation) return false;
     bool found = false;
     rf_mutex_lock(&w->frame_mutex);
-    if (w->step_count && w->step_control == atomic_load_explicit(&w->control, memory_order_acquire)) {
-        /* The decoder pairs fields into frames from wherever it locked, so a
-         * re-decode can keep pictures one field off the others. Stay on the
-         * grid of the picture already shown where one of its frames is kept:
-         * a step then changes the picture once, not again when a re-decode
-         * adds an off-grid frame nearer the playhead. */
-        unsigned best = RF_STEP_HISTORY_FRAMES, best_on_grid = RF_STEP_HISTORY_FRAMES;
-        for (unsigned i = 0; i < w->step_count; ++i) {
-            uint64_t end = w->step_frames[i].end_sample;
-            if (end > sample || sample - end >= reach) continue;
-            if (best == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best].end_sample) best = i;
-            if (!grid_period) continue;
-            uint64_t off = (end > grid_end ? end - grid_end : grid_end - end) % grid_period;
-            if (off > grid_period / 2) off = grid_period - off;
-            if (off <= grid_period / 8 &&
-                (best_on_grid == RF_STEP_HISTORY_FRAMES || end > w->step_frames[best_on_grid].end_sample))
-                best_on_grid = i;
+    const unsigned best = rf_step_pick(w, sample, reach, grid_end, grid_period);
+    if (best != RF_STEP_HISTORY_FRAMES) {
+        const rf_ld_frame_t frame = w->step_frames[best];
+        size_t bytes = (size_t)frame.width * frame.height * 4u;
+        found = capacity >= bytes;
+        if (found && frame.generation != *generation) {
+            memcpy(rgba, w->step_pixels + best * w->step_stride, bytes);
+            *generation = frame.generation;
+            if (width) *width = frame.width;
+            if (height) *height = frame.height;
+            if (copied) *copied = true;
         }
-        if (best_on_grid != RF_STEP_HISTORY_FRAMES) best = best_on_grid;
-        if (best != RF_STEP_HISTORY_FRAMES) {
-            const rf_ld_frame_t frame = w->step_frames[best];
-            size_t bytes = (size_t)frame.width * frame.height * 4u;
-            found = capacity >= bytes;
-            if (found && frame.generation != *generation) {
-                memcpy(rgba, w->step_pixels + best * w->step_stride, bytes);
-                *generation = frame.generation;
-                if (width) *width = frame.width;
-                if (height) *height = frame.height;
-                if (copied) *copied = true;
-            }
-            if (found && stats) {
-                rf_refresh_interval(w, rf_now_us(w));
-                rf_copy_stats(w, stats);
-                stats->generation = frame.generation;
-                stats->frame_end_sample = frame.end_sample;
-            }
+        if (found && stats) {
+            rf_refresh_interval(w, rf_now_us(w));
+            rf_copy_stats(w, stats);
+            stats->generation = frame.generation;
+            stats->frame_end_sample = frame.end_sample;
         }
     }
     rf_mutex_unlock(&w->frame_mutex);

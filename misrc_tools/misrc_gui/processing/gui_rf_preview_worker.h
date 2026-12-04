@@ -168,16 +168,20 @@ bool gui_rf_preview_worker_take_frame(gui_rf_preview_worker_t *worker,
                                       uint64_t *generation, int *width,
                                       int *height, gui_rf_preview_stats_t *stats);
 /* Paused stepping in file playback. While enabled, the worker keeps its last
- * decoded pictures (about 2 s, not LaserDisc) by their RF position, across
- * seeks. Changing the setting, or clear, empties the history: clear it when
- * the source file changes. */
+ * decoded pictures (about 2 s, not LaserDisc, not the first ones after the
+ * decoder starts afresh) by their RF position, across seeks. Changing the
+ * setting, or clear, empties the history: clear it when the source file
+ * changes. */
 void gui_rf_preview_worker_set_step_history(gui_rf_preview_worker_t *worker, bool enabled);
 void gui_rf_preview_worker_clear_step_history(gui_rf_preview_worker_t *worker);
-/* The newest kept picture that ends at or before `sample` (20 MSPS axis, as
- * stats.frame_end_sample) and less than `reach` before it. With grid_period
- * (one frame), a picture whose end is a whole number of frames from grid_end
- * is preferred, so stepping stays on one field pairing. True when one is
- * kept; it is copied (and *copied set) only when it is not *generation. */
+/* The kept picture for RF position `sample` (20 MSPS axis, as
+ * stats.frame_end_sample): the newest one that ends at or before it and less
+ * than `reach` before it. With grid_period (one frame), only pictures whose
+ * end is a whole number of frames from grid_end count, so stepping stays on
+ * one field pairing. `has` only asks; `take` copies the picture (and sets
+ * *copied) when it is not *generation. Both are true when one is kept. */
+bool gui_rf_preview_worker_has_step_frame(gui_rf_preview_worker_t *worker, uint64_t sample, uint64_t reach,
+                                          uint64_t grid_end, uint64_t grid_period);
 bool gui_rf_preview_worker_take_step_frame(gui_rf_preview_worker_t *worker, uint64_t sample, uint64_t reach,
                                            uint64_t grid_end, uint64_t grid_period,
                                            uint8_t *rgba, size_t capacity, uint64_t *generation,

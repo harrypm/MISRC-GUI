@@ -10332,28 +10332,40 @@ static void cvbs_vtable_render(void *state, gui_app_t *app, int channel,
     // playback step-back lead-in is decoded but not shown: the previous
     // picture stays until the step lands (gui_playback_display_hold_channel).
     const bool hold = app && gui_playback_display_hold_channel(app, channel);
-    if (!hold) {
-        gui_cvbs_swap_buffers(&panel->cvbs.decoder);
-        gui_cvbs_swap_buffers(&panel->tape_decode.decoder);
-    }
     atomic_store(&panel->vhs_fm.decoder.input_supported,atomic_load(&app->rf_preview_input_supported));
-    // Paused file playback: the picture for the playhead comes from the
-    // worker's step history when it is kept there (harrypm 2026-12-04: keep
-    // the frames around the playhead so steps are instant), else live.
-    bool kept = false;
-    if (app && channel >= 0 && channel < 2 && panel->vhs_fm.decoder.worker &&
-        gui_playback_is_running(app) && gui_playback_is_channel_paused(app, channel)) {
+    // Paused file playback: the RF Preview picture for the playhead comes
+    // from the worker's kept frames when it is there (harrypm 2026-12-04:
+    // keep the frames around the playhead so steps are instant), else live.
+    // The new picture goes on screen in the frame the channel's other paused
+    // panels (the Spectro) show the same playhead (core/gui_step_sync.h).
+    bool kept = false, present = true;
+    uint64_t cue = 0, at = 0, frame = 0;
+    const bool paused_file = app && channel >= 0 && channel < 2 && gui_playback_is_running(app) &&
+                             gui_playback_is_channel_paused(app, channel);
+    if (paused_file) {
+        cue = gui_playback_get_cue_samples_channel(app, channel);
         const uint64_t rate = (uint64_t)atomic_load(&app->rf_source_rate_hz[channel]);
-        if (rate) {
-            const uint64_t cue = gui_playback_get_cue_samples_channel(app, channel);
-            const uint64_t at = (cue / rate) * GUI_RF_DECODE_RATE_HZ + (cue % rate) * GUI_RF_DECODE_RATE_HZ / rate;
+        bool ready = !hold;
+        if (rate && panel->vhs_fm.decoder.worker) {
+            at = (cue / rate) * GUI_RF_DECODE_RATE_HZ + (cue % rate) * GUI_RF_DECODE_RATE_HZ / rate;
             const bool ntsc = gui_rf_profile_format(gui_vhs_fm_get_profile(&panel->vhs_fm.decoder)) == GUI_RF_NTSC;
-            const uint64_t frame = ntsc ? GUI_RF_DECODE_RATE_HZ / 30000u * 1001u : GUI_RF_DECODE_RATE_HZ / 25u;
+            frame = ntsc ? GUI_RF_DECODE_RATE_HZ / 30000u * 1001u : GUI_RF_DECODE_RATE_HZ / 25u;
+            if (panel->active_plugin == VIDEO_PLUGIN_VHS_FM &&
+                gui_vhs_fm_has_step(&panel->vhs_fm.decoder, at, frame)) ready = true;
+        }
+        present = gui_step_sync_present(&app->step_sync, channel, panel, cue, ready);
+    }
+    if (present) {
+        if (!hold) {
+            gui_cvbs_swap_buffers(&panel->cvbs.decoder);
+            gui_cvbs_swap_buffers(&panel->tape_decode.decoder);
+        }
+        if (frame) {
             kept = gui_vhs_fm_take_step(&panel->vhs_fm.decoder, at, frame);
             if (kept && panel->active_plugin == VIDEO_PLUGIN_VHS_FM) atomic_store(&s_rf_step_shown[channel], cue + 1);
         }
+        if (!kept && !hold) gui_vhs_fm_swap_buffers(&panel->vhs_fm.decoder);
     }
-    if (!kept && !hold) gui_vhs_fm_swap_buffers(&panel->vhs_fm.decoder);
     {   // MISRC_STEP_TRACE=1: the hold and the decoder's frames around a step.
         static int trace = -1;
         if (trace < 0) trace = getenv("MISRC_STEP_TRACE") != NULL;
@@ -10367,8 +10379,9 @@ static void cvbs_vtable_render(void *state, gui_app_t *app, int channel,
                 st.blocks_dropped != last_drop[channel] ||
                 panel->vhs_fm.decoder.generation != last_shown[channel]) {
                 last_shown[channel] = panel->vhs_fm.decoder.generation;
-                fprintf(stderr, "[STEP] t=%.3f ch=%d hold=%d kept=%d worker gen=%llu end=%llu shown gen=%llu end=%llu cue=%llu "
-                        "dropped=%llu resets=%llu locked=%d\n", GetTime(), channel, (int)hold, (int)kept,
+                fprintf(stderr, "[STEP] t=%.3f ch=%d frame=%llu hold=%d present=%d kept=%d worker gen=%llu end=%llu shown gen=%llu end=%llu cue=%llu "
+                        "dropped=%llu resets=%llu locked=%d\n", GetTime(), channel, (unsigned long long)app->step_sync.frame,
+                        (int)hold, (int)present, (int)kept,
                         (unsigned long long)st.generation, (unsigned long long)st.frame_end_sample,
                         (unsigned long long)panel->vhs_fm.decoder.generation,
                         (unsigned long long)panel->vhs_fm.decoder.stats.frame_end_sample,

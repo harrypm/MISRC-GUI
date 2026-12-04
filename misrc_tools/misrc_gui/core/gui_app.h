@@ -9,6 +9,7 @@
 #include <time.h>
 #include "raylib.h"
 #include "../../common/buffer_manager.h"
+#include "gui_step_sync.h"
 #include "../../common/file_utils.h"
 #ifdef ENABLE_DDD
 #include "../../common/ddd_protocol.h"
@@ -574,6 +575,9 @@ typedef struct gui_app {
     // Decoded Hi-Fi owns CH3/4 (meters + monitor): written by gui_hifi34.c,
     // read by the toolbar. Peaks use the audio_peak scale (24-bit magnitude).
     atomic_bool hifi34_owns_ch34;
+    // Paused field / frame steps: the channel's panels show a new playhead
+    // in the same frame (core/gui_step_sync.h; render thread only).
+    gui_step_sync_t step_sync;
     atomic_uint_fast32_t hifi34_peak[2];
     // Radio panel audio level on the CH3/4 meters (harrypm 2026-11-27: "working
     // level meters in Ch3/4 when decoding FM like HiFi-Decoding"): peak of the

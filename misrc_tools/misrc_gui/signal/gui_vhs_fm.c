@@ -206,15 +206,24 @@ void gui_vhs_fm_swap_buffers(vhs_fm_decoder_t *decoder) {
     }
     if (copied) decoder->texture_dirty = true;
 }
+// Whether gui_vhs_fm_take_step would find a kept picture (no copy).
+bool gui_vhs_fm_has_step(vhs_fm_decoder_t *decoder, uint64_t sample, uint64_t frame) {
+    if (!decoder || !decoder->worker || decoder->ld_tail_latched) return false;
+    const uint64_t shown_end = decoder->generation ? decoder->stats.frame_end_sample : 0;
+    return gui_rf_preview_worker_has_step_frame(decoder->worker, sample, frame + frame / 16,
+                                                shown_end, shown_end ? frame : 0);
+}
+
 // Paused stepping: show the kept picture for RF position `sample` (20 MSPS
 // axis; `frame` = one frame on it) when the worker has one. False = not
 // kept: the caller falls back to the live picture.
 bool gui_vhs_fm_take_step(vhs_fm_decoder_t *decoder, uint64_t sample, uint64_t frame) {
     if (!decoder || !decoder->worker || decoder->ld_tail_latched) return false;
     bool copied = false;
-    // Up to a frame and a half back; on the shown picture's frame grid.
+    // The frame the playhead is in (a little slack for tape speed), on the
+    // shown picture's frame grid.
     const uint64_t shown_end = decoder->generation ? decoder->stats.frame_end_sample : 0;
-    const bool kept = gui_rf_preview_worker_take_step_frame(decoder->worker, sample, frame + frame / 2,
+    const bool kept = gui_rf_preview_worker_take_step_frame(decoder->worker, sample, frame + frame / 16,
                           shown_end, shown_end ? frame : 0, decoder->rgba,
                           RF_RGBA_BYTES, &decoder->generation, &decoder->width, &decoder->height,
                           &decoder->stats, &copied);

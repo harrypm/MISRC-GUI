@@ -2441,6 +2441,7 @@ int main(int argc, char **argv) {
                 }
             }
 
+            gui_step_sync_begin_frame(&app.step_sync);
             gui_field_step_keys(&app);
             gui_debug_field_step(&app);
             gui_field_step_pump(&app);

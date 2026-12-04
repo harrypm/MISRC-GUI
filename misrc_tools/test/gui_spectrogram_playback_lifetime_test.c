@@ -93,6 +93,7 @@ void gui_playback_request_analysis_window(gui_app_t *app, int channel,
     assert(channel == test_channel);
 }
 
+bool gui_playback_analysis_window_pending(gui_app_t *app, int channel) { (void)app; (void)channel; return false; }
 bool gui_playback_poll_analysis_window(gui_app_t *app, int channel,
                                        uint64_t *seq, const float **magnitudes,
                                        size_t *slices, size_t *bins) {
