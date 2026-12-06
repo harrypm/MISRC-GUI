@@ -1,0 +1,224 @@
+--- a/misrc_tools/misrc_gui/signal/gui_rf_preview.c
++++ b/misrc_tools/misrc_gui/signal/gui_rf_preview.c
+@@ -1605,6 +1605,20 @@
+     }
+     for (int y=0; y<rows; ++y)
+         periods[y]=rf_clamp(lines[y+1]-lines[y], nominal*.8, nominal*1.2);
++#ifdef RF_LOCK_DEBUG
++    {   /* H timing jitter: second difference of measured line starts (ns at
++         * 5 MSPS = 200 ns / sample) over consecutive measured anchors. */
++        static double d2[RF_MAX_LINES]; int n2=0;
++        for (int y=1; y<rows; ++y)
++            if (h_anchor[y-1] && h_anchor[y] && h_anchor[y+1])
++                d2[n2++]=fabs((lines[y+1]-2.0*lines[y]+lines[y-1])*200.0);
++        if (n2>20) {
++            for (int i=1;i<n2;i++){double v=d2[i];int j=i-1;while(j>=0&&d2[j]>v){d2[j+1]=d2[j];j--;}d2[j+1]=v;}
++            fprintf(stderr,"JITTER par %d n %d med %.1f p95 %.1f max %.1f\n",parity,n2,
++                    d2[n2/2],d2[(int)(n2*.95)],d2[n2-1]);
++        }
++    }
++#endif
+     if (laserdisc) {
+         for (int y=0; y<rows; ++y) luma_wow[y]=1.0;
+     } else {
+@@ -1700,9 +1714,46 @@
+      * advert (PAL) 39.6% -> 92.4%, Sony / Panasonic NTSC samples 95-97% ->
+      * 99.6%; the advert's black-and-white section stays grey. */
+     const double acquire=d->format==GUI_RF_PAL ? .40 : .65;
++#ifdef RF_LOCK_NO_HOLD
++    const double needed=acquire;
++#else
+     const double needed=(d->color_hold && !laserdisc) ? acquire*.5 : acquire;
++#endif
+     color = burst_count>rows*3/4 && coherence>needed;
+     if (!laserdisc) d->color_hold=color;
++#ifdef RF_LOCK_DEBUG
++    {
++        /* local: same-swing bursts two lines apart (drift-free agreement);
++         * halves: common phase of the first vs second half of the field. */
++        double lre=0,lim=0; int ln=0;
++        rf_complex_t h0={0,0},h1={0,0};
++        for (int y=0; y<rows; ++y) if (valid[y]) {
++            double ure=corrected[y].re/magnitudes[y], uim=corrected[y].im/magnitudes[y];
++            if (y<rows/2) { h0.re+=ure; h0.im+=uim; } else { h1.re+=ure; h1.im+=uim; }
++            if (y>=2 && valid[y-2]) {
++                double pre=corrected[y-2].re/magnitudes[y-2], pim=corrected[y-2].im/magnitudes[y-2];
++                lre+=ure*pre+uim*pim; lim+=uim*pre-ure*pim; ln++;
++            }
++        }
++        double drift=(atan2(h1.im,h1.re)-atan2(h0.im,h0.re))*180.0/RF_PI;
++        while (drift>180) drift-=360; while (drift<-180) drift+=360;
++        fprintf(stderr,"FIELD par %d rows %d bursts %d coh %.3f local %.3f halfdrift %+.0f step %.0f color %d\n",
++                parity,rows,burst_count,coherence,ln?hypot(lre,lim)/ln:0.0,drift,track_step*180.0/RF_PI,color);
++        if (getenv("RF_LOCK_LINES")) {
++            /* per-line burst phase after track rotation, relative to the
++             * field's common phase (PAL: expect +/-45 alternating) */
++            const double cp=atan2(common.im,common.re);
++            fprintf(stderr,"LINES par %d:",parity);
++            for (int y=0; y<rows; ++y) {
++                double a=(atan2(corrected[y].im,corrected[y].re)-cp)*180.0/RF_PI;
++                while (a>180) a-=360; while (a<-180) a+=360;
++                if (y%2==0) fprintf(stderr,"%s%d:%+.0f/",y%32==0?"\n  ":" ",y,a);
++                else fprintf(stderr,"%+.0f%s",a,valid[y]?"":"x");
++            }
++            fprintf(stderr,"\n");
++        }
++    }
++#endif
+     /* A held field (coloured below the acquire coherence) only colours the
+      * lines whose burst agrees with the field's consensus: within 90
+      * degrees of it after the track rotation (PAL's swing sits at +/-45,
+@@ -1711,15 +1762,21 @@
+      * decoding against them showed yellow bars as pink. Those lines go
+      * grey (as SECAM's per-row validity), and leave the PAL switch vote and
+      * the S-VHS phase smoothing. Fields at full coherence are unchanged. */
++    int held_grey=0;
+     if (color && coherence<=acquire && !laserdisc) {
+         const double consensus=atan2(common.im,common.re);
+         for (int y=0; y<rows; ++y) if (valid[y]) {
+             double rel=atan2(corrected[y].im,corrected[y].re)-consensus;
+             while (rel>RF_PI) rel-=2.0*RF_PI;
+             while (rel<-RF_PI) rel+=2.0*RF_PI;
+-            if (fabs(rel)>RF_PI*.5) valid[y]=false;
++            if (fabs(rel)>RF_PI*.5) { valid[y]=false; held_grey++; }
+         }
+     }
++#ifdef RF_LOCK_DEBUG
++    if (held_grey) fprintf(stderr,"HELD par %d greyed %d lines\n",parity,held_grey);
++#else
++    (void)held_grey;
++#endif
+     if (!color) rf_color_loss(d,burst_count<=rows*3/4
+         ? "insufficient valid color bursts" :
+           laserdisc ? "incoherent composite burst phase" : "incoherent tape track/burst phase");
+@@ -2038,6 +2095,19 @@
+                                 bool allow_recovery) {
+     double us=(end-start)/5.0, spacing=start-d->last_pulse;
+     double nominal=d->p.line_us*5.0;
++#ifdef RF_LOCK_DEBUG
++    /* pulse log for vertical-reject forensics (RF_PULSE_LOG=1) */
++    static double s_plog_start[32], s_plog_us[32]; static int s_plog_head, s_plog_on=-1;
++    if (s_plog_on<0) s_plog_on=getenv("RF_PULSE_LOG")!=NULL;
++    if (s_plog_on) { s_plog_start[s_plog_head&31]=start; s_plog_us[s_plog_head&31]=us; s_plog_head++; }
++#define RF_PULSE_LOG_DUMP(why) do { if (s_plog_on) { \
++        fprintf(stderr,"PULSES before reject (%s): [us @ +lines]\n  ",why); \
++        for (int k_=24; k_>=1; --k_) { int i_=(s_plog_head-k_)&31, j_=(s_plog_head-k_-1)&31; \
++            fprintf(stderr,"%.1f@%+.2f%s",s_plog_us[i_],(s_plog_start[i_]-s_plog_start[j_])/nominal,k_%8==1?"\n  ":" "); } \
++        fprintf(stderr,"\n"); } } while (0)
++#else
++#define RF_PULSE_LOG_DUMP(why) do { } while (0)
++#endif
+     rf_pulse_kind_t kind=RF_PULSE_NONE;
+     if (us>=1.0 && us<3.5) kind=RF_PULSE_EQ;
+     else if (us>=3.5 && us<=8.0) kind=RF_PULSE_H;
+@@ -2167,6 +2237,100 @@
+          * midpoint (0.5) and pure rising edge (1.0) were both worse on
+          * the good tape (14.3 / 17.0 ns). */
+         double h_at=start;
++#ifdef RF_LOCK_DEBUG
++        /* A/B the H edge on any tape format: RF_EDGE=secam (rising edge minus
++         * the nominal width x tape speed, the SECAM method), RF_EDGE=start. */
++        static int s_edge=-1;
++        if (s_edge<0) { const char *e=getenv("RF_EDGE"); s_edge=!e?0:!strcmp(e,"secam")?1:!strcmp(e,"start")?2:!strcmp(e,"guarded")?3:!strcmp(e,"old")?4:0; }
++        if (s_edge==4 && !rf_laserdisc(d)) {   /* origin/main 65fa2b2, verbatim */
++            const double width=end-start;
++            if (width>4.0*5.0 && width<5.5*5.0) {
++                d->h_width_avg=d->h_width_avg>0.0 ? d->h_width_avg*.98+width*.02 : width;
++                h_at=d->format==GUI_RF_PAL ? .3*start+.7*(end-d->h_width_avg)
++                                           : .5*(start+end)-.5*d->h_width_avg;
++            }
++        }
++        else if (s_edge==1 && !rf_laserdisc(d)) h_at=end-4.7*5.0*d->luma_wow;
++        else if (s_edge==2) h_at=start;
++        else if (s_edge==3 && !rf_laserdisc(d)) {
++            /* knobs: RF_NTSC_WFALL (NTSC falling-edge weight, default .5),
++             * RF_GUARD (us, default .3), RF_FALLBACK=predict (edges disagree:
++             * the estimate nearer the line-grid prediction, else rising). */
++            static double s_wfall=-1.0, s_guard=-1.0; static int s_pred=-1;
++            if (s_wfall<0.0) {
++                const char *w=getenv("RF_NTSC_WFALL"), *g=getenv("RF_GUARD"), *f=getenv("RF_FALLBACK");
++                s_wfall=w?atof(w):.5; s_guard=g?atof(g):.3; s_pred=f&&!strcmp(f,"predict");
++            }
++            const double width=end-start;
++            /* RF_WIDTH_TRACK=1: the learned width follows sustained changes
++             * (a level step widens every pulse symmetrically) - clipped EMA
++             * over every H pulse, so one disturbed pulse barely moves it. */
++            static int s_track=-1;
++            if (s_track<0) { const char *t=getenv("RF_WIDTH_TRACK"); s_track=t?atoi(t):0; }
++            if (s_track==2) {
++                /* streak re-seed: 16 consecutive disagreeing pulses whose
++                 * widths agree with EACH OTHER (spread < 0.3 us) = a level
++                 * step; re-seed the learned width to their mean. A dropout
++                 * burst has scattered widths and cannot re-seed. */
++                static double s_streak[16]; static int s_streak_n;
++                const double r0=d->h_width_avg>0.0 ? d->h_width_avg : 4.7*5.0*d->luma_wow;
++                if (fabs(width-r0)<s_guard*5.0) s_streak_n=0;
++                else {
++                    s_streak[s_streak_n%16]=width; s_streak_n++;
++                    if (s_streak_n>=16) {
++                        double lo=s_streak[0], hi=s_streak[0], sum=0.0;
++                        for (int k=0;k<16;k++) { lo=fmin(lo,s_streak[k]); hi=fmax(hi,s_streak[k]); sum+=s_streak[k]; }
++                        if (hi-lo<.3*5.0) { d->h_width_avg=sum/16.0; s_streak_n=0; }
++                    }
++                }
++            }
++            if (s_track==1) {
++                if (d->h_width_avg<=0.0) d->h_width_avg=4.7*5.0*d->luma_wow;
++                double step=width-d->h_width_avg;
++                if (step>.5*5.0) step=.5*5.0; else if (step<-.5*5.0) step=-.5*5.0;
++                d->h_width_avg+=.05*step;
++            }
++            const double ref=d->h_width_avg>0.0 ? d->h_width_avg : 4.7*5.0*d->luma_wow;
++            {   /* path statistics, every 4000 H pulses (RF_EDGE_STATS=1) */
++                static long s_n, s_fb, s_old_range, s_old_out; static double s_w, s_dev;
++                static int s_on=-1; if (s_on<0) s_on=getenv("RF_EDGE_STATS")!=NULL;
++                if (s_on) {
++                    s_n++; s_w+=width/5.0; s_dev+=fabs(width-ref)/5.0;
++                    if (!(fabs(width-ref)<s_guard*5.0)) s_fb++;
++                    if (width>4.0*5.0 && width<5.5*5.0) s_old_range++; else s_old_out++;
++                    {   /* RF_EDGE_STATS=2: wide-pulse share per ~field block */
++                        static long s_blk, s_blk_fb; static int s_lvl=-1;
++                        if (s_lvl<0) { const char *v=getenv("RF_EDGE_STATS"); s_lvl=v?atoi(v):0; }
++                        s_blk++; if (!(fabs(width-ref)<s_guard*5.0)) s_blk_fb++;
++                        if (s_lvl>=2 && s_blk==(d->format==GUI_RF_PAL ? 312 : 262)) {
++                            fprintf(stderr,"BLOCK wide %3ld/%ld\n",s_blk_fb,s_blk);
++                            s_blk=s_blk_fb=0;
++                        }
++                    }
++                    if (s_n%4000==0) {
++                        fprintf(stderr,"EDGESTAT n %ld fallback %.2f%% old-out-of-range %.2f%% mean-width %.3f us ref %.3f us mean|w-ref| %.3f us\n",
++                                s_n,100.0*s_fb/s_n,100.0*s_old_out/s_n,s_w/s_n,ref/5.0,s_dev/s_n);
++                    }
++                }
++            }
++            if (fabs(width-ref)<s_guard*5.0) {  /* both edges agree: blend */
++                if (s_track!=1) d->h_width_avg=d->h_width_avg>0.0 ? d->h_width_avg*.98+width*.02 : width;
++                const double wf=d->format==GUI_RF_PAL ? .3 : s_wfall;
++                h_at=wf*start+(1.0-wf)*(end-d->h_width_avg);
++            } else {
++                h_at=end-ref;                    /* rising edge only */
++                if (s_pred && d->h_count>0) {
++                    const double prev=d->h_positions[(d->h_head+RF_PULSE_SIZE-1u)%RF_PULSE_SIZE];
++                    const double lines_since=floor((start-prev)/d->period+.5);
++                    if (lines_since>=1.0 && lines_since<=3.0) {
++                        const double predicted=prev+lines_since*d->period;
++                        if (fabs(start-predicted)<fabs(h_at-predicted)) h_at=start;
++                    }
++                }
++            }
++        }
++        else
++#endif
+         if (rf_secam_fm(d)) {
+             h_at=end-4.7*5.0*d->luma_wow;
+         } else if (!rf_laserdisc(d)) {
+@@ -2217,7 +2381,8 @@
+         } else d->v_run=0;
+         if (d->v_run==3) rf_vertical_start(d,d->first_eq,callback,context);
+         else if (d->candidate_v_run==3 && d->v_run==0)
+-            rf_reject_field(d,RF_REJECT_CADENCE,"vertical broad pulses lack EQ cadence");
++        { RF_PULSE_LOG_DUMP("broad pulses lack EQ cadence");
++            rf_reject_field(d,RF_REJECT_CADENCE,"vertical broad pulses lack EQ cadence"); }
+     } else { d->eq_run=0; d->v_run=0; }
+     d->last_kind=kind; d->last_pulse=start;d->last_pulse_end=end;
+ }
