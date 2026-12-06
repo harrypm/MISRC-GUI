@@ -68,15 +68,24 @@ typedef struct {
     double hybrid_black_ire, hybrid_span_ire;
 } rf_profile_t;
 
-/* SP carrier/IRE/burst/geometry parameters from the referenced format snapshot. */
+/* SP carrier/IRE/burst/geometry parameters from the referenced format snapshot.
+ * PAL/NTSC VHS luma RF high-pass: 2.9 / 2.7 MHz (0.9 / 0.7 MHz under the sync
+ * tip), not 1.3 MHz. The lower corner let colour-under, the Hi-Fi carriers
+ * (1.3/1.7, 1.4/1.8 MHz) and low-band noise into the luma I/Q window, where
+ * the 5 MSPS reduction folds them into the picture: random black dashes after
+ * bright edges. On a static title (Sony / Panasonic NTSC) the raised corner
+ * cut them from 3.1 / 11.3 to 0.1 per 10k pixels, with the same edge rise
+ * time, less flat-area noise and fewer sync steps (dev/prompt_rf_pal_ntsc_
+ * lock_readme.md section 5). vhs-decode's RF ramp (zero at colour-under)
+ * suppresses the same band. */
 static const rf_profile_t rf_profiles[] = {
     {768, 576, 22, 5, GUI_RF_PAL_LINE_US, 4100000.0, 3800000.0, 7000.0, 626953.0,
      5.6, 7.85, GUI_RF_PAL_ACTIVE_START_US, GUI_RF_PAL_ACTIVE_END_US, 100e-9, 400e-9,
-     4300000.0,1300000.0,6500000.0,400000.0,1,2,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
+     4300000.0,2900000.0,6500000.0,400000.0,1,2,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
     {640, 480, 20, 6, GUI_RF_NTSC_LINE_US, 3685714.2857142854, 3400000.0,
      7142.857142857143, 629370.6293706294,
      5.3, 7.8, GUI_RF_NTSC_ACTIVE_START_US, GUI_RF_NTSC_ACTIVE_END_US, 120e-9, 320e-9,
-     3900000.0,1300000.0,6500000.0,400000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     3900000.0,2700000.0,6500000.0,400000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
     /* .NET format-params.snapshot.json NTSC BETAMAX / BETAMAX_HIFI:
      * IRE0/Hz-per-IRE, 688.374kHz color-under, [2,0] quarter-turn rotation,
      * RF cutoffs and 8dB/100kHz shelf. Preview remains bandwidth-reduced;

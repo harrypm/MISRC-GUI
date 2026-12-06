@@ -93,33 +93,132 @@ Visually confirmed by harrypm in a side-by-side GUI comparison (origin/main
 left, this branch right, Munday garden + Gatorade): "A solid improvemnt".
 Restore point: `C:\Users\Harry\MISRC-GUI-restore-points\rf-pal-ntsc-lock-2026-12-06(.zip)`.
 
-### 4. NTSC follow-up (harrypm: "also improve NTSC") - in progress
+### 4. NTSC follow-up (harrypm: "also improve NTSC") - outcome: keep 10de624
 
-- The guarded edge already removes NTSC's microsecond outliers (worst field
-  1.7-2.4 us -> 118-158 ns), but raised the typical jitter on the Sony
-  sample (17.7 -> 21.2 ns) and Panasonic (20.5 -> 22.4 ns).
-- Cause: the measured sync width is bimodal. Sony 16-28 s: 94-96% of the
-  pulses measure ~5.65 us against 4.84 us before (a level step - it widens
-  both edges, so the midpoint stays right); the learned width only learns
-  from agreeing pulses, so it never re-learns and every line takes the
-  rising-edge fallback with a stale width. The old code fell back to the
-  falling edge there instead.
-- Tried (debug build, `results_ntsc_edge_knobs.txt`,
-  `results_width_tracking.txt`): guard 0.3 vs 0.5 us - identical; line-grid
-  prediction fallback - no effect; NTSC blend weight 0.3 - better on two
-  tapes, worse on Daimler / Sony; clipped-EMA width tracking over every
-  pulse - typical jitter back to / below old (Sony 18.3, Panasonic 19.5) but
-  worst fields ~2x (a dropout burst drags the width). Next candidate: re-seed
-  the width only after 16 consecutive disagreeing pulses that agree with
-  each other (spread < 0.3 us) - a level step, not a dropout burst.
-- NTSC vertical rejects (Daimler 7.5 min: 15 "broad pulses lack EQ cadence",
-  8 cadence, 3 parity) - pulse log instrumentation is in the debug patch
-  (`RF_PULSE_LOG=1`), not analysed yet.
-- Field-to-field shift (measured from the picture, `RF_FIELD_SHIFT=1`) is
-  the same for every edge method, so the edge choice does not cause combing.
+The guarded edge already removes NTSC's microsecond outliers (worst field
+1.7-2.4 us -> 118-158 ns); its typical jitter is a little higher on the
+Sony (17.7 -> 21.2 ns) and Panasonic (20.5 -> 22.4 ns) samples. Chasing that
+number was a mistake:
+
+- The Sony sample's sync measures 5.65 us instead of 4.84 us for 16-28 s
+  (the Macrovision section). A width re-seed (16 consecutive disagreeing
+  pulses that agree with each other -> re-learn the width) brought the
+  typical jitter down (Sony 18.3, Panasonic 19.4 ns) and harrypm saw the
+  Macrovision section stabilise - but "there is still middle picture
+  issues".
+- Located (`RF_BAD_LINES`, `RF_BAD_CTX` in the debug patch): the remaining
+  bad lines were clean ~0.8-1.1 us STEPS in pairs 40-60 lines apart - a
+  mid-picture band shifted ~12 px. The falling edge is the one that moves
+  (falling-edge-only timing: 4,696 mid-picture step lines on Sony; rising
+  edge only: 2) - content-dependent, in bands. The re-seed took a band's
+  displaced falling edge for a level step and blended it back in.
+- Mid-picture step lines (> 300 ns, field lines 40-229) per method:
+
+  | Method | Sony | Panasonic | Daimler 60 s | typical jitter (S / P / D) |
+  |---|---|---|---|---|
+  | origin/main | 4686 | 3900 | 8737 | 17.7 / 20.5 / 14.7 ns |
+  | width re-seed | 170 | 68 | 360 | 18.3 / 19.4 / 14.8 ns |
+  | **guarded (10de624)** | **1** | **0** | **5** | 21.2 / 22.4 / 14.8 ns |
+  | guard 0.2 / 0.15 us | 2 | 0 | 5 | same |
+  | rising edge only | 2 | 0 | 5 | 26.3 / 26.1 / 24.5 ns |
+
+  The re-seed was dropped; 10de624's guarded edge holds the rising edge
+  through such bands (the slightly higher typical figure is the rising
+  edge's own noise there, not instability). Lesson: score timing changes
+  by visible steps / bands, not only by typical jitter.
+- Also tried and dropped: clipped-EMA width tracking (worst fields ~2x),
+  line-grid prediction fallback (no effect), NTSC blend weight 0.3 (mixed),
+  isolated-line repair (`RF_SPIKE_FIX`: almost no isolated single-line
+  errors remain - Sony 0, Daimler 2 in 60 s), and a vertical flywheel that
+  placed fields from three clean broad pulses after an EQ-train dropout
+  (+3 frames on Daimler, +15 on Gatorade, but parity rejects rose and it
+  contradicts the `run_damaged_vertical` contract in gui_rf_preview_test:
+  a damaged vertical interval must not become a field boundary).
+- Daimler vertical rejects (`RF_PULSE_LOG=1`): about two thirds are real
+  signal breaks (9.5 ms gaps, noise bursts); the rest are dropouts across
+  the EQ train or a broad pulse split by a spike.
+- Field-to-field shift (`RF_FIELD_SHIFT=1`) is the same for every edge
+  method; per-row wobble on the static Sony title card (`RF_ROW_JITTER`) is
+  0.15-0.19 px frame to frame for both origin/main and this branch.
+
+### 5. NTSC black dashes after bright edges - outcome: luma RF high-pass 2.7 / 2.9 MHz
+
+harrypm: "there is black streaks on NTSC VHS so the params are a little off
+but stablity is now solid looking"; picked "Trail after bright edges" (black
+dashes / smears to the right of white objects), not "dark outlines".
+
+- First lead, dropped as the target: a Bessel luma I/Q low-pass brought the
+  steady dark halo after edges (`quality.py` trail) closer to vhs-decode
+  (Daimler 231 s 0.121 -> 0.105, vhs-decode 0.099). That metric measures
+  the halo, which harrypm did not pick.
+- Demod clicks (`RF_CLICK_LOG=1 RF_CLICK_HIST=1`): the 5 MSPS phase
+  difference wraps at +/-2.5 MHz from fm_center (6.4 MHz on NTSC). White
+  overshoots reach +2.0..+2.4 MHz, and wrapped ones fold to black. Below
+  -1.5 MHz (past the recorder's dark clip at about -1.35 MHz): Sony 812,
+  Panasonic 2438, Munday 1788 samples, 1-2.5 per frame, 95-98% single
+  samples. Holding the last in-range value (`RF_CLICK_FIX`) removed only
+  ~15-20% of the visible dashes. Repairing the positive side as well
+  (+2.3 MHz) made new dashes, because real overshoots on sharp rising edges
+  were replaced. Repairing the timing path too gave one 3-line tear on
+  Sony. Not adopted.
+- Random-dash count (`temporal_dash.py`): pixels that leave the per-pixel
+  temporal median of a static scene by more than 20% of the luma span, in
+  runs of 3 px or more. It is scale-free, so a vhs-decode TBC compares
+  directly. Dark dashes per 10k px on the static title (18-27 s):
+
+  | Variant | Sony | Panasonic |
+  |---|---|---|
+  | vhs-decode TBC (raw, before dropout correction) | 0.0 | 10.4 (+7.5 bright) |
+  | 10de624 (RF high-pass 1.3 MHz) | 3.1 | 11.3 |
+  | click hold | 2.5 | - |
+  | Bessel I/Q low-pass | 0.1 | 2.3 |
+  | I/Q low-pass 2.0 MHz | 6.0 | - |
+  | fm_center 4.1 / 4.3 MHz | 0.1 / 0.1 | 0.9 / 0.0 |
+  | RF high-pass 2.5 / 2.7 / 2.9 / 3.0 MHz | 0.1 / 0.1 / 0.1 / 0.1 | 0.2 / 0.1 / 0.0 / 0.0 |
+
+- Cause: the 2nd-order 1.3 MHz high-pass passes colour-under (629 kHz), the
+  Hi-Fi carriers (1.3 / 1.7 MHz) and low-band noise into the luma I/Q
+  window. The 5 MSPS reduction folds what is left of them into the picture
+  band, and they click where the white carrier is weak. vhs-decode
+  suppresses the same band with its RF ramp (linear, zero at colour-under)
+  and demodulates at 40 MSPS. SECAM VHS, which harrypm found the most
+  robust, already uses a 4th-order high-pass at 1.6 MHz.
+- Timing, mid-picture step lines / rejected fields:
+
+  | RF high-pass | Sony | Panasonic | Daimler 60 s | Munday PAL |
+  |---|---|---|---|---|
+  | 1.3 MHz (10de624) | 1 / 0 | 0 / 0 | 5 / 16 | 25 / 2 |
+  | 2.5 MHz | 3 / 0 | 0 / 0 | 1 / 15 | 10 / 0 |
+  | **2.7 MHz** | **3 / 0** | **0 / 0** | **1 / 16** | 7 / 0 |
+  | **2.9 MHz** | 3 / 0 | 0 / 0 | 1 / 19 | **6 / 0** |
+  | 3.0 MHz | 4 / 0 | 1 / 0 | 0 / 19 | 6 / 0 |
+
+  Typical jitter: Sony 21.2 -> 19.5 ns, Daimler 14.8 -> 13.5 ns, Panasonic
+  22.4 -> 23.0 ns, Munday 11.1 -> 11.2 ns. Sony's extra step lines are all
+  one field at 26.7 s (rows 90-92), where a tape defect hits sync. 10de624
+  has its one bad line in the same field.
+- Picture (`quality.py` against vhs-decode's TBC frame):
+  - Edge rise time is unchanged (NTSC 660 / 495 / 495 ns, PAL 338 ns).
+  - Flat-area noise is lower: Daimler 231 s 0.76 -> 0.64-0.67% (vhs-decode
+    0.59); PAL Munday 1.18 -> 1.08% (vhs-decode 0.96).
+  - The dark halo is at or below vhs-decode: Daimler 231 s 0.121 ->
+    0.092-0.103 (vhs-decode 0.099); PAL 0.129 -> 0.110 (vhs-decode 0.114).
+- PAL EBU bars (NV-HS930, static): dark dashes 4.8 -> 3.0 at 2.9 MHz
+  (bright 3.0 -> 2.4). Bessel 5.2 (no help on PAL).
+- Adopted: `rf_low` NTSC VHS 2.7 MHz, PAL VHS 2.9 MHz. These are profile
+  constants on the same biquad, so the CPU cost is unchanged: Sony 33.5 s
+  took 18.41-18.59 s CPU on 10de624 and 18.22-18.78 s with the change.
+  gui_rf_preview_test passes. Other profiles are unchanged; there are no
+  verified captures for them in this pass.
+
+- Confirmed by harrypm side by side (10de624 left, this right; Panasonic
+  and Sony NTSC samples from the title at 17 s): "this is a good
+  improvement".
 
 ## Still open
 
+- S-VHS, Beta and MESECAM may fold the low band the same way. There are no
+  verified captures for them in this pass.
 - Gatorade loses ~14% of frames to sync rejects (cadence 309 / parity 159 /
   broad pulses 152 over 4 min) - untouched by this work.
 - A unit test for the colour hold, the colour killer under hold and the
@@ -146,9 +245,21 @@ to render grey (65.6% -> 100% in colour) - more picture, not overhead.
 - `rf_lock_debug.patch` - the decoder instrumentation used above (per-field
   H jitter `JITTER`, burst stats `FIELD`, `RF_EDGE=old|guarded|start|secam`,
   `RF_NTSC_WFALL`, `RF_GUARD`, `RF_FALLBACK=predict`, `RF_WIDTH_TRACK=1|2`,
-  `RF_EDGE_STATS=1|2`, `RF_LOCK_LINES=1`, `RF_PULSE_LOG=1`). Apply with
-  `git apply`, build the meter with `EXTRA=-DRF_LOCK_DEBUG`; never commit it
-  applied.
+  `RF_EDGE_STATS=1|2`, `RF_LOCK_LINES=1`, `RF_PULSE_LOG=1`). Section 5
+  knobs:
+  - demod clicks: `RF_CLICK_LOG=1`, `RF_CLICK_HIST=1`, `RF_CLICK_FIX=1|2`,
+    `RF_CLICK_LO` / `RF_CLICK_HI` (Hz from fm_center), `RF_CLICK_MAXRUN`;
+  - luma RF band: `RF_HP_HZ` / `RF_HP_Q`, `RF_LP_HZ` / `RF_LP_Q`;
+  - I/Q window: `RF_FM_CENTER`, `RF_YLP_HZ`, `RF_YLP_BESSEL=1`.
+
+  Apply with `git apply`, build the meter with `EXTRA=-DRF_LOCK_DEBUG`;
+  never commit it applied.
+- Frame dumps: `RF_DUMP_EVERY_S=<s> RF_DUMP_DIR=<dir>` (sub-second steps
+  are named `our_c<centiseconds>.ppm`), `RF_DUMP_FROM_S=<s>`.
+- `temporal_dash.py` - random dash count on a static scene (section 5).
+- `quality.py` - halo / rise / noise.
+- `tbc_frame.py` - a vhs-decode TBC frame at an RF-file time, for A/B
+  against the meter's dumps.
 - `build.sh`, `jitter.sh`, `run_real.sh`, `hue_rows.py`, `results_*.txt`.
 
 ## Commands

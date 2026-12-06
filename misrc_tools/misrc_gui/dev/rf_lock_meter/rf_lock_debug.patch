@@ -1,7 +1,35 @@
 --- a/misrc_tools/misrc_gui/signal/gui_rf_preview.c
 +++ b/misrc_tools/misrc_gui/signal/gui_rf_preview.c
-@@ -1605,6 +1605,20 @@
+@@ -1612,8 +1612,68 @@
+             for (int y=last+1; y<=rows; ++y) lines[y]=lines[last]+(y-last)*q;
+         }
      }
++#ifdef RF_LOCK_DEBUG
++    {   /* RF_SPIKE_FIX=1: a measured line that disagrees with BOTH neighbours
++         * (> RF_SPIKE_US, default 0.3 us) while they agree with each other
++         * (their two-line span equals the two local periods around them
++         * within 0.2 us - no timing step across this line) is a bad H
++         * measurement: place it midway between them. Steps (head switch,
++         * skew) are left alone. Decisions use the unrepaired positions. */
++        static int s_fix=-1; static double s_lim;
++        if (s_fix<0) { s_fix=getenv("RF_SPIKE_FIX")!=NULL; const char *v=getenv("RF_SPIKE_US"); s_lim=(v?atof(v):.3)*5.0; }
++        if (s_fix) {
++            static double orig[RF_MAX_LINES+1];
++            for (int y=0; y<=rows; ++y) orig[y]=lines[y];
++            for (int y=2; y+2<=rows; ++y) {
++                if (!(h_anchor[y-2] && h_anchor[y-1] && h_anchor[y] && h_anchor[y+1] && h_anchor[y+2])) continue;
++                const double mid=.5*(orig[y-1]+orig[y+1]);
++                if (fabs(orig[y]-mid)<=s_lim) continue;
++                const double span=orig[y+1]-orig[y-1];
++                const double around=(orig[y-1]-orig[y-2])+(orig[y+2]-orig[y+1]);
++                if (fabs(span-around)<.2*5.0) {
++                    lines[y]=mid;
++                    if (getenv("RF_SPIKE_LOG")) fprintf(stderr,"SPIKE %d %.0f\n",line_first+y,(orig[y]-mid)*200.0);
++                }
++            }
++        }
++    }
++#endif
      for (int y=0; y<rows; ++y)
          periods[y]=rf_clamp(lines[y+1]-lines[y], nominal*.8, nominal*1.2);
 +#ifdef RF_LOCK_DEBUG
@@ -15,13 +43,33 @@
 +            for (int i=1;i<n2;i++){double v=d2[i];int j=i-1;while(j>=0&&d2[j]>v){d2[j+1]=d2[j];j--;}d2[j+1]=v;}
 +            fprintf(stderr,"JITTER par %d n %d med %.1f p95 %.1f max %.1f\n",parity,n2,
 +                    d2[n2/2],d2[(int)(n2*.95)],d2[n2-1]);
++            if (getenv("RF_BAD_LINES")) {   /* every line > 300 ns off, with its field line */
++                for (int y=1; y<rows; ++y)
++                    if (h_anchor[y-1] && h_anchor[y] && h_anchor[y+1]) {
++                        const double e=fabs((lines[y+1]-2.0*lines[y]+lines[y-1])*200.0);
++                        if (e>300.0) fprintf(stderr,"BADLINE %d %.0f\n",line_first+y,e);
++                        /* RF_BAD_CTX=1: the shape around it - residuals (ns)
++                         * of lines y-5..y+5 from the straight line through
++                         * y-6 and y+6, plus each line's measured / filled
++                         * state (m = measured H, f = filled) */
++                        if (e>300.0 && getenv("RF_BAD_CTX") && y>=6 && y+6<=rows) {
++                            const double a=lines[y-6], b=lines[y+6];
++                            fprintf(stderr,"CTX %d:",line_first+y);
++                            for (int k=-5; k<=5; ++k) {
++                                const double fit=a+(b-a)*(k+6)/12.0;
++                                fprintf(stderr," %+.0f%c",(lines[y+k]-fit)*200.0,anchors[y+k]?'m':'f');
++                            }
++                            fprintf(stderr,"\n");
++                        }
++                    }
++            }
 +        }
 +    }
 +#endif
      if (laserdisc) {
          for (int y=0; y<rows; ++y) luma_wow[y]=1.0;
      } else {
-@@ -1700,9 +1714,46 @@
+@@ -1709,9 +1769,46 @@
       * advert (PAL) 39.6% -> 92.4%, Sony / Panasonic NTSC samples 95-97% ->
       * 99.6%; the advert's black-and-white section stays grey. */
      const double acquire=d->format==GUI_RF_PAL ? .40 : .65;
@@ -68,7 +116,7 @@
      /* A held field (coloured below the acquire coherence) only colours the
       * lines whose burst agrees with the field's consensus: within 90
       * degrees of it after the track rotation (PAL's swing sits at +/-45,
-@@ -1711,15 +1762,21 @@
+@@ -1720,15 +1817,21 @@
       * decoding against them showed yellow bars as pink. Those lines go
       * grey (as SECAM's per-row validity), and leave the PAL switch vote and
       * the S-VHS phase smoothing. Fields at full coherence are unchanged. */
@@ -91,7 +139,7 @@
      if (!color) rf_color_loss(d,burst_count<=rows*3/4
          ? "insufficient valid color bursts" :
            laserdisc ? "incoherent composite burst phase" : "incoherent tape track/burst phase");
-@@ -2038,6 +2095,19 @@
+@@ -2047,6 +2150,19 @@
                                  bool allow_recovery) {
      double us=(end-start)/5.0, spacing=start-d->last_pulse;
      double nominal=d->p.line_us*5.0;
@@ -111,7 +159,7 @@
      rf_pulse_kind_t kind=RF_PULSE_NONE;
      if (us>=1.0 && us<3.5) kind=RF_PULSE_EQ;
      else if (us>=3.5 && us<=8.0) kind=RF_PULSE_H;
-@@ -2167,6 +2237,100 @@
+@@ -2176,6 +2292,100 @@
           * midpoint (0.5) and pure rising edge (1.0) were both worse on
           * the good tape (14.3 / 17.0 ns). */
          double h_at=start;
@@ -212,7 +260,7 @@
          if (rf_secam_fm(d)) {
              h_at=end-4.7*5.0*d->luma_wow;
          } else if (!rf_laserdisc(d)) {
-@@ -2217,7 +2381,8 @@
+@@ -2226,7 +2436,8 @@
          } else d->v_run=0;
          if (d->v_run==3) rf_vertical_start(d,d->first_eq,callback,context);
          else if (d->candidate_v_run==3 && d->v_run==0)
@@ -222,3 +270,125 @@
      } else { d->eq_run=0; d->v_run=0; }
      d->last_kind=kind; d->last_pulse=start;d->last_pulse_end=end;
  }
+@@ -2469,6 +2680,10 @@
+         return;
+     }
+     d->fm_center=d->p.fm_center;
++#ifdef RF_LOCK_DEBUG
++    /* RF_FM_CENTER=<Hz>: luma I/Q mixing centre (the demod window) */
++    if (getenv("RF_FM_CENTER") && !rf_laserdisc(d)) d->fm_center=atof(getenv("RF_FM_CENTER"));
++#endif
+     d->y_cos=d->c_cos=1.0;
+     d->y_step_cos=cos(2.0*RF_PI*d->fm_center/d->raw_rate);
+     d->y_step_sin=sin(2.0*RF_PI*d->fm_center/d->raw_rate);
+@@ -2480,6 +2695,17 @@
+         d->rf_hp[n]=rf_filter(d->raw_rate,d->p.rf_low,q,true);
+     }
+     d->rf_lp=rf_filter(d->raw_rate,d->p.rf_high,.70710678,false);
++#ifdef RF_LOCK_DEBUG
++    /* RF_HP_HZ / RF_HP_Q, RF_LP_HZ / RF_LP_Q: reshape the luma RF band biquads */
++    if (getenv("RF_HP_HZ") || getenv("RF_HP_Q")) {
++        double f=getenv("RF_HP_HZ")?atof(getenv("RF_HP_HZ")):d->p.rf_low;
++        double q=getenv("RF_HP_Q")?atof(getenv("RF_HP_Q")):.70710678;
++        for (int n=0;n<d->p.rf_highpass_sections;++n) d->rf_hp[n]=rf_filter(d->raw_rate,f,q,true);
++    }
++    if (getenv("RF_LP_HZ") || getenv("RF_LP_Q"))
++        d->rf_lp=rf_filter(d->raw_rate,getenv("RF_LP_HZ")?atof(getenv("RF_LP_HZ")):d->p.rf_high,
++                           getenv("RF_LP_Q")?atof(getenv("RF_LP_Q")):.70710678,false);
++#endif
+     const double qs[2]={.5411961,1.3065630};
+     if(svhs) {
+         for(int n=0;n<2;n++) {
+@@ -2499,7 +2725,19 @@
+         double stage_rate=d->raw_rate;
+         if(profile==GUI_RF_PROFILE_NTSC_ED_BETA)
+             d->yi[n]=d->yq[n]=(rf_biquad_t){ed_pre[n][0],ed_pre[n][1],ed_pre[n][2],ed_pre[n][3],ed_pre[n][4],0,0};
+-        else d->yi[n]=d->yq[n]=rf_filter(stage_rate,1750000.0,qs[n],false);
++        else {
++            double fc=1750000.0, q=qs[n];
++#ifdef RF_LOCK_DEBUG
++            /* RF_YLP_HZ=<Hz>: luma I/Q low-pass cutoff; RF_YLP_BESSEL=1:
++             * 4th-order Bessel (-3 dB at fc, no step overshoot / ringing) */
++            if (getenv("RF_YLP_HZ")) fc=atof(getenv("RF_YLP_HZ"));
++            if (getenv("RF_YLP_BESSEL")) {
++                static const double bq[2]={.5219,.8055}, bf[2]={1.4192,1.5912};
++                q=bq[n]; fc*=bf[n];
++            }
++#endif
++            d->yi[n]=d->yq[n]=rf_filter(stage_rate,fc,q,false);
++        }
+         d->luma_delay+=rf_filter_delay(&d->yi[n])/(stage_rate/RF_VIDEO_RATE);
+     }
+     if(profile==GUI_RF_PROFILE_NTSC_ED_BETA) for(int n=2;n<4;++n) {
+@@ -2865,6 +3103,55 @@
+     return (float)sqrt(dx*dx+dy*dy);
+ }
+ 
++#ifdef RF_LOCK_DEBUG
++/* RF_CLICK_LOG=1: count FM demod clicks - 5M phase steps outside the range a
++ * recorder can produce (RF_CLICK_LO / RF_CLICK_HI, Hz from fm_center, default
++ * -1.2 / +1.9 MHz), by sign and by whether bright luma (> +0.3 MHz) came in
++ * the 6 samples before. RF_CLICK_HIST=1 adds a 100 kHz histogram of the demod.
++ * RF_CLICK_FIX=1 holds the last in-range value through a click (picture and
++ * timing); RF_CLICK_FIX=2 repairs the picture only. */
++static unsigned long long rf_dbg_clk_samples, rf_dbg_clk_events, rf_dbg_clk_pos,
++    rf_dbg_clk_neg, rf_dbg_clk_neg_bright, rf_dbg_clk_pos_bright, rf_dbg_clk_hist[50],
++    rf_dbg_clk_runs[6];
++static void rf_dbg_click_report(void) {
++    fprintf(stderr,"CLICKS samples %llu events %llu neg %llu (after bright %llu) pos %llu (after bright %llu)\n",
++        rf_dbg_clk_samples,rf_dbg_clk_events,rf_dbg_clk_neg,rf_dbg_clk_neg_bright,
++        rf_dbg_clk_pos,rf_dbg_clk_pos_bright);
++    fprintf(stderr,"CLICKRUNS 1:%llu 2:%llu 3:%llu 4-8:%llu 9-32:%llu >32:%llu\n",rf_dbg_clk_runs[0],
++        rf_dbg_clk_runs[1],rf_dbg_clk_runs[2],rf_dbg_clk_runs[3],rf_dbg_clk_runs[4],rf_dbg_clk_runs[5]);
++    if (getenv("RF_CLICK_HIST"))
++        for (int b=0;b<50;++b) fprintf(stderr,"HIST %+.2f %llu\n",-2.5+.1*b,rf_dbg_clk_hist[b]);
++}
++static float rf_dbg_click(float x, float *x_timing) {
++    static int on=-1, fix=0, run=0, since_bright=99, maxrun=1<<30; static float lo, hi, held;
++    if (on<0) {
++        const char *v;
++        if ((v=getenv("RF_CLICK_MAXRUN"))) maxrun=atoi(v);
++        fix=(v=getenv("RF_CLICK_FIX"))?atoi(v):0;
++        on=getenv("RF_CLICK_LOG")!=NULL || fix;
++        lo=(v=getenv("RF_CLICK_LO"))?(float)atof(v):-1.2e6f;
++        hi=(v=getenv("RF_CLICK_HI"))?(float)atof(v):1.9e6f;
++        if (getenv("RF_CLICK_LOG")) atexit(rf_dbg_click_report);
++    }
++    if (!on) return x;
++    ++rf_dbg_clk_samples;
++    int b=(int)((x+2.5e6f)/1e5f); rf_dbg_clk_hist[b<0?0:b>49?49:b]++;
++    bool out=x<lo || x>hi;
++    if (out) {
++        if (!run) ++rf_dbg_clk_events;
++        ++run;
++        if (x<lo) { ++rf_dbg_clk_neg; if (since_bright<=6) ++rf_dbg_clk_neg_bright; }
++        else { ++rf_dbg_clk_pos; if (since_bright<=6) ++rf_dbg_clk_pos_bright; }
++    } else {
++        if (run) rf_dbg_clk_runs[run<=3 ? run-1 : run<=8 ? 3 : run<=32 ? 4 : 5]++;
++        run=0; held=x;
++        since_bright=x>3.0e5f ? 0 : since_bright+1;
++    }
++    if (fix && out && run<=maxrun) { if (fix==1) *x_timing=held; return held; }
++    return x;
++}
++#endif
++
+ /* Everything after the 20M front end, at the 5M video clock. Shared by the
+  * single-thread loop and the split-lane path so both run identical math. */
+ static inline void rf_backend_sample(gui_rf_decoder_t *d,uint64_t pos,float yi,float yq,
+@@ -2881,9 +3168,14 @@
+     d->prev_i=yi; d->prev_q=yq;
+     if (!isfinite(frequency)) frequency=d->p.blank_hz;
+     float x=(float)(frequency-d->fm_center);
++#ifdef RF_LOCK_DEBUG
++    float x_pic=rf_dbg_click(x,&x);
++#else
++    float x_pic=x;
++#endif
+     float y=d->deemph_b0*x+d->deemph_b1*d->deemph_x-d->deemph_a1*d->deemph_y;
+     d->deemph_x=x; d->deemph_y=y;
+-    float luma=d->use_shelf_deemph ? rf_filter_sample(&d->luma_deemph,x) : y;
++    float luma=d->use_shelf_deemph ? rf_filter_sample(&d->luma_deemph,x_pic) : y;
+     y+=(float)d->fm_center;
+     /* Beta record emphasis requires its matched inverse shelf for timing too.
+      * The VHS legacy plane fragments real Beta EQ/broad pulses, losing

@@ -29,7 +29,37 @@ typedef struct {
     long dump_at; const char *dump_path;   /* RF_DUMP_FRAME / RF_DUMP_PATH: write that frame as PPM */
     /* field-to-field horizontal shift measured from the picture (px) */
     double fs_sum, fs_sq, fs_abs[20000]; long fs_n;
+    /* RF_ROW_JITTER=from,count: per-row horizontal wobble over a static
+     * scene - each row's shift against the same row of the previous frame */
+    uint8_t *prev_rgba; int prev_w, prev_h;
+    double row_sq[1200]; long row_n[1200]; int rows_seen;
 } meter_t;
+
+/* Shift (px, sub-pixel) of row b against row a over the middle 3/4 of the
+ * width, by minimum mean absolute luma difference over +-8 px. Returns 0
+ * for rows too flat to measure (no texture to lock onto). */
+static int row_shift(const uint8_t *a, const uint8_t *b, int w, double *shift)
+{
+    enum { R = 8 };
+    double sad[2 * R + 1];
+    const int x0 = w / 8 + R, x1 = w - w / 8 - R;
+    for (int s = -R; s <= R; s++) {
+        long acc = 0;
+        for (int x = x0; x < x1; x++) {
+            const int la = (a[x * 4] * 77 + a[x * 4 + 1] * 150 + a[x * 4 + 2] * 29) >> 8;
+            const int lb = (b[(x + s) * 4] * 77 + b[(x + s) * 4 + 1] * 150 + b[(x + s) * 4 + 2] * 29) >> 8;
+            acc += la > lb ? la - lb : lb - la;
+        }
+        sad[s + R] = (double)acc / (x1 - x0);
+    }
+    int best = 0; double mean = 0.0;
+    for (int i = 0; i < 2 * R + 1; i++) { mean += sad[i]; if (sad[i] < sad[best]) best = i; }
+    mean /= 2 * R + 1;
+    if (mean < 1.0 || (mean - sad[best]) / mean < 0.25 || best == 0 || best == 2 * R) return 0;
+    const double l = sad[best - 1], c = sad[best], r = sad[best + 1], den = l - 2.0 * c + r;
+    *shift = (best - R) + (den > 0.0 ? 0.5 * (l - r) / den : 0.0);
+    return 1;
+}
 
 /* Horizontal shift between the two fields of a woven frame: rows 2k and
  * 2k+1 are adjacent picture lines from opposite fields. Sum of absolute
@@ -88,13 +118,82 @@ static void on_frame(void *ctx, const uint8_t *rgba, int w, int h, uint64_t end_
             fclose(f);
         }
     }
+    {   /* RF_DUMP_EVERY_S=<s> RF_DUMP_DIR=<dir>: the first frame after each
+         * multiple of s seconds, as <dir>/our_t<seconds>.ppm (our_c<centiseconds>
+         * for sub-second steps). RF_DUMP_FROM_S=<s>: start there. */
+        static double s_next = -1.0; const char *ev = getenv("RF_DUMP_EVERY_S"), *dv = getenv("RF_DUMP_DIR");
+        if (ev && dv) {
+            const double every = atof(ev), t = (double)end_sample / 20e6;
+            if (s_next < 0.0) s_next = getenv("RF_DUMP_FROM_S") ? atof(getenv("RF_DUMP_FROM_S")) : every;
+            if (every > 0.0 && t >= s_next) {
+                char path[1024];
+                if (every < 1.0)
+                    snprintf(path, sizeof(path), "%s/our_c%06d.ppm", dv, (int)(s_next * 100.0 + 0.5));
+                else
+                    snprintf(path, sizeof(path), "%s/our_t%04d.ppm", dv, (int)(s_next + 0.5));
+                FILE *f = fopen(path, "wb");
+                if (f) {
+                    fprintf(f, "P6%c%d %d%c255%c", 10, w, h, 10, 10);
+                    for (int i = 0; i < w * h; i++) fwrite(rgba + (size_t)i * 4, 1, 3, f);
+                    fclose(f);
+                }
+                while (s_next <= t) s_next += every;
+            }
+        }
+    }
+    {   /* RF_DUMP_TIME=<s> RF_DUMP_PATH=x.ppm: first frame ending at/after s */
+        static int s_done; const char *tv = getenv("RF_DUMP_TIME"), *pv = getenv("RF_DUMP_PATH");
+        if (tv && pv && !s_done && (double)end_sample / 20e6 >= atof(tv)) {
+            FILE *f = fopen(pv, "wb");
+            if (f) {
+                fprintf(f, "P6%c%d %d%c255%c", 10, w, h, 10, 10);
+                for (int i = 0; i < w * h; i++) fwrite(rgba + (size_t)i * 4, 1, 3, f);
+                fclose(f);
+            }
+            s_done = 1;
+        }
+    }
     if (getenv("RF_FIELD_SHIFT")) {
         double s;
         if (field_shift(rgba, w, h, &s) && m->fs_n < 20000) {
             m->fs_sum += s; m->fs_sq += s * s; m->fs_abs[m->fs_n++] = fabs(s);
         }
     }
+    {   /* RF_ROW_JITTER=from,count (frame numbers) */
+        static long s_from = -2, s_count;
+        if (s_from == -2) {
+            const char *v = getenv("RF_ROW_JITTER");
+            s_from = -1;
+            if (v && sscanf(v, "%ld,%ld", &s_from, &s_count) != 2) s_from = -1;
+        }
+        if (s_from >= 0 && m->frames >= s_from && m->frames < s_from + s_count && h <= 1200) {
+            if (m->prev_rgba && m->prev_w == w && m->prev_h == h) {
+                for (int y = h / 10; y < h - h / 10; y++) {
+                    double s;
+                    if (row_shift(m->prev_rgba + (size_t)y * w * 4, rgba + (size_t)y * w * 4, w, &s)) {
+                        m->row_sq[y] += s * s; m->row_n[y]++;
+                    }
+                }
+                m->rows_seen = h;
+            }
+            if (!m->prev_rgba || m->prev_w != w || m->prev_h != h) {
+                free(m->prev_rgba);
+                m->prev_rgba = malloc((size_t)w * h * 4);
+                m->prev_w = w; m->prev_h = h;
+            }
+            if (m->prev_rgba) memcpy(m->prev_rgba, rgba, (size_t)w * h * 4);
+        }
+    }
     m->frames++;
+    if (getenv("RF_COLOR_TRACE")) {   /* grey stretches, by playback time */
+        static int s_was = 1; static double s_from;
+        const double t = (double)end_sample / 20e6;
+        if (!st->color_locked && s_was) { s_from = t; s_was = 0; }
+        else if (st->color_locked && !s_was) {
+            if (t - s_from >= 0.2) printf("grey %6.2f s - %6.2f s (%.2f s)\n", s_from, t, t - s_from);
+            s_was = 1;
+        }
+    }
     if (st->color_locked) { m->colour_frames++; m->grey_run = 0; }
     else if (++m->grey_run > m->longest_grey_run) m->longest_grey_run = m->grey_run;
     if (st->v_locked) m->v_locked_frames++;
@@ -202,6 +301,19 @@ int main(int argc, char **argv)
         }
         printf("field shift: mean %+.2f px  sd %.2f px  p95|.| %.2f px  max|.| %.2f px  [%ld frames]\n",
                mean, sd, m.fs_abs[(long)(m.fs_n * 0.95)], m.fs_abs[m.fs_n - 1], m.fs_n);
+    }
+    if (m.rows_seen) {   /* per-row wobble, in 12 bands from top to bottom */
+        const int h = m.rows_seen, y0 = h / 10, y1 = h - h / 10, bands = 12;
+        double all_sq = 0.0; long all_n = 0;
+        printf("row wobble (frame-to-frame shift RMS, px; /sqrt2 = per-frame jitter):\n");
+        for (int b = 0; b < bands; b++) {
+            double sq = 0.0; long n = 0;
+            for (int y = y0 + (y1 - y0) * b / bands; y < y0 + (y1 - y0) * (b + 1) / bands; y++) { sq += m.row_sq[y]; n += m.row_n[y]; }
+            all_sq += sq; all_n += n;
+            printf("  rows %3d-%3d: %.3f px  [%ld]\n", y0 + (y1 - y0) * b / bands, y0 + (y1 - y0) * (b + 1) / bands - 1,
+                   n ? sqrt(sq / n) : 0.0, n);
+        }
+        printf("  all rows   : %.3f px  [%ld]\n", all_n ? sqrt(all_sq / all_n) : 0.0, all_n);
     }
     for (int i = 0; i < s_rej_n; i++) printf("  reject  %5ld  %s\n", s_rej[i].count, s_rej[i].text);
     for (int i = 0; i < s_loss_n; i++) printf("  c-loss  %5ld  %s\n", s_loss[i].count, s_loss[i].text);
