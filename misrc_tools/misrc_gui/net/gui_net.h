@@ -24,6 +24,30 @@
  *   GET /rf                 -> chunked raw RF stream (tapped from BUF_CAPTURE_RF writes)
  *   GET /baseband           -> chunked raw audio stream (tapped from BUF_CAPTURE_AUDIO writes)
  *
+ * Slow stream (gui_net_fanout.c): a client on a link slower than the capture
+ * gets the whole stream late instead of being cut at the 256 MiB queue.
+ *   GET /rf?spool=1         -> as /rf; what the client has not been sent yet is
+ *                              kept on the server, in memory and then in spool
+ *                              files. Answer header "X-MISRC-Spool: 1" when the
+ *                              server does so (it has a spool folder).
+ *   GET /baseband?rf=<id>   -> audio of RF stream <id> (its X-MISRC-Stream-Id),
+ *                              held back with that stream. Answer header
+ *                              "X-MISRC-Paced: 1"; the body is then records:
+ *                                8 bytes  RF byte position within the capture
+ *                                         the block was made at (little endian)
+ *                                4 bytes  payload length (little endian)
+ *                                payload  raw audio
+ *   Stream answers carry X-MISRC-Capture-Id, X-MISRC-Stream-Id and
+ *   X-MISRC-Stream-Offset (bytes of the capture before this stream).
+ *   /stats carries rf_capture_id + rf_capture_bytes (running capture) and
+ *   rf_ended_capture_id + rf_ended_capture_bytes, audio_ended_capture_id +
+ *   audio_ended_capture_bytes (last ended capture). A stream the server closed
+ *   was the whole capture when offset + received bytes equals the ended count;
+ *   any other end is a loss. rf_fanout_backlog_bytes, rf_fanout_spool_bytes,
+ *   rf_fanout_spool_fault and rf_fanout_last_drop describe the spool.
+ *   Peers without this: an older client asks without the queries and keeps the
+ *   fixed queue; an older server ignores them and sends no such headers.
+ *
  * Thread-safety: HTTP endpoints and the client mirror thread only ever set atomic
  * command flags on gui_app_t (net_cmd_*). The main render loop polls them via
  * gui_net_poll_commands() and gui_net_poll_mirror() and executes the real control

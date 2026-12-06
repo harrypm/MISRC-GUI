@@ -1182,6 +1182,13 @@ void gui_app_init(gui_app_t *app) {
     atomic_store(&app->net_audio_server_queue_bytes, 0);
     atomic_store(&app->net_rf_server_queue_bytes, 0);
     atomic_store(&app->net_rf_client_stream_live, false);
+    atomic_store(&app->net_rf_server_backlog_bytes, 0);
+    atomic_store(&app->net_rf_server_spool_bytes, 0);
+    atomic_store(&app->net_rf_server_spool_fault, 0);
+    atomic_store(&app->net_rf_server_last_drop, 0);
+    atomic_store(&app->net_rf_client_behind_bytes, 0);
+    atomic_store(&app->net_rf_client_rate_bytes, 0);
+    atomic_store(&app->net_rf_client_draining, false);
 
     // Initialize playback device state
     atomic_store(&app->playback_running, false);

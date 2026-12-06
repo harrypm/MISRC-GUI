@@ -22,6 +22,9 @@ selects the protocol: `/monitor/...` is handled by the monitor backend,
 while `/rf`, `/baseband`, `/stats`, etc. retain the legacy implementation.
 Monitor & Remote insists on a **`MISRC-M/2`** handshake and never receives raw RF.
 
+The legacy Client's full-RF stream on a link slower than the capture is
+described in [SLOW_STREAM.md](SLOW_STREAM.md).
+
 ## Preview and status
 
 - `/monitor/preview` sends bounded Zstd-1-compressed `MRD5` frames containing

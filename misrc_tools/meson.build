@@ -571,6 +571,7 @@ if raylib_dep.found()
     'misrc_gui/ui/clay_renderer_raylib.c',
     # Server/Client networking (cxadc_vhs_server-style peer mode)
     'misrc_gui/net/gui_net.c',
+    'misrc_gui/net/gui_net_fanout.c',
     'misrc_gui/net/gui_monitor_transport.c',
     'misrc_gui/net/gui_monitor_audio.c',
     'misrc_gui/net/gui_monitor_settings.c',
@@ -1434,6 +1435,13 @@ rf_marks_test = executable('gui_rf_stream_marks_test',
   ['test/gui_rf_stream_marks_test.c','misrc_gui/processing/gui_rf_stream_marks.c'],
   dependencies: [dependency('threads')], c_args: cflags, link_args: ldflags)
 test('gui_rf_stream_marks', rf_marks_test)
+# Legacy /rf and /baseband fanout: byte-exact delivery through memory and
+# the disk spool (slow stream), queue and spool limits, capture boundaries,
+# audio paced by RF. Spool files go to the build folder and have no names.
+net_fanout_test = executable('gui_net_fanout_test',
+  ['test/gui_net_fanout_test.c', 'misrc_gui/net/gui_net_fanout.c', 'common/file_utils.c'],
+  dependencies: [dependency('threads')], c_args: cflags, link_args: ldflags)
+test('gui_net_fanout', net_fanout_test, args: [meson.current_build_dir()], timeout: 120)
 rf_pressure_test = executable('gui_rf_preview_pressure_test',
   ['test/gui_rf_preview_pressure_test.c', 'misrc_gui/processing/gui_rf_preview_pressure.c'],
   c_args: cflags)

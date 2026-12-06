@@ -719,6 +719,17 @@ typedef struct gui_app {
     atomic_size_t net_audio_server_queue_bytes;
     atomic_bool net_rf_client_stream_live;
     atomic_int net_rf_client_discard_state;
+    /* Slow stream: a client on a link slower than the capture gets the RF
+     * late, from spool files on the server (net/gui_net_fanout.c). The
+     * server publishes its own numbers; a client mirrors the server's fault
+     * state from /stats and publishes how far behind it is itself. */
+    atomic_uint_fast64_t net_rf_server_backlog_bytes;  // largest backlog of a late client
+    atomic_uint_fast64_t net_rf_server_spool_bytes;    // bytes in the server's spool files
+    atomic_int net_rf_server_spool_fault;              // net_fanout_drop_t; 0 = spool fine
+    atomic_int net_rf_server_last_drop;                // net_fanout_drop_t of the latest cut stream
+    atomic_uint_fast64_t net_rf_client_behind_bytes;   // RF the server holds that has not arrived
+    atomic_uint_fast64_t net_rf_client_rate_bytes;     // receive rate of the RF stream, bytes/s
+    atomic_bool net_rf_client_draining;                // server capture ended, the rest is arriving
     /* Set by the async net mode transition worker (gui_net_request_apply_mode)
      * when the main loop should re-enumerate local devices once (leaving a
      * client mode / returning to Local). Consumed on the main thread; the

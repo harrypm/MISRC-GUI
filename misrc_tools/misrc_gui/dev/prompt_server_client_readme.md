@@ -336,3 +336,245 @@ HTTP/1.0, GET-only, socket→bind→listen→accept→per-client pthread. Endpoi
   - A / B files are separate: each is presented and streamed on demand on its own.
   - Remote file picking: wanted, noted here; it needs its own UX pass for client mode before any build
     (hard rule 0). `net/gui_remote_fs.c` already browses server paths read-only.
+
+### RF stream on a link slower than the capture: slow stream (2026-12-05, built; committed 2026-12-06 on branch `net/rf-slow-stream`)
+
+User page: `docs/SLOW_STREAM.md`. Wire format: the comment at the top of `net/gui_net.h`.
+
+- **Input (harrypm):** "I want to improve the RF stream network transmission".
+- **Direction (harrypm, 2026-12-05, verbatim):**
+  - "if duel link, 2.5/5/10gbe not avalible it should slow stream the full raw data to keep within a
+    1GbE ceiling"
+  - "I dont think it needs compresson but tab this idea for later"
+- **Decisions (harrypm, 2026-12-05, two questions with options; behaviour sign-off, hard rule 0):**
+  - Where the backlog goes: "Spool to the server's disk (Recommended)". The option read: temporary files
+    on a fast local disk of the server, deleted as the client catches up; it stops with the reason shown
+    before the disk fills; default is the app's cache folder on the system disk, with an override.
+  - What Stop does on a client that is behind: "Finish receiving first (Recommended)". The option read:
+    the server stops capturing at once; the client keeps receiving and recording until the last byte has
+    arrived, then finalizes; its status shows how much is left.
+- **Before (code read 2026-12-05):**
+  - `/rf` sends the raw words the capture callback writes to `BUF_CAPTURE_RF`: 4 bytes per sample pair,
+    160 MB/s at 40 MSPS, 80 MB/s at 20 MSPS. 1 GbE carries about 117 MB/s.
+  - The fanout queue was 256 MiB of RAM, fixed. A subscriber more than that behind was cut; at 40 MSPS on
+    1 GbE that is after about 6 s. The client reconnected and its recording was flagged as having lost
+    data. The stream carried no position, so the gap was not measured.
+  - Measured with the old version on both sides (run `xv-old-old-*` below): on a saturated link the
+    client was cut after 4.0 s and its WAV started 1.16 s away from its RF. On a link that keeps up, a
+    recording that ran to the server's Stop was still flagged "Recording incomplete" and its WAV ended
+    1707 frames (22 ms) short.
+
+#### What was built
+
+- **`net/gui_net_fanout.{c,h}` (new), test `test/gui_net_fanout_test.c` (meson test `gui_net_fanout`).**
+  The fanout moved out of `gui_net.c` and is position based: every subscriber reads the same absolute
+  byte range at its own pace. No GUI types, unit tested on its own.
+  - A subscriber that asked for it (`/rf?spool=1`) is not cut at the queue limit. Once the memory backlog
+    passes 128 MiB a thread of the fanout, never the capture callback, moves the oldest blocks into spool
+    files of 256 MiB and the subscriber reads them back from there. A file is released when every
+    subscriber has passed it.
+  - Spool files have no names: `O_TMPFILE`, else `mkstemp` + `unlink`; `FILE_FLAG_DELETE_ON_CLOSE` on
+    Windows. A crashed or killed server leaves nothing behind.
+  - Memory ceiling while spooling: 1 GiB (4 x the queue limit; 2 x on 32-bit). A subscriber is cut only
+    when memory is full as well, with the reason: `spool full` (size cap or free-space floor),
+    `spool disk too slow`, `spool failed`.
+  - Fault state (found by the spool-full run, see below): one fault lasts from the first refusal until
+    nothing waits for the disk and it has refused nothing for 5 s. One good write does not end it: a
+    spool at its cap takes a file's worth each time the reader frees a file and is full again at once.
+  - A subscriber without `spool=1` (an older client) keeps the 256 MiB queue and the old cut.
+- **Audio held back with its RF.** `gui_net_tap_audio` stamps each audio block with the RF write
+  position. `/baseband?rf=<RF stream id>` is released only up to 16 MiB of RF ahead of what that RF
+  subscriber has been sent, so both streams are equally late.
+- **Audio as records, let in by the client against its own RF** (found by measurement, see below). The
+  paced stream is records: 8 bytes RF byte position within the capture, 4 bytes length, payload. The
+  client holds each record and lets it into its audio ring while its RF ring moves from the previous
+  record's position to this one. The recorder takes its RF and audio start and stop points from the ring
+  positions at that moment (`s_record_start_byte`, `s_audio_record_start_tail`), so both rings have to
+  hold the same stretch of the capture whatever the link did to the two streams.
+- **RF waits for its audio as well** (found by measurement, see below). On a link that keeps up, an
+  audio record can reach the client after the RF it belongs to (21.3 ms later through the test relay),
+  and the records only cover audio that comes early. The client now lets RF into its ring only up to the
+  RF position of the newest audio record that has arrived (`client_rf_audio_gate`). The wait is bounded:
+  once audio has held RF back for 250 ms on end (`NET_RF_AUDIO_WAIT_MS`), RF passes and does not wait
+  again until audio is back in front of it. No gate without records (an older server, a device without
+  audio, the audio stream not open yet). On a slow link audio arrives up to 16 MiB of RF early, so RF
+  does not wait there.
+- **`TCP_NODELAY` on the server's audio socket.** A record leaves at once instead of waiting for the
+  peer's delayed ACK.
+- **Clean end of a capture.** Stream answers carry `X-MISRC-Capture-Id`, `X-MISRC-Stream-Id`,
+  `X-MISRC-Stream-Offset`; `/stats` carries the byte counts of the running and of the last ended capture.
+  The client counts a closed stream as complete only when offset + received bytes equals the ended
+  count. Then the recording ends at exactly that byte and is not flagged; any other end is a loss, as
+  before.
+- **Client back-pressure.** When the server answers `X-MISRC-Spool: 1` (RF) or `X-MISRC-Paced: 1`
+  (audio), a full ring on the client pauses the socket instead of dropping the block.
+- **Server sender.** Non-blocking socket. A stream that takes no byte for 5 s is closed, 30 s for a
+  stream with the spool (its data is safe meanwhile), 15 s more for paced audio. Log line:
+  `[NET] server: /rf client took no data for 30 s; stream closed`.
+- **Other files:** `core/gui_app.h` + `input/gui_capture.c` (seven atomics for the status lines),
+  `meson.build` (module, test), `net/gui_net.h` (protocol comment).
+
+#### Defaults and overrides (environment of the server)
+
+| | RF | Audio |
+|---|---|---|
+| Queue limit without the spool | 256 MiB | 64 MiB |
+| Memory backlog that starts the spool | 128 MiB | 32 MiB |
+| Memory ceiling while spooling | 1 GiB | 256 MiB |
+| Spool file | 256 MiB | 16 MiB |
+
+- Spool folder: `$XDG_CACHE_HOME/MISRC/net-spool`, else `~/.cache/MISRC/net-spool`; Windows
+  `%LOCALAPPDATA%\MISRC\net-spool`. Android: no spool.
+- `MISRC_NET_SPOOL_DIR` (empty value: slow stream off), `MISRC_NET_SPOOL_MAX_GB` (default: no cap),
+  `MISRC_NET_SPOOL_KEEP_FREE_GB` (default 5), `MISRC_NET_RF_LIMIT_MBIT` (ceiling for one RF stream;
+  default none).
+
+#### Status lines (hard rule 0: signed off by harrypm, 2026-12-06)
+
+- Behaviour (harrypm, 2026-12-05): "its status shows how much is left", "it stops with the reason
+  shown" (the two decisions above).
+- Wording (harrypm, 2026-12-06): the agent listed the lines in the table below and asked "Tell me
+  whether the wording is right, or what to change, and whether I should then commit and push the
+  branch." harrypm answered, verbatim: "commit and push". Approved with it: the lines as built in the
+  table, the reasons `spool full`, `spool disk too slow` and `spool failed`, and the changed meaning of
+  the server's `network queues RF:n%/256MiB` (next paragraph).
+
+| Side | Line as built |
+|---|---|
+| Server | `Listening :8080; RF slow stream: client 1.0 GiB behind; spool 1.1 GiB on disk; drops 0` |
+| Server | `RF slow stream at risk (spool full): client 1.4 GiB behind` |
+| Server | `RF slow stream stopped (spool full): dropped RF:1 Audio:1` |
+| Client | `Connected to <host>:<port>; RF slow stream: 1.3 GiB (8 s) behind` |
+| Client | `Server stopped; receiving the rest: 947 MiB left, about 9 s` |
+| Client | `Still receiving the previous capture: 84 MiB left, about 1 s; the start of the new one will be missing here` |
+| Client | `RF SLOW STREAM AT RISK: server spool full; 1.2 GiB behind` |
+| Client | `SERVER RF SPOOL: spool full; stream dropped, drops:1; local RF interruptions:1` |
+
+- Unchanged lines stay as they were (queue percent, `RF STREAM AT RISK`, `SERVER RF OVERFLOW`). One
+  number in an old line changed meaning: the server's `network queues RF:n%/256MiB` now also counts a
+  client with the spool, so the line does not read 0 % while such a client is up to 256 MiB behind.
+- The two numbers in the first server line are separate facts: spool space is released one 256 MiB file
+  at a time, so "on disk" can be larger than "behind".
+
+#### Measured (2026-12-05)
+
+One machine, loopback. Source: the simulated device with a test-only patch in a scratch copy of the
+tree (never in the repo) that feeds the server tap at 160 MB/s with counters in RF and audio, so the
+client's files can be checked sample by sample. "Link": a user-space relay with a byte-rate limit, which
+makes the server's socket back up like a saturated cable. Client: the GUI on a nested X display, raw
+16-bit output, both RF channels and the 4-channel WAV. "Complete" means: every sample follows its
+predecessor in all three files, the files end on the capture's last sample and frame, and the capture
+log ends with "Session complete". Every row is from the final code. The harness (scripts, relay,
+checker, the test-only patch) is kept outside git in `.tmp/slow-stream-e2e/` on harrypm's machine.
+
+| Run | Link | Result | WAV start against RF |
+|---|---|---|---|
+| real time | no limit | complete | 0.000 ms |
+| server ceiling | `MISRC_NET_RF_LIMIT_MBIT=940` | complete; client finished 12.1 s after Stop; peak backlog 1.11 GiB | 0.410 ms |
+| saturated link | 940 Mbit | complete; 14.6 s after Stop; peak backlog 1.34 GiB | -0.012 ms |
+| client joins 6 s into the capture | 940 Mbit | complete | -0.012 ms |
+| deep spool | 400 Mbit, 30 s | complete; peak backlog 3.36 GiB, 3.43 GiB on disk; 74.9 s after Stop | -0.012 ms |
+| two captures, pause between, second recorded | 940 Mbit | complete | -0.012 ms |
+| Record stopped by hand while 951 MiB (6 s) behind | 940 Mbit | "Session complete"; end at 0.000 ms; RF and WAV the same length | -0.012 ms |
+| FLAC output (level 5, 12-bit) | 940 Mbit | complete; 12.6 s after Stop; both files pass `flac -t` and decode to 1,052,737,550 samples each, continuous, ending on the capture's last sample | -0.012 ms |
+| client takes 100 MB/s of the 160 MB/s (its extraction thread slowed by the test patch) | no limit | complete; 15.6 s after Stop; the client's ring filled first, then the server held 0.30 GiB | 0.000 ms |
+| audio reaches the client after its RF | 8000 Mbit | complete | -0.012 ms |
+| audio made 50 ms late by the relay | 8000 Mbit | complete | -0.012 ms |
+| audio made 400 ms late by the relay | 8000 Mbit | complete; past the 250 ms bound RF did not wait | -430.9 ms |
+| link down for 5 s | 940 Mbit | complete; 19.1 s after Stop; peak backlog 1.89 GiB | 0.397 ms |
+| link down for 10 s | 940 Mbit | the client gave up 6 to 7 s into the outage (five status requests without an answer, its unchanged rule); "Recording incomplete"; the 6.46 s recorded before are continuous, RF and WAV the same length | -0.012 ms |
+| link down for 40 s | 940 Mbit | the same on the client; the server held 4.97 GiB until its 30 s limit, then freed it | -0.012 ms |
+| streams stall for 10 s, status requests pass | 940 Mbit | complete; 24.6 s after Stop; peak backlog 2.43 GiB | -0.012 ms |
+| streams stall for 40 s, status requests pass | 940 Mbit | the server closed the stream after 30 s (log line above) and freed 4.97 GiB; "Recording incomplete"; the 6.50 s recorded before are continuous, RF and WAV the same length | -0.012 ms |
+| spool cap 1 GiB (`MISRC_NET_SPOOL_MAX_GB=1`) | 400 Mbit | "at risk (spool full)" on both sides, then cut after 1.73 GiB of backlog; the client showed `SERVER RF SPOOL: spool full; stream dropped, ...`; "Recording incomplete"; the 4.29 s recorded before are continuous, RF and WAV the same length | -0.012 ms |
+| server killed (SIGKILL) with 0.99 GB in 4 spool files | 940 Mbit | process gone, spool folder empty, 0.99 GB of free space back; "Recording incomplete"; the 14.79 s recorded before are continuous, RF and WAV the same length | 0.000 ms |
+
+- Why 0.4 ms in three of the runs: the recorder reads its RF start point and its audio start point one
+  after the other (`gui_extract_set_recording`, then `gui_audio_start` and `gui_audio_begin_recording`
+  in `output/gui_record.c`; existing code). A pump block that lands between the two readings moves the
+  WAV start by that block: 64 KiB of RF is 0.41 ms. -0.012 ms is one audio frame.
+- Three defects showed in these runs and were fixed before the table:
+  - Audio only paced by the server: 52.8 ms between WAV and RF at the start on the saturated link.
+    Fix: the records.
+  - Audio that reaches the client after its RF: the WAV started 21.3 ms early on the 8000 Mbit relay.
+    Fix: RF waits for its audio, and `TCP_NODELAY`.
+  - The spool fault state flapped at the size cap and could stay set after the backlog had drained.
+    Fix: the fault state above; unit test `test_spool_fault_state`.
+- Script client on the wire (every byte and every record stamp checked, totals compared with `/stats`):
+  160 MB/s through a 940 Mbit ceiling, Stop after 20 s: complete, 0 content errors, 12,461 records with
+  0 wrong stamps; a client that does not ask for the spool is cut at 256 MiB with the old log and status
+  line; `MISRC_NET_SPOOL_DIR=` (empty) gives "slow stream off (no spool folder)" and the old cut.
+- Old and new versions mixed (old = `65fa2b2`). Nothing lines audio up with RF unless both sides are
+  new, so the WAV start varies from run to run there:
+
+| Client | Server | Link keeps up | 940 Mbit |
+|---|---|---|---|
+| old | old | data continuous; flagged "Recording incomplete"; WAV ends 22 ms short; WAV start 0.55 ms | cut; RF 2.89 s, WAV 4.05 s |
+| old | new | data complete; flagged "Recording incomplete" (the old client's own rule); WAV start 1.6 ms, 26.6 ms in a run before `TCP_NODELAY` | cut; RF 2.95 s, WAV 4.13 s |
+| new | old | data complete; flagged "Recording incomplete" (an old server gives no byte counts); WAV start -4.9 ms and 54.3 ms in two runs | cut; RF 2.80 s, WAV 3.98 s |
+| new | new | "Session complete"; 0.000 ms | "Session complete"; -0.012 to 0.410 ms |
+
+- Unit test `gui_net_fanout` (memory and spool paths, limits, fault state, boundaries, pacing, record
+  reads, shutdown, stress): passes; clean under ThreadSanitizer and AddressSanitizer + UBSan.
+- `scripts/build-local.sh` (build + smoke test) passes; `gui_net.c` compiles with the same 14 warnings
+  as before the change (9 `-Wcast-function-type`, 5 `-Wformat-truncation`).
+- `python misrc_tools/test/ci_guard_tests.py --static-only`: 46 PASS.
+
+#### Limits (in `docs/SLOW_STREAM.md` for users)
+
+- **Next capture while a client still receives the previous one.** The client finishes the previous
+  capture, then joins the new one late: the start of the new capture never reaches it. Run: the second
+  capture started while 398 MiB of the first were still to come; the client joined about 3 s in. A
+  recording started on the client in that time holds the tail of the previous capture (0.44 s here,
+  exact and aligned) and ends with it as "Session complete". The status line says so (table above).
+- Closing the server, or switching its network mode, discards the backlog.
+- The client's waveform, Audio Mon and recording run late by the backlog. Record on the client records
+  what the client shows.
+- An older client or an older server gives the old behaviour (table above).
+- A stream that is cut ends its paced audio stream with it; both reconnect.
+- **A link that is down, as opposed to slow.** The client's rule is unchanged: five status requests in
+  a row without an answer and it counts the server as lost, ends its streams and flags the recording.
+  That took 6 to 9 s in the runs; a 5 s outage is made up. The server would have kept the data for 30 s.
+- **A client that takes no data for 30 s** while its status requests still pass is cut by the server,
+  which frees its backlog; the recording is flagged.
+- **Audio that reaches the client more than 250 ms after its RF** is not waited for. The WAV then
+  starts that much early, as before the gate (400 ms of delay gave 431 ms).
+
+#### Not tested
+
+- Two machines and a real 1 GbE link; real capture hardware (MISRC over MS2130). Everything above is
+  loopback with the simulated source.
+- Windows at run time (the spool's `FILE_FLAG_DELETE_ON_CLOSE` path, `SleepConditionVariableCS`), macOS,
+  Android, 32-bit: not built or run here. CI compiles them on a push.
+- A client disk or encoder slower than the stream. The recorder's own spill takes that, as in a local
+  capture; the stream only backs up when the client's capture ring is full (the slowed-extraction run).
+- Spool on a slow disk (the `spool disk too slow` reason is covered by the unit test only).
+
+#### Open for harrypm
+
+- Next capture while a client is behind. Two ways, neither built:
+  1. Refuse the client's Start while it still receives the previous capture, with the reason in the
+     status line. Small. The server's own Start stays free: a capture must not wait for a client.
+  2. Carry the stream on across captures: the server keeps the next capture from its first byte for a
+     client that is still behind. Needs a rule for when the client records that capture (for example
+     Record stays armed and each capture becomes its own recording).
+- The simulated device and player mode do not feed the server tap, so server and client cannot be
+  tested end to end without capture hardware except with the scratch patch. See the player-mode note
+  above.
+- A settings entry for the spool folder, besides the environment variable.
+- A link outage longer than five status requests: the client gives up although the server keeps the
+  data for 30 s. Letting the client hold on for as long as the server does is a possible follow-up; it
+  changes when the connection counts as lost, so it needs a decision.
+- The last 0.4 ms of the WAV start (see Measured). Holding the client's two pumps between the
+  recorder's two readings would remove it. Not done: it changes the recorder's start path, which the
+  "audio record alignment contract" guard test covers.
+- Whether the harness (now in `.tmp/`, outside git) should become part of the repo's tests. It needs
+  the simulated device to feed the server tap, which is the product change asked about above.
+
+#### Parked for later (harrypm): lossless compression on the wire
+
+- Packing the two 12-bit samples of each word gives 120 MB/s at 40 MSPS: still above 1 GbE.
+- An LPC coder (FLAC, as the recorder uses) gets well under the ceiling, but costs several desktop
+  cores at 40 MSPS and is out of reach for a RockPro64-class server.
+- M-Server / M-Client Local Save already writes the server's encoded capture files to the client's
+  disk (`net/monitor_local_save_proxy.h`); that is the compressed route today.
