@@ -1,0 +1,33 @@
+== sony_slvn71-sample.flac
+  current                    med  21.2  p95   51.6  worst-p95   151.7 | frames 1005 rej 0
+  g.3 w.5 (shipped)          med  21.2  p95   51.6  worst-p95   151.7 | frames 1005 rej 0
+  g.5 w.5                    med  21.2  p95   51.6  worst-p95   151.7 | frames 1005 rej 0
+  g.3 w.3                    med  22.3  p95   52.0  worst-p95   108.3 | frames 1005 rej 0
+  g.5 w.3                    med  22.3  p95   52.0  worst-p95   108.3 | frames 1005 rej 0
+  g.3 w.5 predict            med  21.2  p95   51.6  worst-p95   151.7 | frames 1005 rej 0
+  g.5 w.3 predict            med  22.3  p95   52.0  worst-p95   108.3 | frames 1005 rej 0
+== panasonic_ag2570-sample.flac
+  current                    med  22.4  p95   59.8  worst-p95   118.4 | frames 1005 rej 0
+  g.3 w.5 (shipped)          med  22.4  p95   59.8  worst-p95   118.4 | frames 1005 rej 0
+  g.5 w.5                    med  22.4  p95   59.8  worst-p95   118.4 | frames 1005 rej 0
+  g.3 w.3                    med  22.4  p95   57.0  worst-p95    97.7 | frames 1005 rej 0
+  g.5 w.3                    med  22.4  p95   57.0  worst-p95    97.6 | frames 1005 rej 0
+  g.3 w.5 predict            med  22.4  p95   59.7  worst-p95   118.4 | frames 1005 rej 0
+  g.5 w.3 predict            med  22.4  p95   56.9  worst-p95    97.6 | frames 1005 rej 0
+== Diamler_Chrysler_NTSC_SP_Tape_03_video_rf_20msps.flac
+  current                    med  14.8  p95   48.9  worst-p95   157.7 | frames 1745 rej 16
+  g.3 w.5 (shipped)          med  14.8  p95   48.9  worst-p95   157.7 | frames 1745 rej 16
+  g.5 w.5                    med  14.8  p95   48.9  worst-p95   157.7 | frames 1745 rej 16
+  g.3 w.3                    med  17.8  p95   51.1  worst-p95   112.9 | frames 1745 rej 16
+  g.5 w.3                    med  17.8  p95   51.1  worst-p95   112.9 | frames 1745 rej 16
+  g.3 w.5 predict            med  14.8  p95   48.9  worst-p95   157.7 | frames 1745 rej 16
+  g.5 w.3 predict            med  17.8  p95   51.1  worst-p95   112.9 | frames 1745 rej 16
+== 2024.09.12-19.05.13-rf-video-40msps-8-bit.flac
+  current                    med  12.4  p95   42.4  worst-p95    59.4 | frames 1796 rej 2
+  g.3 w.5 (shipped)          med  12.4  p95   42.4  worst-p95    59.4 | frames 1796 rej 2
+  g.5 w.5                    med  12.4  p95   42.4  worst-p95    59.4 | frames 1796 rej 2
+  g.3 w.3                    med  11.5  p95   36.5  worst-p95    48.0 | frames 1796 rej 2
+  g.5 w.3                    med  11.5  p95   36.5  worst-p95    48.0 | frames 1796 rej 2
+  g.3 w.5 predict            med  12.4  p95   42.4  worst-p95    59.4 | frames 1796 rej 2
+  g.5 w.3 predict            med  11.5  p95   36.5  worst-p95    48.0 | frames 1796 rej 2
+DONE

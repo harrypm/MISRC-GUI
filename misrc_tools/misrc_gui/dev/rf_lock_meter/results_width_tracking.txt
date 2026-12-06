@@ -1,0 +1,41 @@
+== sony_slvn71-sample.flac
+  old                    med  17.7  p95   45.8  worst-p95  1703.7 | rej 0
+  guarded                med  21.2  p95   51.6  worst-p95   151.7 | rej 0
+  guarded+track          med  18.3  p95   46.1  worst-p95   319.1 | rej 0
+  guarded+track+pred     med  18.3  p95   46.1  worst-p95   320.2 | rej 0
+== panasonic_ag2570-sample.flac
+  old                    med  20.5  p95   56.2  worst-p95  1700.6 | rej 0
+  guarded                med  22.4  p95   59.8  worst-p95   118.4 | rej 0
+  guarded+track          med  19.5  p95   53.6  worst-p95   303.9 | rej 0
+  guarded+track+pred     med  19.5  p95   53.5  worst-p95   305.7 | rej 0
+== Diamler_Chrysler_NTSC_SP_Tape_03_video_rf_20msps.flac
+  old                    med  14.7  p95   48.7  worst-p95  2441.7 | rej 16
+  guarded                med  14.8  p95   48.9  worst-p95   157.7 | rej 16
+  guarded+track          med  14.7  p95   49.0  worst-p95   244.4 | rej 16
+  guarded+track+pred     med  14.7  p95   49.0  worst-p95   244.4 | rej 16
+== 2024.09.12-19.05.13-rf-video-40msps-8-bit.flac
+  old                    med  12.4  p95   42.4  worst-p95    59.4 | rej 2
+  guarded                med  12.4  p95   42.4  worst-p95    59.4 | rej 2
+  guarded+track          med  12.5  p95   42.7  worst-p95    60.0 | rej 2
+  guarded+track+pred     med  12.5  p95   42.7  worst-p95    60.0 | rej 2
+== Munday-Walking-Around-Garden_Video_RF_DdD_40msps_16-bit.ldf
+  old                    med  11.5  p95  109.3  worst-p95  2038.8 | rej 2
+  guarded                med  11.1  p95   44.7  worst-p95   105.8 | rej 2
+  guarded+track          med  10.9  p95   46.5  worst-p95   188.7 | rej 2
+  guarded+track+pred     med  10.9  p95   46.5  worst-p95   188.7 | rej 2
+== 2024.08.10-04.23.58-rf-video-40msps.flac
+  old                    med  17.7  p95   57.3  worst-p95  2412.4 | rej 126
+  guarded                med  17.7  p95   57.3  worst-p95   153.0 | rej 126
+  guarded+track          med  17.7  p95   57.0  worst-p95   214.8 | rej 126
+  guarded+track+pred     med  17.7  p95   56.9  worst-p95   214.5 | rej 126
+== Munday_Demo_Tape_Video_RF_DdD_40msps_16-bit-snip-1-2-frames.flac
+  old                    med   9.1  p95   29.8  worst-p95  1063.3 | rej 1
+  guarded                med   9.1  p95   29.8  worst-p95    78.6 | rej 1
+  guarded+track          med   9.0  p95   29.5  worst-p95    89.1 | rej 1
+  guarded+track+pred     med   9.0  p95   29.5  worst-p95    89.1 | rej 1
+== EBU_Colourbars_75_VHS_SP_MISRC_s16.flac
+  old                    med  11.8  p95   36.1  worst-p95    58.4 | rej 0
+  guarded                med  11.8  p95   36.1  worst-p95    58.4 | rej 0
+  guarded+track          med  11.8  p95   35.8  worst-p95    57.5 | rej 0
+  guarded+track+pred     med  11.8  p95   35.7  worst-p95    57.5 | rej 0
+DONE

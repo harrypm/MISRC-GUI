@@ -1,0 +1,70 @@
+profile pal_vhs  246.15 s  expected ~6154 frames
+frames 5294  (86.0% of expected)  colour 2097 (39.6%)  longest grey run 682 frames
+fields accepted 10671 rejected 479 (cadence 309 parity 159 line-map 11)  colour losses 555
+frame period: mean 800317 (nominal 800000, +0.040%)  sd 11149  min -0.164%  max +49.931%  [5130]
+  reject    157  vertical field cadence outside profile
+  reject    152  vertical broad pulses lack EQ cadence
+  reject    131  vertical fields repeat parity
+  reject     11  insufficient measured line sync
+  reject     17  vertical EQ/H parity phase uncertain
+  reject     11  vertical EQ lacks recent H reference
+  c-loss    513  incoherent tape track/burst phase
+  c-loss      6  vertical field cadence outside profile
+  c-loss      2  insufficient measured line sync
+  c-loss     23  vertical broad pulses lack EQ cadence
+  c-loss      8  vertical fields repeat parity
+  c-loss      2  vertical EQ/H parity phase uncertain
+  c-loss      1  RF horizontal sync lost
+    ^ 2024.08.10-04.23.58-rf-video-40msps.flac
+
+profile pal_vhs  30.20 s  expected ~755 frames
+frames 753  (99.7% of expected)  colour 494 (65.6%)  longest grey run 124 frames
+fields accepted 1507 rejected 2 (cadence 0 parity 2 line-map 0)  colour losses 32
+frame period: mean 799988 (nominal 800000, -0.002%)  sd 100  min -0.067%  max +0.077%  [751]
+  reject      2  vertical fields repeat parity
+  c-loss     31  incoherent tape track/burst phase
+  c-loss      1  vertical fields repeat parity
+    ^ Munday-Walking-Around-Garden_Video_RF_DdD_40msps_16-bit.ldf
+
+profile ntsc_vhs  33.55 s  expected ~1006 frames
+frames 1005  (99.9% of expected)  colour 956 (95.1%)  longest grey run 43 frames
+fields accepted 2010 rejected 0 (cadence 0 parity 0 line-map 0)  colour losses 3
+frame period: mean 667326 (nominal 667333, -0.001%)  sd 21  min -0.013%  max +0.012%  [1004]
+  c-loss      3  incoherent tape track/burst phase
+    ^ sony_slvn71-sample.flac
+
+profile ntsc_vhs  33.55 s  expected ~1006 frames
+frames 1005  (99.9% of expected)  colour 974 (96.9%)  longest grey run 24 frames
+fields accepted 2011 rejected 0 (cadence 0 parity 0 line-map 0)  colour losses 4
+frame period: mean 667338 (nominal 667333, +0.001%)  sd 23  min -0.010%  max +0.014%  [1004]
+  c-loss      4  incoherent tape track/burst phase
+    ^ panasonic_ag2570-sample.flac
+
+profile ntsc_vhs  450.57 s  expected ~13504 frames
+frames 13436  (99.5% of expected)  colour 13431 (100.0%)  longest grey run 2 frames
+fields accepted 26878 rejected 40 (cadence 36 parity 3 line-map 1)  colour losses 13
+frame period: mean 667315 (nominal 667333, -0.003%)  sd 30  min -0.170%  max +0.109%  [13426]
+  reject     15  vertical broad pulses lack EQ cadence
+  reject     21  vertical field cadence outside profile
+  reject      3  vertical fields repeat parity
+  reject      1  insufficient measured line sync
+  c-loss      2  vertical fields repeat parity
+  c-loss      5  vertical broad pulses lack EQ cadence
+  c-loss      4  incoherent tape track/burst phase
+  c-loss      1  insufficient measured line sync
+  c-loss      1  vertical field cadence outside profile
+    ^ Diamler_Chrysler_NTSC_SP_Tape_03_video_rf_20msps.flac
+
+profile ntsc_vhs  240.02 s  expected ~7193 frames
+frames 3717  (51.7% of expected)  colour 3717 (100.0%)  longest grey run 0 frames
+fields accepted 7435 rejected 6 (cadence 4 parity 2 line-map 0)  colour losses 3
+frame period: mean 667325 (nominal 667333, -0.001%)  sd 18  min -0.010%  max +0.009%  [3713]
+  reject      2  vertical fields repeat parity
+  reject      3  vertical field cadence outside profile
+  reject      1  vertical broad pulses lack EQ cadence
+  c-loss      1  vertical fields repeat parity
+  c-loss      1  vertical field cadence outside profile
+  c-loss      1  vertical broad pulses lack EQ cadence
+    ^ 2024.09.12-19.05.13-rf-video-40msps-8-bit.flac
+
+DONE
