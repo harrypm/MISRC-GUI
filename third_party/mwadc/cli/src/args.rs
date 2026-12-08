@@ -83,13 +83,19 @@ pub struct CaptureArgs {
     /// Analog input offset shared by all ADCs, in ADC codes: 120, 60, 0 or -60
     #[arg(long, value_name = "CODES", default_value_t = 120, allow_negative_numbers = true)]
     pub input_offset: i32,
-    /// Stop after this much has been captured (HH:MM:SS); without it, capture until Ctrl-C.
-    /// Ends at the end of the card frame that reaches it (frames are about 0.03-0.2 s)
-    #[arg(long, value_name = "HH:MM:SS", value_parser = parse_duration)]
+    /// Stop after this much has been captured; without it, capture until Ctrl-C. Accepts HH:MM:SS (01:30:00),
+    /// units (1h30m, 1h2m3s, 90m, 80s) or bare seconds (80). Ends at the end of the card frame that reaches it
+    /// (frames are about 0.03-0.2 s)
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
     pub stop_after: Option<u64>,
     /// Seconds to wait after setting the card up before recording (inputs drift for 1-2 minutes after a change)
     #[arg(long, value_name = "SECONDS", default_value_t = 0.0)]
     pub settle: f64,
+    /// Give up when the card delivers no new frame for this many seconds. A shorter pause is survived:
+    /// the frames it skipped are filled with the centre code and reported as lost at the card. At a
+    /// stall the card's state is printed (docs/09 Q14)
+    #[arg(long, value_name = "SECONDS", default_value_t = 3.0)]
+    pub stall_timeout: f64,
     /// Clock of the audio files
     #[arg(long, value_enum, default_value_t = AudioClockArg::Rf)]
     pub audio_clock: AudioClockArg,
@@ -153,22 +159,59 @@ pub struct CaptureArgs {
     pub a2_file: Option<PathBuf>,
 }
 
-/// `HH:MM:SS` (MarvinCapture's duration format) to seconds.
+/// A duration to seconds: `HH:MM:SS` (MarvinCapture's format, minutes and seconds 0-59), `1h2m3s` /
+/// `90m` / `80s` (each of h, m, s at most once, in that order, any size), or a bare number of seconds.
 pub fn parse_duration(s: &str) -> Result<u64, String> {
-    let bad = || format!("expected HH:MM:SS, e.g. 01:30:00, got '{s}'");
-    let p: Vec<&str> = s.split(':').collect();
-    if p.len() != 3 || p.iter().any(|x| x.is_empty() || !x.bytes().all(|b| b.is_ascii_digit())) {
-        return Err(bad());
+    let t = s.trim();
+    let bad = || format!("expected a duration like 01:30:00, 1h30m, 80s or 80 (seconds), got '{s}'");
+    let big = || format!("duration '{s}' is too large");
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    let total = if t.contains(':') {
+        let p: Vec<&str> = t.split(':').collect();
+        if p.len() != 3 || !p.iter().all(|x| digits(x)) {
+            return Err(bad());
+        }
+        let n = |x: &str| x.parse::<u64>().map_err(|_| big());
+        let (h, m, sec) = (n(p[0])?, n(p[1])?, n(p[2])?);
+        let total = h.checked_mul(3600).and_then(|v| v.checked_add(m * 60)).and_then(|v| v.checked_add(sec)).ok_or_else(big)?;
+        let hint = format!("did you mean {:02}:{:02}:{:02}?", total / 3600, total / 60 % 60, total % 60);
+        if m > 59 {
+            return Err(format!("minutes must be 0-59; {hint}"));
+        }
+        if sec > 59 {
+            return Err(format!("seconds must be 0-59; {hint}"));
+        }
+        total
+    } else if digits(t) {
+        t.parse::<u64>().map_err(|_| big())?
+    } else {
+        // 1h2m3s: digits then a unit letter, units in decreasing order, each once.
+        let mut rest = t.to_ascii_lowercase();
+        let mut total = 0u64;
+        let mut last: Option<u8> = None;
+        while !rest.is_empty() {
+            let d = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let unit = rest.as_bytes().get(d).copied();
+            let (rank, mul) = match unit {
+                Some(b'h') => (0, 3600),
+                Some(b'm') => (1, 60),
+                Some(b's') => (2, 1),
+                _ => return Err(bad()),
+            };
+            if d == 0 || last.is_some_and(|l| rank <= l) {
+                return Err(bad());
+            }
+            let v: u64 = rest[..d].parse().map_err(|_| big())?;
+            total = v.checked_mul(mul).and_then(|x| total.checked_add(x)).ok_or_else(big)?;
+            last = Some(rank);
+            rest = rest[d + 1..].to_string();
+        }
+        total
+    };
+    if total == 0 {
+        return Err(format!("the duration must be longer than zero, got '{s}'"));
     }
-    let (h, m, sec): (u64, u64, u64) = (p[0].parse().map_err(|_| bad())?, p[1].parse().map_err(|_| bad())?, p[2].parse().map_err(|_| bad())?);
-    if m > 59 || sec > 59 {
-        return Err(bad());
-    }
-    let t = h * 3600 + m * 60 + sec;
-    if t == 0 {
-        return Err("--stop-after must be longer than 00:00:00".into());
-    }
-    Ok(t)
+    Ok(total)
 }
 
 fn parse_adc(s: &str) -> Result<usize, String> {
@@ -335,6 +378,9 @@ impl CaptureArgs {
         if !(self.settle >= 0.0 && self.settle.is_finite()) {
             bail!("--settle must be 0 or more seconds");
         }
+        if !(self.stall_timeout >= 1.0 && self.stall_timeout <= 3600.0) {
+            bail!("--stall-timeout must be 1 to 3600 seconds");
+        }
         let args = self.input_args()?;
         if args.is_empty() {
             bail!("nothing to capture: give at least --in1 and --in1-file (mwadc --help)");
@@ -439,9 +485,25 @@ mod tests {
     fn durations() {
         assert_eq!(parse_duration("01:02:03"), Ok(3723));
         assert_eq!(parse_duration("100:00:00"), Ok(360_000));
-        for bad in ["1:2", "00:60:00", "00:00:00", "aa:00:00", "00:00:01:00", "-1:00:00"] {
+        for bad in ["1:2", "00:60:00", "00:00:00", "aa:00:00", "00:00:01:00", "-1:00:00", "", "0", "0s", "s", "1x", "1s2m", "1m1m", "1h 2m", "1.5s", "99999999999999999999s"] {
             assert!(parse_duration(bad).is_err(), "{bad}");
         }
+        assert_eq!(parse_duration("80s"), Ok(80));
+        assert_eq!(parse_duration("80"), Ok(80));
+        assert_eq!(parse_duration("1m30s"), Ok(90));
+        assert_eq!(parse_duration("2h"), Ok(7200));
+        assert_eq!(parse_duration("1h2m3s"), Ok(3723));
+        assert_eq!(parse_duration("90M"), Ok(5400));
+        assert_eq!(parse_duration(" 00:00:10 "), Ok(10));
+        assert_eq!(parse_duration("00:00:60").unwrap_err(), "seconds must be 0-59; did you mean 00:01:00?");
+        assert_eq!(parse_duration("00:60:00").unwrap_err(), "minutes must be 0-59; did you mean 01:00:00?");
+        assert_eq!(parse_duration("01:75:10").unwrap_err(), "minutes must be 0-59; did you mean 02:15:10?");
+    }
+
+    #[test]
+    fn duration_errors_name_the_forms() {
+        let e = parse_duration("abc").unwrap_err();
+        assert!(e.contains("01:30:00") && e.contains("80s"), "{e}");
     }
 
     #[test]

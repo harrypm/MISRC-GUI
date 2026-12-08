@@ -111,6 +111,9 @@ pub struct StreamOptions {
     pub rf_clock: Option<(Arc<RfClock>, f64)>,
     /// Testing only: the DMA thread sleeps this long every N frames, `(sleep, N)`.
     pub test_stall: Option<(Duration, u64)>,
+    /// The registers as armed, compared with the chip in the state dump at a stall. `Device::stream`
+    /// fills it in; without it the dump still shows the state, only without the comparison.
+    pub expected: Option<Arc<super::diag::Expected>>,
 }
 
 impl Default for StreamOptions {
@@ -122,6 +125,7 @@ impl Default for StreamOptions {
             stop: Arc::new(AtomicBool::new(false)),
             rf_clock: None,
             test_stall: None,
+            expected: None,
         }
     }
 }
@@ -610,6 +614,11 @@ fn dma_run(
     let mut dropped = 0u32;
     let mut stalls = 0u64;
     let mut idle = true;
+    let mut notices = 0u32;
+    let mut state_changes = 0u32;
+    // Time spent waiting for the sink to return a buffer since the last reported skip: when frames are
+    // then skipped, the sink (the consumer of the frames) is what fell behind.
+    let mut sink_waited = Duration::ZERO;
 
     while sum.captured + sum.gaps < limit && !opts.stop.load(Ordering::Relaxed) {
         if let Some((d, every)) = opts.test_stall {
@@ -623,15 +632,39 @@ fn dma_run(
             let mut st = 0u64;
             unsafe { (a.MWGetNotifyStatus)(ch.h, notify, &mut st) };
             if st & !sdk::NOTIFY_VIDEO_FRAME_BUFFERED != 0 {
+                // Signal or input change notifications: rare while armed, and the 250 ms state poll
+                // below can miss a short blink, so they are shown (capped) for tracing a stall.
                 let s = ch.signal()?;
-                say!("  [{:7.3}s] notify {st:#x}: signal {} {}x{}", t_start.elapsed().as_secs_f64(), sdk::state_name(s.state), { s.cx }, { s.cy });
+                notices += 1;
+                if notices <= STATE_CHANGES_SHOWN {
+                    warn!(
+                        "driver notification {st:#x} at {:.3} s of the stream: signal {} {}x{}{}",
+                        t_start.elapsed().as_secs_f64(),
+                        sdk::state_name(s.state),
+                        { s.cx },
+                        { s.cy },
+                        if notices == STATE_CHANGES_SHOWN { " (further notifications not shown)" } else { "" }
+                    );
+                }
             }
         }
         if last_tick.elapsed() >= Duration::from_millis(250) {
             last_tick = Instant::now();
             let st = ch.signal().map(|s| s.state).unwrap_or(-1);
             if st != last_state {
-                say!("  [{:7.3}s] signal state {} -> {}", t_start.elapsed().as_secs_f64(), sdk::state_name(last_state), sdk::state_name(st));
+                // Armed, the driver's state stays LOCKING; a change means the driver reacted to
+                // something (e.g. the real CP's lock bit, IO 0x42[2]) and may restart the input
+                // writer. Shown (capped) so a stall that follows can be traced to it.
+                state_changes += 1;
+                if state_changes <= STATE_CHANGES_SHOWN {
+                    warn!(
+                        "driver signal state {} -> {} at {:.1} s of the stream{}",
+                        sdk::state_name(last_state),
+                        sdk::state_name(st),
+                        t_start.elapsed().as_secs_f64(),
+                        if state_changes == STATE_CHANGES_SHOWN { " (further changes not shown)" } else { "" }
+                    );
+                }
                 last_state = st;
             }
         }
@@ -650,11 +683,31 @@ fn dma_run(
         idle = waiting == 0;
         if idle {
             if last_new.elapsed() > opts.stall {
-                warn!("  no new frame for {:.1}s: stopping (FPGA input writer not running?)", opts.stall.as_secs_f64());
+                let sig = ch.signal().map(|s| super::device::describe_signal(&s)).unwrap_or_else(|e| format!("unknown ({e:#})"));
+                warn!(
+                    "no new frame for {:.1}s at {:.1} s of the stream: stopping (FPGA input writer not running?); driver signal: {sig}",
+                    opts.stall.as_secs_f64(),
+                    t_start.elapsed().as_secs_f64()
+                );
+                super::diag::dump(ch, opts.expected.as_deref());
                 sum.stalled = true;
                 break;
             }
             continue;
+        }
+        let pause = last_new.elapsed();
+        if pause >= Duration::from_secs(1) {
+            warn!(
+                "no new frame for {:.1} s (at {:.1} s of the stream), then frames resumed; skipped frames are counted from the timestamps",
+                pause.as_secs_f64(),
+                t_start.elapsed().as_secs_f64()
+            );
+            // The driver may have restarted the input with another timing: then the frames no
+            // longer hold the whole CP line and capturing on would silently record the wrong window.
+            let s = ch.signal()?;
+            if ({ s.x }, { s.y }, { s.cx } as usize, { s.cy } as usize) != (0, 0, geo.cx, geo.cy) {
+                bail!("after the pause the driver's window is {}x{} at ({},{}), not {}x{} at (0,0): stopping", { s.cx }, { s.cy }, { s.x }, { s.y }, geo.cx, geo.cy);
+            }
         }
         last_new = Instant::now();
         sum.max_behind = sum.max_behind.max(waiting);
@@ -690,8 +743,13 @@ fn dma_run(
                 };
                 let Some(b) = b else { break };
                 let waited = t_wait.elapsed();
+                sink_waited += waited;
                 if waited >= Duration::from_millis(20) {
-                    warn!("  [{:7.3}s] frame pool empty: waited {:.0} ms for the sink", t_start.elapsed().as_secs_f64(), waited.as_secs_f64() * 1e3);
+                    warn!(
+                        "  [{:7.3}s] frame pool empty: the sink (the frames' consumer) is behind; DMA waited {:.0} ms for it to return a buffer",
+                        t_start.elapsed().as_secs_f64(),
+                        waited.as_secs_f64() * 1e3
+                    );
                 }
                 // The card moved on while we waited: look again before choosing the slot.
                 free.push(b);
@@ -756,13 +814,19 @@ fn dma_run(
         sum.torn += torn as u64;
         if gap > 0 || torn {
             warn!(
-                "  [{:7.3}s] frame {}: {} skipped before it{}, {} frame(s) were waiting (framestore {cmax})",
+                "  [{:7.3}s] frame {}: {} frame(s) lost before it{} (the card overwrote them before they were read; {} of {cmax} framestore slots were waiting); cause: {}",
                 t_start.elapsed().as_secs_f64(),
                 sum.captured,
                 gap,
-                if torn { ", torn" } else { "" },
-                waiting
+                if torn { ", and it is torn" } else { "" },
+                waiting,
+                if sink_waited.is_zero() {
+                    "DMA reads were late (the sink had returned its buffers: system or driver stall)".to_string()
+                } else {
+                    format!("the sink was behind (DMA waited {:.0} ms for buffers since the last loss)", sink_waited.as_secs_f64() * 1e3)
+                }
             );
+            sink_waited = Duration::ZERO;
         }
         rf_index += gap as u64 * spf;
         // Published here rather than in the sink: the audio side learns of the frame one
@@ -782,6 +846,9 @@ fn dma_run(
     sum.period_100ns = median(&dts);
     Ok(sum)
 }
+
+/// Driver signal-state changes reported per stream (the rest are counted silently).
+const STATE_CHANGES_SHOWN: u32 = 10;
 
 /// Longest start-up settling before frames are delivered regardless (losses are then reported).
 const SETTLE_MAX: Duration = Duration::from_secs(5);

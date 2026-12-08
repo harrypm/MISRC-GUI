@@ -365,6 +365,7 @@ impl Device {
     pub fn stream(&self, sink: Box<dyn FrameSink>, mut opts: StreamOptions) -> Result<Stream> {
         let Some(a) = self.armed.as_ref() else { bail!("the card is not armed") };
         opts.rf_clock.get_or_insert_with(|| (self.clock.clone(), a.plan.target_hz));
+        opts.expected.get_or_insert_with(|| Arc::new(super::diag::Expected::new(&a.recipe, FakeSync::new(a.plan.lines, a.plan.fake_hz()).ok().as_ref())));
         Stream::start(self.ch.clone(), a.geometry.clone(), sink, opts)
     }
 
@@ -442,6 +443,10 @@ fn is_ours(t: &CustomTiming) -> bool {
 }
 
 pub fn describe_signal(s: &VideoSignalStatus) -> String {
+    // Without a signal the driver leaves the geometry fields uninitialised (seen at a stall).
+    if s.state <= 0 {
+        return sdk::state_name(s.state).to_string();
+    }
     let pclk = timing::pixel_clock_hz(s.cx_total, s.cy_total, s.frame_duration, s.interlaced != 0);
     format!(
         "{} active {}x{} at ({},{}) total {}x{}, frame {:.3} Hz, pixel clock {:.3} MHz",

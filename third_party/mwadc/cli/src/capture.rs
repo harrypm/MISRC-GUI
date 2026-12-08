@@ -503,7 +503,7 @@ fn capture(a: &CaptureArgs, plan: &Plan, dev: &mut mwadc_core::win::Device) -> i
     let pool = ((POOL_SECONDS * fps).ceil() as usize).min(POOL_MAX_BYTES / geo.frame_bytes.max(1)).max(POOL_MIN);
     let frames = a.stop_after.map(|s| (s as f64 * fps).ceil().max(1.0) as u64);
     let sink = Sink { outs, codes: Vec::new(), spf, rate, position: 0, shared: shared.clone() };
-    let opts = StreamOptions { frames, pool, stop: stop.clone(), ..Default::default() };
+    let opts = StreamOptions { frames, pool, stall: Duration::from_secs_f64(a.stall_timeout), stop: stop.clone(), ..Default::default() };
     let stream = match dev.stream(Box::new(sink), opts) {
         Ok(s) => s,
         Err(e) => {
@@ -562,7 +562,7 @@ fn capture(a: &CaptureArgs, plan: &Plan, dev: &mut mwadc_core::win::Device) -> i
         }
     };
     if sum.stalled {
-        shared.fail("the card stopped delivering frames".into());
+        shared.fail(format!("the card stopped delivering frames (none for {:.0} s, --stall-timeout)", a.stall_timeout));
     }
 
     // Writers drain what they still hold.

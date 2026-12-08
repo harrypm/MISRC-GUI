@@ -42,6 +42,8 @@
 #include "../../common/threading.h"
 
 extern atomic_int do_exit;
+// gui_capture.h (not included: it declares do_exit volatile). No-op unless stop-on-dropout is on.
+void gui_capture_request_dropout_stop(gui_app_t *app, gui_dropout_reason_t reason);
 
 // Win32 without windows.h (raylib name clashes), as common/threading.h does.
 extern __declspec(dllimport) void *__stdcall LoadLibraryW(const wchar_t *);
@@ -549,50 +551,149 @@ static void fmt_time(char *out, size_t n, uint64_t sample, double rate) {
              (unsigned long long)(ms / 1000 % 60), (unsigned long long)(ms % 1000));
 }
 
-// A skipped or torn frame, logged to stderr and the recording's session log (*_misrc_capture.log)
-// with where it sits: the capture sample and, while recording, the sample of the output files (one
-// per RF sample, per channel) at which the RF after the gap starts. The files are not padded: the
-// samples before and after that point are `lost` RF samples apart in real time.
-static void log_frame_loss(gui_app_t *app, const mwadc_frame *f, uint64_t at) {
+// How long the frame callback waits for BUF_CAPTURE_RF to have room for a whole frame before it drops
+// that frame (whole, so a loss is always a clean frame-sized gap with a known position, never a hole
+// inside a frame). Under the GUI's 2 s no-callback timeout; while it waits the frame pool absorbs
+// the card's frames, and once that is empty the card skips frames, which are reported the same way.
+#define MW_RF_WAIT_MS 1000u
+
+// Milliseconds the frame callback spent waiting for BUF_CAPTURE_RF room since the last loss report
+// (sink thread only): when frames are then lost, MISRC is what fell behind.
+static uint64_t s_rf_waited_ms;
+
+// Wait until BUF_CAPTURE_RF has room for `bytes`; false after MW_RF_WAIT_MS or when stopping.
+static bool wait_rf_room(gui_app_t *app, size_t bytes, uint64_t *waited_ms) {
+    const size_t cap = app->buffers.buffers[BUF_CAPTURE_RF].buffer_size;
+    if (bytes > cap) bytes = cap; // cannot happen with real frame and buffer sizes
+    const uint64_t t0 = get_time_ms();
+    for (;;) {
+        const bool room = cap - bufmgr_fill_level(&app->buffers, BUF_CAPTURE_RF) >= bytes;
+        const uint64_t el = get_time_ms() - t0;
+        if (room || el >= MW_RF_WAIT_MS || !atomic_load(&s_running) || atomic_load(&do_exit)) {
+            *waited_ms = el;
+            return room;
+        }
+        if (!bufmgr_wait_space(&app->buffers, BUF_CAPTURE_RF, 5)) thrd_sleep_ms(1);
+    }
+}
+
+// Why frames are being lost, for the loss lines: which part of MISRC is behind, with the buffer
+// levels that show it, or that MISRC had room and the frames were not read in time.
+static void loss_cause(gui_app_t *app, char *out, size_t n) {
+    if (!s_rf_waited_ms) {
+        snprintf(out, n, "MISRC had room (RF buffer %.0f%% full): the card's frames were not read in time "
+                         "(system, CPU or DMA stall; see the mwadc lines before this)",
+                 bufmgr_fill_percent(&app->buffers, BUF_CAPTURE_RF) * 100.0f);
+        return;
+    }
+    char rec[200] = "";
+    bool disk = false;
+    if (app->is_recording) {
+        size_t m = 0;
+        for (int ch = 0; ch < 2; ch++) {
+            const buffer_id_t id = ch ? BUF_RECORD_B : BUF_RECORD_A;
+            if (!bufmgr_is_initialized(&app->buffers, id)) continue;
+            const float pct = bufmgr_fill_percent(&app->buffers, id) * 100.0f;
+            const uint64_t spill = gui_record_spill_backlog_bytes(ch);
+            if (pct >= 95.0f || spill) disk = true;
+            int k = snprintf(rec + m, sizeof(rec) - m, ", record buffer %c %.0f%%", ch ? 'B' : 'A', pct);
+            if (k > 0 && (size_t)k < sizeof(rec) - m) m += (size_t)k;
+            if (spill) {
+                k = snprintf(rec + m, sizeof(rec) - m, " + %.0f MB spilled to a temp file", spill / 1048576.0);
+                if (k > 0 && (size_t)k < sizeof(rec) - m) m += (size_t)k;
+            }
+        }
+    }
+    snprintf(out, n, "MISRC is not keeping up: %s (RF buffer full, frame callback waited %llu ms%s)",
+             disk ? "the recording's disk writes are slower than the capture"
+                  : "its processing (extraction) is slower than the capture",
+             (unsigned long long)s_rf_waited_ms, rec);
+}
+
+// A lost frame, logged to stderr and the recording's session log (*_misrc_capture.log) with where it
+// sits: the capture sample and, while recording, the sample of the output files (one per RF sample,
+// per channel) at which the RF after the gap starts, and why it was lost. The files are not padded:
+// the samples before and after that point are `lost` RF samples apart in real time.
+static void log_loss(gui_app_t *app, const char *what, uint64_t frames, uint64_t at) {
     const double rate = s_info.sample_rate_hz;
-    const uint64_t lost = (uint64_t)f->gap_frames * s_info.cx * s_info.cy;
-    char msg[400], t_cap[32], t_rec[32];
+    const uint64_t lost = frames * s_info.cx * s_info.cy;
+    char msg[768], t_cap[32], t_rec[32], cause[400];
     fmt_time(t_cap, sizeof(t_cap), at, rate);
-    int n;
-    if (f->gap_frames)
-        n = snprintf(msg, sizeof(msg), "Magewell: %u frame(s) skipped before frame %llu: %llu RF samples (%.1f ms) missing at capture sample %llu (%s)",
-                     f->gap_frames, (unsigned long long)f->seq, (unsigned long long)lost, rate > 0 ? lost / rate * 1e3 : 0.0,
-                     (unsigned long long)at, t_cap);
-    else
-        n = snprintf(msg, sizeof(msg), "Magewell: frame %llu torn (slot overwritten while read) at capture sample %llu (%s)",
-                     (unsigned long long)f->seq, (unsigned long long)at, t_cap);
+    loss_cause(app, cause, sizeof(cause));
+    s_rf_waited_ms = 0;
+    int n = snprintf(msg, sizeof(msg), "Magewell: %s", what);
+    if (n > 0 && (size_t)n < sizeof(msg) && frames) {
+        const int k = snprintf(msg + n, sizeof(msg) - (size_t)n, ": %llu RF samples (%.1f ms) missing",
+                               (unsigned long long)lost, rate > 0 ? lost / rate * 1e3 : 0.0);
+        if (k > 0) n += k;
+    }
+    if (n > 0 && (size_t)n < sizeof(msg)) {
+        const int k = snprintf(msg + n, sizeof(msg) - (size_t)n, " at capture sample %llu (%s)", (unsigned long long)at, t_cap);
+        if (k > 0) n += k;
+    }
     uint64_t start_byte;
     if (n > 0 && (size_t)n < sizeof(msg) && app->is_recording && gui_extract_record_start_byte(&start_byte) &&
         at >= start_byte / sizeof(uint32_t)) {
         const uint64_t rec = at - start_byte / sizeof(uint32_t);
         fmt_time(t_rec, sizeof(t_rec), rec, rate);
-        snprintf(msg + n, sizeof(msg) - (size_t)n, "; recording sample %llu (%s)", (unsigned long long)rec, t_rec);
+        const int k = snprintf(msg + n, sizeof(msg) - (size_t)n, "; recording sample %llu (%s)", (unsigned long long)rec, t_rec);
+        if (k > 0) n += k;
     }
+    if (n > 0 && (size_t)n < sizeof(msg)) snprintf(msg + n, sizeof(msg) - (size_t)n, ". Cause: %s", cause);
     fprintf(stderr, "[MWADC] %s\n", msg);
     gui_record_log_capture_event(app, "ERROR", msg, GUI_ERROR_CLASS_NONE, 0);
+}
+
+// A frame the card skipped or tore (reported by the DLL).
+static void log_frame_loss(gui_app_t *app, const mwadc_frame *f, uint64_t at) {
+    char what[160];
+    if (f->gap_frames)
+        snprintf(what, sizeof(what), "%u frame(s) lost before frame %llu (the card overwrote them before they were read)",
+                 f->gap_frames, (unsigned long long)f->seq);
+    else
+        snprintf(what, sizeof(what), "frame %llu torn (the card overwrote its slot while it was read)", (unsigned long long)f->seq);
+    log_loss(app, what, f->gap_frames, at);
 }
 
 static void mwadc_frame_cb(void *user, const mwadc_frame *f) {
     gui_app_t *app = (gui_app_t *)user;
     if (!atomic_load(&s_running) || atomic_load(&do_exit)) return;
     atomic_fetch_add(&app->frame_count, 1);
+    const mwadc_stream_info *si = &s_info;
+    const size_t cx = si->cx, cy = si->cy;
     if (f->gap_frames || f->torn) {
         if (f->gap_frames) atomic_fetch_add(&app->missed_frame_count, f->gap_frames);
-        gui_record_mark_source_loss(); // a recording across it is flagged incomplete
         pump_lock();
         const uint64_t at = s_rf_written;
         pump_unlock();
         log_frame_loss(app, f, at);
+        // Flags a recording across it incomplete, and stops the capture if stop-on-dropout is on.
+        gui_capture_request_dropout_stop(app, f->gap_frames ? GUI_DROPOUT_MISSED_FRAME : GUI_DROPOUT_FRAME_ERROR);
+    }
+
+    // Room for the whole frame first: only this thread writes BUF_CAPTURE_RF, so every chunk below
+    // then fits. Without room in time the frame is dropped whole, on the RF timeline like a skip.
+    uint64_t waited = 0;
+    const bool room = wait_rf_room(app, cx * cy * sizeof(uint32_t), &waited);
+    s_rf_waited_ms += waited;
+    if (!room) {
+        if (!atomic_load(&s_running) || atomic_load(&do_exit)) return;
+        atomic_fetch_add(&app->missed_frame_count, 1);
+        atomic_fetch_add(&app->rb_drop_count, 1);
+        pump_lock();
+        const uint64_t at = s_rf_written;
+        s_rf_timeline += (uint64_t)(f->gap_frames + 1u) * cx * cy;
+        pump_unlock();
+        char what[160];
+        snprintf(what, sizeof(what), "frame %llu dropped (no room in the RF buffer for %u ms)",
+                 (unsigned long long)f->seq, MW_RF_WAIT_MS);
+        log_loss(app, what, 1, at);
+        gui_capture_request_dropout_stop(app, GUI_DROPOUT_BACKPRESSURE);
+        atomic_store(&app->last_callback_time_ms, get_time_ms());
+        return;
     }
     uint64_t written = 0;
 
-    const mwadc_stream_info *si = &s_info;
-    const size_t cx = si->cx, cy = si->cy;
     const mwadc_field *fa = &si->field[s_adc_a];
     const mwadc_field *fb = s_adc_b >= 0 ? &si->field[s_adc_b] : NULL;
     // Extraction swaps A/B in MISRC mode, but only when channel B exists; pre-swap so CH A stays the

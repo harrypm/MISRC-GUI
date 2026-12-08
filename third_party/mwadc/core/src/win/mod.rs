@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod device;
+pub mod diag;
 pub mod ks;
 pub mod sdk;
 pub mod stream;
