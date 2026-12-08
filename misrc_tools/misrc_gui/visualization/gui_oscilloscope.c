@@ -2614,8 +2614,7 @@ static void waveform_sync_source(gui_app_t *app, int channel, const waveform_pan
     *mode = state->signal_type == WAVE_SIGNAL_FM_RF ? GUI_FIELD_LOCATE_FM : GUI_FIELD_LOCATE_CVBS;
     *lines = app->settings.video_system == 1 ? 525 : 625;
     const channel_panel_config_t *cfg = channel == 1 ? &app->panel_config_b : &app->panel_config_a;
-    const void *video = cfg->left_view == PANEL_VIEW_CVBS ? cfg->left_state
-                      : (cfg->split && cfg->right_view == PANEL_VIEW_CVBS) ? cfg->right_state : NULL;
+    const void *video = panel_find_view_state(cfg, PANEL_VIEW_CVBS);
     if (video) (void)gui_video_panel_sync_source(video, mode, lines);
 }
 
@@ -3291,18 +3290,11 @@ void gui_waveform_apply_generator_defaults(gui_app_t *app) {
     for (int ch = 0; ch < 2; ch++) {
         channel_panel_config_t *cfg = configs[ch];
 
-        if (cfg->left_view == PANEL_VIEW_WAVEFORM && cfg->left_state) {
-            waveform_panel_state_t *st = (waveform_panel_state_t *)cfg->left_state;
-            if (st->initialized && st->signal_type == WAVE_SIGNAL_RAW) {
+        for (int s = 0; s < panel_slot_count(cfg); ++s) {
+            waveform_panel_state_t *st = (waveform_panel_state_t *)panel_slot_state(cfg, s);
+            if (panel_slot_view(cfg, s) == PANEL_VIEW_WAVEFORM && st &&
+                st->initialized && st->signal_type == WAVE_SIGNAL_RAW)
                 waveform_apply_signal_defaults(st, want[ch]);
-            }
-        }
-
-        if (cfg->split && cfg->right_view == PANEL_VIEW_WAVEFORM && cfg->right_state) {
-            waveform_panel_state_t *st = (waveform_panel_state_t *)cfg->right_state;
-            if (st->initialized && st->signal_type == WAVE_SIGNAL_RAW) {
-                waveform_apply_signal_defaults(st, want[ch]);
-            }
         }
     }
 

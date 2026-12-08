@@ -232,6 +232,9 @@ static void process_config_panels(channel_panel_config_t *config,
                                   uint32_t sample_rate) {
     if (!config || !samples || count == 0) return;
     process_timed(config->left_view, config->left_state, samples, count, sample_rate);
+    for (int s = 2; s < panel_slot_count(config); ++s)   /* quad bottom row */
+        process_timed(panel_slot_view(config, s), panel_slot_state(config, s),
+                      samples, count, sample_rate);
     if (config->split) {
         process_timed(config->right_view, config->right_state, samples, count, sample_rate);
     }

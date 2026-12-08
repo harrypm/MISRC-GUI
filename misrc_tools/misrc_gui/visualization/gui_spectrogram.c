@@ -1640,8 +1640,8 @@ static void spectro_vtable_render(void *state_ptr, gui_app_t *app, int channel,
     {
         const channel_panel_config_t *cfg = channel == 1 ? &app->panel_config_b : &app->panel_config_a;
         const void *video = NULL;
-        if (cfg->left_view == PANEL_VIEW_CVBS) video = cfg->left_state;
-        else if (cfg->split && cfg->right_view == PANEL_VIEW_CVBS) video = cfg->right_state;
+        for (int s = 0; s < panel_slot_count(cfg) && !video; ++s)
+            if (panel_slot_view(cfg, s) == PANEL_VIEW_CVBS) video = panel_slot_state(cfg, s);
         // The field lock is format-agnostic (AUTO: the locator measures mode
         // and system from the file); the Video panel / Video System setting
         // only seed the nominal lattice until a lock lands.

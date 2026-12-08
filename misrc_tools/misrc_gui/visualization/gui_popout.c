@@ -35,16 +35,16 @@ static int s_fs_slot = -1;   // full-screen slot (builds without pop-out windows
 // with its OSD (harrypm 2026-11-26). F11 / Esc / Back still work.
 static bool popout_slot_chrome_hidden(struct gui_app *app, int slot) {
     if (!app || slot < 0 || slot >= GUI_POPOUT_SLOTS) return false;
-    const channel_panel_config_t *cfg = (slot / 2) ? &app->panel_config_b : &app->panel_config_a;
-    const panel_view_type_t view = (slot % 2) ? cfg->right_view : cfg->left_view;
-    void *state = (slot % 2) ? cfg->right_state : cfg->left_state;
+    const channel_panel_config_t *cfg = gui_popout_slot_channel(slot) ? &app->panel_config_b : &app->panel_config_a;
+    const panel_view_type_t view = panel_slot_view(cfg, gui_popout_slot_side(slot));
+    void *state = panel_slot_state(cfg, gui_popout_slot_side(slot));
     const panel_vtable_t *vt = panel_get_vtable(view);
     return vt && vt->chrome_hidden && state && vt->chrome_hidden(state);
 }
 static bool s_launch_saved[GUI_POPOUT_SLOTS];   // restored at launch: use the saved geometry
 
 bool gui_popout_apply_launch_arg(const char *arg) {
-    static const char *usage = "--popout: expected <a|b>:<left|right>[,<a|b>:<left|right>...]";
+    static const char *usage = "--popout: expected <a|b>:<left|right|bottom-left|bottom-right>[,...]";
     if (!arg || !arg[0]) { fprintf(stderr, "%s\n", usage); return false; }
     char buf[128];
     snprintf(buf, sizeof(buf), "%s", arg);
@@ -54,9 +54,11 @@ bool gui_popout_apply_launch_arg(const char *arg) {
         if (ch >= 0 && tok[1] == ':') {
             if (strcmp(tok + 2, "left") == 0) side = 0;
             else if (strcmp(tok + 2, "right") == 0) side = 1;
+            else if (strcmp(tok + 2, "bottom-left") == 0) side = 2;    /* Layout: Quad */
+            else if (strcmp(tok + 2, "bottom-right") == 0) side = 3;
         }
         if (side < 0) { fprintf(stderr, "%s (got '%s')\n", usage, arg); return false; }
-        s_launch_open[ch * 2 + side] = true;
+        s_launch_open[gui_popout_slot(ch, side)] = true;
     }
     fprintf(stderr, "[AUTO] --popout: %s\n", arg);
     return true;
@@ -101,11 +103,11 @@ static void fs_draw_corner_glyph(Rectangle r, bool enter, bool hover) {
 }
 
 static bool fs_is_open(int channel, int side) {
-    return s_fs_slot >= 0 && s_fs_slot == channel * 2 + side;
+    return s_fs_slot >= 0 && s_fs_slot == gui_popout_slot(channel, side);
 }
 static bool fs_open(struct gui_app *app, int channel, int side) {
     (void)app;
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS) return false;
     s_fs_slot = s;
     fprintf(stderr, "[POPOUT] slot %d full screen\n", s);
@@ -114,7 +116,7 @@ static bool fs_open(struct gui_app *app, int channel, int side) {
 static void fs_close(int channel, int side) {
     if (fs_is_open(channel, side)) {
         s_fs_slot = -1;
-        fprintf(stderr, "[POPOUT] slot %d back to the grid\n", channel * 2 + side);
+        fprintf(stderr, "[POPOUT] slot %d back to the grid\n", gui_popout_slot(channel, side));
     }
 }
 static void fs_frame(struct gui_app *app) {
@@ -122,7 +124,7 @@ static void fs_frame(struct gui_app *app) {
     for (int s = 0; s < GUI_POPOUT_SLOTS; s++) {
         if (s_launch_open[s]) {   // --popout: first requested slot goes full screen
             s_launch_open[s] = false;
-            if (s_fs_slot < 0) fs_open(app, s / 2, s % 2);
+            if (s_fs_slot < 0) fs_open(app, gui_popout_slot_channel(s), gui_popout_slot_side(s));
         }
     }
 }
@@ -131,7 +133,7 @@ static void fs_capture_settings(struct gui_app *app) { (void)app; }
 static void fs_shutdown(void) { s_fs_slot = -1; }
 
 static void fs_draw_button(int channel, int side, Rectangle b) {
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS) return;
     if (b.width < 2.0f * FS_BTN_W || b.height < 2.0f * FS_BTN_H) { s_fs_grid_btn[s] = (Rectangle){ 0 }; return; }
     s_fs_grid_btn[s] = (Rectangle){ b.x + b.width - FS_BTN_W - 6.0f, b.y + b.height - FS_BTN_H - 6.0f, FS_BTN_W, FS_BTN_H };
@@ -139,7 +141,7 @@ static void fs_draw_button(int channel, int side, Rectangle b) {
 }
 static bool fs_handle_grid_click(struct gui_app *app, int channel, int side, Vector2 click, Rectangle b) {
     (void)b;
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS || s_fs_slot >= 0) return false;
     if (s_fs_grid_btn[s].width > 0 && CheckCollisionPointRec(click, s_fs_grid_btn[s])) {
         fs_open(app, channel, side);
@@ -249,7 +251,7 @@ bool gui_popout_available(void) { return !popout_fs_mode(); }
 
 bool gui_popout_is_open(int channel, int side) {
     if (popout_fs_mode()) return fs_is_open(channel, side);
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     return s >= 0 && s < GUI_POPOUT_SLOTS && s_po[s].open;
 }
 
@@ -285,7 +287,8 @@ static bool popout_blit_init(void) {
 }
 
 static const char *popout_slot_name(int slot) {
-    static const char *names[GUI_POPOUT_SLOTS] = { "A left", "A right", "B left", "B right" };
+    static const char *names[GUI_POPOUT_SLOTS] = { "A left", "A right", "B left", "B right",
+                                                     "A bottom-left", "A bottom-right", "B bottom-left", "B bottom-right" };
     return names[slot];
 }
 
@@ -358,7 +361,7 @@ bool gui_popout_open(gui_app_t *app, int channel, int side) {
 // from (same screen, position and size; harrypm 2026-11-26 "make pop out
 // land on main window position"). Restored pop-outs use their saved spot.
 static bool popout_open_impl(gui_app_t *app, int channel, int side, bool use_saved) {
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS) return false;
     popout_t *p = &s_po[s];
     if (p->open) return true;
@@ -386,7 +389,7 @@ static bool popout_open_impl(gui_app_t *app, int channel, int side, bool use_sav
         glfwGetWindowPos(s_main, &mx, &my);   // main window client-area origin
         const float scale = gui_ui_get_scale_factor();
         const channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
-        const Rectangle b = side ? cfg->right_bounds : cfg->left_bounds;
+        const Rectangle b = panel_slot_bounds(cfg, side);
         if (b.width > 0 && b.height > 0) {
             x = mx + (int)lroundf(b.x * scale);
             y = my + (int)lroundf(b.y * scale);
@@ -444,7 +447,7 @@ static bool popout_open_impl(gui_app_t *app, int channel, int side, bool use_sav
 
 void gui_popout_close(int channel, int side) {
     if (popout_fs_mode()) { fs_close(channel, side); return; }
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS || !s_po[s].open) return;
     popout_destroy(&s_po[s]);
     fprintf(stderr, "[POPOUT] %s panel returned\n", popout_slot_name(s));
@@ -468,9 +471,9 @@ void gui_popout_shutdown(void) {
 }
 
 static void popout_slot_panel(gui_app_t *app, int s, panel_view_type_t *view, void **state) {
-    const channel_panel_config_t *cfg = (s / 2) ? &app->panel_config_b : &app->panel_config_a;
-    if (s % 2 == 0) { *view = cfg->left_view; *state = cfg->left_state; }
-    else { *view = cfg->right_view; *state = cfg->split ? cfg->right_state : NULL; }
+    const channel_panel_config_t *cfg = gui_popout_slot_channel(s) ? &app->panel_config_b : &app->panel_config_a;
+    *view = panel_slot_view(cfg, gui_popout_slot_side(s));
+    *state = panel_slot_state(cfg, gui_popout_slot_side(s));   /* NULL when the layout hides the slot */
 }
 
 static void popout_draw_fs_button(popout_t *p, Rectangle panel, Vector2 mouse) {
@@ -502,11 +505,11 @@ void gui_popout_frame(gui_app_t *app) {
             // A --popout slot lands over its panel: wait (up to ~2 s) until
             // the grid has laid that panel out once.
             static int s_wait_frames[GUI_POPOUT_SLOTS];
-            const channel_panel_config_t *cfg = (s / 2) ? &app->panel_config_b : &app->panel_config_a;
-            const Rectangle b = (s % 2) ? cfg->right_bounds : cfg->left_bounds;
+            const channel_panel_config_t *cfg = gui_popout_slot_channel(s) ? &app->panel_config_b : &app->panel_config_a;
+            const Rectangle b = panel_slot_bounds(cfg, gui_popout_slot_side(s));
             if (!s_launch_saved[s] && (b.width <= 0 || b.height <= 0) && s_wait_frames[s]++ < 120) continue;
             s_launch_open[s] = false;
-            popout_open_impl(app, s / 2, s % 2, s_launch_saved[s]);
+            popout_open_impl(app, gui_popout_slot_channel(s), gui_popout_slot_side(s), s_launch_saved[s]);
             s_launch_saved[s] = false;
         }
     }
@@ -522,8 +525,8 @@ void gui_popout_frame(gui_app_t *app) {
         void *state;
         popout_slot_panel(app, s, &view, &state);
         // The window was closed, or the slot no longer has a panel (split off).
-        if (!modal && (glfwWindowShouldClose(p->win) || (s % 2 == 1 && !state))) {
-            gui_popout_close(s / 2, s % 2);
+        if (!modal && (glfwWindowShouldClose(p->win) || (gui_popout_slot_side(s) >= 1 && !state))) {
+            gui_popout_close(gui_popout_slot_channel(s), gui_popout_slot_side(s));
             continue;
         }
         int fbw = 0, fbh = 0, ww = 0, wh = 0;
@@ -566,7 +569,7 @@ void gui_popout_frame(gui_app_t *app) {
             if (p->fs_btn.width > 0 && CheckCollisionPointRec(mouse, p->fs_btn)) {
                 popout_set_fullscreen(p, !p->fullscreen);
             } else if (vt && vt->handle_click && CheckCollisionPointRec(mouse, panel)) {
-                vt->handle_click(state, app, s / 2, mouse, panel);
+                vt->handle_click(state, app, gui_popout_slot_channel(s), mouse, panel);
             }
         }
         if (!modal && p->wheel != 0.0 && vt && vt->handle_scroll)
@@ -578,7 +581,7 @@ void gui_popout_frame(gui_app_t *app) {
         ClearBackground(COLOR_BG);
         rlPushMatrix();
         rlScalef(scale, scale, 1.0f);
-        panel_render_popout(app, s / 2, s % 2, panel);
+        panel_render_popout(app, gui_popout_slot_channel(s), gui_popout_slot_side(s), panel);
         if (popout_slot_chrome_hidden(app, s)) p->fs_btn = (Rectangle){ 0 };
         else popout_draw_fs_button(p, panel, mouse);
         rlPopMatrix();
@@ -669,7 +672,7 @@ void gui_popout_restore(gui_app_t *app) {
 
 void gui_popout_draw_button(int channel, int side, Rectangle b) {
     if (popout_fs_mode()) { fs_draw_button(channel, side, b); return; }
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS || b.width < 80.0f || b.height < 60.0f) {
         if (s >= 0 && s < GUI_POPOUT_SLOTS) s_grid_btn[s] = (Rectangle){ 0 };
         return;
@@ -705,7 +708,7 @@ void gui_popout_draw_placeholder(int channel, int side, Rectangle b, const char 
 
 bool gui_popout_handle_grid_click(gui_app_t *app, int channel, int side, Vector2 click, Rectangle b) {
     if (popout_fs_mode()) return fs_handle_grid_click(app, channel, side, click, b);
-    const int s = channel * 2 + side;
+    const int s = gui_popout_slot(channel, side);
     if (s < 0 || s >= GUI_POPOUT_SLOTS) return false;
     if (s_po[s].open) {
         if (CheckCollisionPointRec(click, b)) {
@@ -752,8 +755,8 @@ static Rectangle fs_bounds(void) {
 
 void gui_popout_draw_fullscreen(struct gui_app *app) {
     if (!app || s_fs_slot < 0) return;
-    const channel_panel_config_t *cfg = (s_fs_slot / 2) ? &app->panel_config_b : &app->panel_config_a;
-    if (s_fs_slot % 2 == 1 && (!cfg->split || !cfg->right_state)) {   // the slot went away
+    const channel_panel_config_t *cfg = gui_popout_slot_channel(s_fs_slot) ? &app->panel_config_b : &app->panel_config_a;
+    if (gui_popout_slot_side(s_fs_slot) >= 1 && !panel_slot_state(cfg, gui_popout_slot_side(s_fs_slot))) {   // the slot went away
         s_fs_slot = -1;
         return;
     }
@@ -763,7 +766,7 @@ void gui_popout_draw_fullscreen(struct gui_app *app) {
     rlPushMatrix();
     rlScalef(scale, scale, 1.0f);
     DrawRectangleRec(b, COLOR_BG);
-    panel_render_popout(app, s_fs_slot / 2, s_fs_slot % 2, b);
+    panel_render_popout(app, gui_popout_slot_channel(s_fs_slot), gui_popout_slot_side(s_fs_slot), b);
     {
     if (popout_slot_chrome_hidden(app, s_fs_slot)) {
         s_fs_exit_btn = (Rectangle){ 0 };   // hidden with the OSD; Back / Esc still leave
@@ -777,7 +780,7 @@ void gui_popout_draw_fullscreen(struct gui_app *app) {
 
 bool gui_popout_fullscreen_input(struct gui_app *app, bool pressed) {
     if (!app || s_fs_slot < 0) return false;
-    const int ch = s_fs_slot / 2, side = s_fs_slot % 2;
+    const int ch = gui_popout_slot_channel(s_fs_slot), side = gui_popout_slot_side(s_fs_slot);
     if (IsKeyPressed(KEY_BACK) || IsKeyPressed(KEY_ESCAPE)) {
         gui_popout_close(ch, side);
         return true;
@@ -789,8 +792,8 @@ bool gui_popout_fullscreen_input(struct gui_app *app, bool pressed) {
         return true;
     }
     const channel_panel_config_t *cfg = ch ? &app->panel_config_b : &app->panel_config_a;
-    const panel_view_type_t view = side ? cfg->right_view : cfg->left_view;
-    void *state = side ? cfg->right_state : cfg->left_state;
+    const panel_view_type_t view = panel_slot_view(cfg, side);
+    void *state = panel_slot_state(cfg, side);
     const panel_vtable_t *vt = panel_get_vtable(view);
     if (vt && vt->handle_click) vt->handle_click(state, app, ch, click, fs_bounds());
     return true;
@@ -798,10 +801,10 @@ bool gui_popout_fullscreen_input(struct gui_app *app, bool pressed) {
 
 bool gui_popout_fullscreen_scroll(struct gui_app *app, float delta) {
     if (!app || s_fs_slot < 0) return false;
-    const int ch = s_fs_slot / 2, side = s_fs_slot % 2;
+    const int ch = gui_popout_slot_channel(s_fs_slot), side = gui_popout_slot_side(s_fs_slot);
     const channel_panel_config_t *cfg = ch ? &app->panel_config_b : &app->panel_config_a;
-    const panel_view_type_t view = side ? cfg->right_view : cfg->left_view;
-    void *state = side ? cfg->right_state : cfg->left_state;
+    const panel_view_type_t view = panel_slot_view(cfg, side);
+    void *state = panel_slot_state(cfg, side);
     const panel_vtable_t *vt = panel_get_vtable(view);
     if (vt && vt->handle_scroll) vt->handle_scroll(state, delta, fs_bounds());
     return true;

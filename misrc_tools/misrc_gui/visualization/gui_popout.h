@@ -36,7 +36,15 @@
 
 struct gui_app;
 
-#define GUI_POPOUT_SLOTS 4   /* slot = channel * 2 + side (0 left, 1 right) */
+/* Pop-out slot ids. 0-3 keep their pre-quad meaning (channel * 2 + side,
+ * 0 left / 1 right) so saved popout_windows settings stay valid; the quad
+ * bottom row (side 2 / 3) is 4-7 (4 + channel * 2 + side - 2). */
+#define GUI_POPOUT_SLOTS 8
+static inline int gui_popout_slot(int channel, int side) {
+    return side < 2 ? channel * 2 + side : 4 + channel * 2 + (side - 2);
+}
+static inline int gui_popout_slot_channel(int slot) { return slot < 4 ? slot / 2 : (slot - 4) / 2; }
+static inline int gui_popout_slot_side(int slot) { return slot < 4 ? slot % 2 : 2 + (slot - 4) % 2; }
 
 bool gui_popout_available(void);
 bool gui_popout_is_open(int channel, int side);

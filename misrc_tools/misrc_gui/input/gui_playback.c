@@ -4550,8 +4550,8 @@ static void gui_playback_audio_feed(playback_ctx_t *ctx) {
 // channel row.
 static Rectangle gui_playback_drop_zone_rect(const channel_panel_config_t *cfg) {
     Rectangle r = cfg->left_bounds;
-    if (cfg->split) {
-        Rectangle rr = cfg->right_bounds;
+    for (int slot = 1; slot < panel_slot_count(cfg); ++slot) {   /* split / quad */
+        Rectangle rr = panel_slot_bounds(cfg, slot);
         if (rr.width > 0 && rr.height > 0) {
             if (r.width <= 0 || r.height <= 0) {
                 r = rr;

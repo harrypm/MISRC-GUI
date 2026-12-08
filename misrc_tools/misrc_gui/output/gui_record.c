@@ -2336,8 +2336,7 @@ static void sanitize_tag(char *dst, size_t dst_len, const char *src) {
 
 static bool gui_record_cvbs_preview_enabled_locked(const channel_panel_config_t *config) {
     if (!config) return false;
-    return (config->left_view == PANEL_VIEW_CVBS) ||
-           (config->split && config->right_view == PANEL_VIEW_CVBS);
+    return panel_has_view(config, PANEL_VIEW_CVBS);
 }
 
 static bool gui_record_same_filename(const char *a, const char *b);

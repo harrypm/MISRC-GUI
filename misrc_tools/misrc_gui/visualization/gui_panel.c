@@ -143,8 +143,8 @@ static void render_single_panel(gui_app_t *app, int channel, int side,
 
 void panel_render_popout(gui_app_t *app, int channel, int side, Rectangle bounds) {
     channel_panel_config_t *config = channel ? &app->panel_config_b : &app->panel_config_a;
-    const panel_view_type_t type = side ? config->right_view : config->left_view;
-    void *state = side ? config->right_state : config->left_state;
+    const panel_view_type_t type = panel_slot_view(config, side);
+    void *state = panel_slot_state(config, side);
     render_single_panel_impl(app, channel, type, state, bounds,
                              channel ? COLOR_CHANNEL_B : COLOR_CHANNEL_A);
 }
@@ -216,6 +216,23 @@ void render_channel_panels(gui_app_t *app, int channel,
         ? &app->panel_config_a
         : &app->panel_config_b;
 
+    if (config->quad) {
+        // Quad: 2x2 grid - top row left / right, bottom row slots 2 / 3.
+        float half_w = width / 2.0f, half_h = height / 2.0f;
+        float mid_x = x + half_w, mid_y = y + half_h;
+        config->left_bounds = (Rectangle){x, y, half_w - 1, half_h - 1};
+        config->right_bounds = (Rectangle){mid_x + 2, y, half_w - 3, half_h - 1};
+        config->bottom_bounds[0] = (Rectangle){x, mid_y + 2, half_w - 1, half_h - 3};
+        config->bottom_bounds[1] = (Rectangle){mid_x + 2, mid_y + 2, half_w - 3, half_h - 3};
+        for (int s = 0; s < 4; ++s)
+            render_single_panel(app, channel, s, panel_slot_view(config, s),
+                                panel_slot_state(config, s), panel_slot_bounds(config, s),
+                                channel_color);
+        DrawLineEx((Vector2){mid_x, y}, (Vector2){mid_x, y + height}, 2.0f, COLOR_GRID_MAJOR);
+        DrawLineEx((Vector2){x, mid_y}, (Vector2){x + width, mid_y}, 2.0f, COLOR_GRID_MAJOR);
+        return;
+    }
+    config->bottom_bounds[0] = config->bottom_bounds[1] = (Rectangle){0, 0, 0, 0};
     if (!config->split) {
         // Single panel - render at full width
         Rectangle bounds = {x, y, width, height};
@@ -265,6 +282,17 @@ void panel_config_init_default(channel_panel_config_t *config) {
     config->left_state = panel_create_view_state(config->left_view);
     // Right state only created when split mode is enabled
     config->right_state = NULL;
+    // Quad bottom row: states only created when quad is enabled.
+    config->quad = false;
+    config->whole = false;
+    config->bottom_view[0] = PANEL_VIEW_SPECTROGRAPH;
+    config->bottom_view[1] = PANEL_VIEW_HISTOGRAM;
+    for (int i = 0; i < 2; ++i) {
+        config->bottom_state[i] = NULL;
+        config->bottom_bounds[i] = (Rectangle){0, 0, 0, 0};
+        config->bottom_cached_view[i] = PANEL_VIEW_COUNT;
+        config->bottom_cached_state[i] = NULL;
+    }
 }
 
 void panel_config_cleanup(channel_panel_config_t *config) {
@@ -285,6 +313,16 @@ void panel_config_cleanup(channel_panel_config_t *config) {
         panel_destroy_view_state(config->right_cached_view,
                                  config->right_cached_state);
         config->right_cached_state = NULL;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (config->bottom_state[i]) {
+            panel_destroy_view_state(config->bottom_view[i], config->bottom_state[i]);
+            config->bottom_state[i] = NULL;
+        }
+        if (config->bottom_cached_state[i]) {
+            panel_destroy_view_state(config->bottom_cached_view[i], config->bottom_cached_state[i]);
+            config->bottom_cached_state[i] = NULL;
+        }
     }
 }
 
@@ -346,7 +384,55 @@ void panel_config_set_right_view(channel_panel_config_t *config, panel_view_type
                            type, config->split);
 }
 
+void panel_config_set_slot_view(channel_panel_config_t *config, int slot, panel_view_type_t type) {
+    if (slot == 0) { panel_config_set_left_view(config, type); return; }
+    if (slot == 1) { panel_config_set_right_view(config, type); return; }
+    if (slot < 2 || slot > 3) return;
+    type = panel_view_resolve(type);
+    panel_slot_switch_view(&config->bottom_view[slot - 2], &config->bottom_state[slot - 2],
+                           &config->bottom_cached_view[slot - 2],
+                           &config->bottom_cached_state[slot - 2],
+                           type, config->quad);
+}
+
+// Quad on: the top row needs split; bottom states restore from their park
+// slot (like the right panel on re-split) or are created. Quad off: bottom
+// states are PARKED, so going back to quad keeps live decoders.
+void panel_config_set_quad(channel_panel_config_t *config, bool quad) {
+    if (config->quad == quad) return;
+    if (quad) panel_config_set_split(config, true);
+    config->quad = quad;
+    for (int i = 0; i < 2; ++i) {
+        if (quad) {
+            if (config->bottom_cached_state[i]
+                && config->bottom_cached_view[i] == config->bottom_view[i]) {
+                config->bottom_state[i] = config->bottom_cached_state[i];
+                config->bottom_cached_state[i] = NULL;
+            } else {
+                config->bottom_state[i] = panel_create_view_state(config->bottom_view[i]);
+            }
+        } else {
+            if (config->bottom_state[i]) {
+                if (config->bottom_cached_state[i])
+                    panel_destroy_view_state(config->bottom_cached_view[i],
+                                             config->bottom_cached_state[i]);
+                config->bottom_cached_view[i] = config->bottom_view[i];
+                config->bottom_cached_state[i] = config->bottom_state[i];
+            }
+            config->bottom_state[i] = NULL;
+        }
+    }
+}
+
+void panel_config_set_layout(channel_panel_config_t *config, int layout) {
+    config->whole = layout >= 3;   // 3 = Quad Full (both channel rows)
+    if (layout >= 2) { panel_config_set_quad(config, true); return; }
+    panel_config_set_quad(config, false);
+    panel_config_set_split(config, layout == 1);
+}
+
 void panel_config_set_split(channel_panel_config_t *config, bool split) {
+    if (!split && config->quad) panel_config_set_quad(config, false);
     if (config->split == split) return;
 
     config->split = split;
@@ -399,35 +485,34 @@ static bool try_panel_click(gui_app_t *app, int channel, panel_view_type_t type,
     return false;
 }
 
+bool panel_channel_hidden(const gui_app_t *app, int ch) {
+    const bool full_a = app->panel_config_a.quad && app->panel_config_a.whole;
+    const bool full_b = !full_a && app->panel_config_b.quad && app->panel_config_b.whole;
+    return ch == 0 ? full_b : full_a;
+}
+
 bool panel_handle_all_clicks(gui_app_t *app, Vector2 mouse_pos) {
     if (!app || app->settings_panel_open) return false;
 
-    // Process both channels
+    // Process both channels (a channel hidden by the other's Quad Full keeps
+    // stale bounds from its last render: no input).
     for (int ch = 0; ch < 2; ch++) {
+        if (panel_channel_hidden(app, ch)) continue;
         channel_panel_config_t *config = (ch == 0)
             ? &app->panel_config_a
             : &app->panel_config_b;
 
         // Pop-out button / popped placeholder first; a popped panel gets
         // its input in its own window (gui_popout.c).
-        if (gui_popout_handle_grid_click(app, ch, 0, mouse_pos, config->left_bounds)) return true;
-        if (config->split &&
-            gui_popout_handle_grid_click(app, ch, 1, mouse_pos, config->right_bounds)) return true;
-
-        // Try left panel
-        if (!gui_popout_is_open(ch, 0) &&
-            try_panel_click(app, ch, config->left_view, config->left_state,
-                            config->left_bounds, mouse_pos)) {
-            return true;
-        }
-
-        // Try right panel if in split mode
-        if (config->split && !gui_popout_is_open(ch, 1)) {
-            if (try_panel_click(app, ch, config->right_view, config->right_state,
-                                config->right_bounds, mouse_pos)) {
+        const int slots = panel_slot_count(config);
+        for (int s = 0; s < slots; ++s)
+            if (gui_popout_handle_grid_click(app, ch, s, mouse_pos, panel_slot_bounds(config, s)))
                 return true;
-            }
-        }
+        for (int s = 0; s < slots; ++s)
+            if (!gui_popout_is_open(ch, s) &&
+                try_panel_click(app, ch, panel_slot_view(config, s), panel_slot_state(config, s),
+                                panel_slot_bounds(config, s), mouse_pos))
+                return true;
     }
 
     return false;
@@ -461,24 +546,17 @@ bool panel_handle_all_scrolls(gui_app_t *app, float delta) {
 
     // Process both channels
     for (int ch = 0; ch < 2; ch++) {
+        if (panel_channel_hidden(app, ch)) continue;
         channel_panel_config_t *config = (ch == 0)
             ? &app->panel_config_a
             : &app->panel_config_b;
 
-        // Try left panel (a popped panel scrolls in its own window)
-        if (!gui_popout_is_open(ch, 0) &&
-            try_panel_scroll(config->left_view, config->left_state,
-                              config->left_bounds, delta)) {
-            return true;
-        }
-
-        // Try right panel if in split mode
-        if (config->split && !gui_popout_is_open(ch, 1)) {
-            if (try_panel_scroll(config->right_view, config->right_state,
-                                  config->right_bounds, delta)) {
+        // A popped panel scrolls in its own window.
+        for (int s = 0; s < panel_slot_count(config); ++s)
+            if (!gui_popout_is_open(ch, s) &&
+                try_panel_scroll(panel_slot_view(config, s), panel_slot_state(config, s),
+                                 panel_slot_bounds(config, s), delta))
                 return true;
-            }
-        }
     }
 
     return false;

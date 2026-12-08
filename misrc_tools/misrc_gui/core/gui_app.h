@@ -71,7 +71,50 @@ typedef struct channel_panel_config {
     void *left_cached_state;
     panel_view_type_t right_cached_view;
     void *right_cached_state;
+    // Quad layout (harrypm 2026-12-07: "Add Quad Pannel to the layout mode
+    // so 1ch can have 4 pannels"): a 2x2 grid. The top row is the left /
+    // right pair above (split stays true in quad, so every split path still
+    // covers the top-right panel); the bottom row is slots 2 / 3 here. Walk
+    // a channel's panels with panel_slot_count / panel_slot_view /
+    // panel_slot_state, not left/right alone.
+    bool quad;
+    // Quad Full: with quad, this channel's grid takes both channel rows (the
+    // other channel's row is hidden; harrypm 2026-12-07).
+    bool whole;
+    panel_view_type_t bottom_view[2];
+    void *bottom_state[2];
+    Rectangle bottom_bounds[2];
+    panel_view_type_t bottom_cached_view[2];
+    void *bottom_cached_state[2];
 } channel_panel_config_t;
+
+#define PANEL_SLOT_MAX 4   // panels per channel: 0 left, 1 right, 2 bottom-left, 3 bottom-right
+
+static inline int panel_slot_count(const channel_panel_config_t *c) {
+    return c->quad ? 4 : c->split ? 2 : 1;
+}
+static inline panel_view_type_t panel_slot_view(const channel_panel_config_t *c, int slot) {
+    return slot == 0 ? c->left_view : slot == 1 ? c->right_view : c->bottom_view[slot - 2];
+}
+static inline void *panel_slot_state(const channel_panel_config_t *c, int slot) {
+    if (slot >= panel_slot_count(c)) return NULL;
+    return slot == 0 ? c->left_state : slot == 1 ? c->right_state : c->bottom_state[slot - 2];
+}
+static inline Rectangle panel_slot_bounds(const channel_panel_config_t *c, int slot) {
+    return slot == 0 ? c->left_bounds : slot == 1 ? c->right_bounds : c->bottom_bounds[slot - 2];
+}
+// Any active slot showing `view`.
+static inline bool panel_has_view(const channel_panel_config_t *c, panel_view_type_t view) {
+    for (int s = 0; s < panel_slot_count(c); ++s)
+        if (panel_slot_view(c, s) == view) return true;
+    return false;
+}
+// First active slot showing `view` (its state), or NULL.
+static inline void *panel_find_view_state(const channel_panel_config_t *c, panel_view_type_t view) {
+    for (int s = 0; s < panel_slot_count(c); ++s)
+        if (panel_slot_view(c, s) == view && panel_slot_state(c, s)) return panel_slot_state(c, s);
+    return NULL;
+}
 
 // Display buffer size (samples per channel for oscilloscope)
 #define DISPLAY_BUFFER_SIZE 4096
@@ -414,10 +457,10 @@ typedef struct {
     // as --panel-view: "<left>[,<right>]"; per Video slot (left, right; "-" =
     // not a Video panel) the decoder, system, RF format and field view:
     // "<cvbs|tape|rf>:<system>:<format|->:<frame|split|field>" (gui_cvbs.h).
-    char panel_view_a[48];
-    char panel_view_b[48];
-    char video_decoder_a[96];
-    char video_decoder_b[96];
+    char panel_view_a[64];       // 1 / 2 / 4 comma-separated views (Single / Split / Quad)
+    char panel_view_b[64];
+    char video_decoder_a[192];   // one decoder spec per panel, comma-separated
+    char video_decoder_b[192];
     char playback_audio_file[FILE_PATH_MAX]; // Audio-rate file for the playback
                                              // monitor (drag-and-drop; the
                                              // position-synced feed in

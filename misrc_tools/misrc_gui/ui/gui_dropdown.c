@@ -33,8 +33,7 @@ static struct {
 
 static bool cvbs_preview_enabled_for_channel_locked(const channel_panel_config_t *config) {
     if (!config) return false;
-    return (config->left_view == PANEL_VIEW_CVBS) ||
-           (config->split && config->right_view == PANEL_VIEW_CVBS);
+    return panel_has_view(config, PANEL_VIEW_CVBS);
 }
 
 static void log_cvbs_preview_state_change(gui_app_t *app, int ch, bool enabled, const char *reason) {
@@ -166,7 +165,7 @@ static bool handle_layout_dropdown(gui_app_t *app, int ch) {
             bool cvbs_after = false;
             while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
             cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
-            panel_config_set_split(config, false);
+            panel_config_set_layout(config, 0);
             cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
             atomic_flag_clear(&app->panel_config_lock);
             if (cvbs_before != cvbs_after) {
@@ -180,7 +179,22 @@ static bool handle_layout_dropdown(gui_app_t *app, int ch) {
             bool cvbs_after = false;
             while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
             cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
-            panel_config_set_split(config, true);
+            panel_config_set_layout(config, 1);
+            cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
+            atomic_flag_clear(&app->panel_config_lock);
+            if (cvbs_before != cvbs_after) {
+                log_cvbs_preview_state_change(app, ch, cvbs_after, "layout change");
+            }
+            gui_dropdown_close_all();
+            clicked = true;
+        }
+        const bool quad_full = Clay_PointerOver(CLAY_IDI("LayoutOptQuadFull", ch));
+        if (quad_full || Clay_PointerOver(CLAY_IDI("LayoutOptQuad", ch))) {
+            bool cvbs_before = false;
+            bool cvbs_after = false;
+            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
+            panel_config_set_layout(config, quad_full ? 3 : 2);
             cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
             atomic_flag_clear(&app->panel_config_lock);
             if (cvbs_before != cvbs_after) {
@@ -262,6 +276,34 @@ static bool handle_right_view_dropdown(gui_app_t *app, int ch) {
     return clicked;
 }
 
+// Quad bottom-row view pickers (slot 2 bottom-left, 3 bottom-right).
+static bool handle_bottom_view_dropdown(gui_app_t *app, int ch, int slot) {
+    channel_panel_config_t *config = (ch == 0) ? &app->panel_config_a : &app->panel_config_b;
+    if (!config->quad) return false;
+    const char *dd = slot == 2 ? DROPDOWN_BL_VIEW : DROPDOWN_BR_VIEW;
+    if (Clay_PointerOver(slot == 2 ? CLAY_IDI("BlViewBtn", ch) : CLAY_IDI("BrViewBtn", ch))) {
+        gui_dropdown_toggle(dd, ch);
+        return true;
+    }
+    if (!gui_dropdown_is_open(dd, ch)) return false;
+    for (int vt = 0; vt < PANEL_VIEW_COUNT; vt++) {
+        if (!panel_view_type_available((panel_view_type_t)vt)) continue;
+        if (Clay_PointerOver(slot == 2 ? CLAY_IDI("BlViewOpt", ch * 32 + vt)
+                                       : CLAY_IDI("BrViewOpt", ch * 32 + vt))) {
+            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            const bool cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
+            panel_config_set_slot_view(config, slot, (panel_view_type_t)vt);
+            const bool cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
+            atomic_flag_clear(&app->panel_config_lock);
+            if (cvbs_before != cvbs_after)
+                log_cvbs_preview_state_change(app, ch, cvbs_after, slot == 2 ? "bottom-left view" : "bottom-right view");
+            gui_dropdown_close_all();
+            return true;
+        }
+    }
+    return false;
+}
+
 //-----------------------------------------------------------------------------
 // Centralized Interaction Handler
 //-----------------------------------------------------------------------------
@@ -284,6 +326,9 @@ bool gui_dropdown_handle_click(gui_app_t *app) {
             dropdown_clicked = true;
         }
         if (handle_right_view_dropdown(app, ch)) {
+            dropdown_clicked = true;
+        }
+        if (handle_bottom_view_dropdown(app, ch, 2) || handle_bottom_view_dropdown(app, ch, 3)) {
             dropdown_clicked = true;
         }
     }

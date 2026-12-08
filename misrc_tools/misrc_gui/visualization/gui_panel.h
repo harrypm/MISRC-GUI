@@ -65,6 +65,15 @@ void panel_config_set_right_view(channel_panel_config_t *config, panel_view_type
 // Toggle split mode (allocates/deallocates right panel state as needed)
 void panel_config_set_split(channel_panel_config_t *config, bool split);
 
+// Quad (2x2) layout: slots 0 left, 1 right, 2 bottom-left, 3 bottom-right.
+void panel_config_set_quad(channel_panel_config_t *config, bool quad);
+// 0 Single, 1 Split, 2 Quad, 3 Quad Full (grid over both channel rows).
+// True when the other channel's Quad Full hides this channel's row.
+bool panel_channel_hidden(const gui_app_t *app, int ch);
+void panel_config_set_layout(channel_panel_config_t *config, int layout);
+// Set any slot's view (0..3; same state parking as the left / right setters).
+void panel_config_set_slot_view(channel_panel_config_t *config, int slot, panel_view_type_t type);
+
 //-----------------------------------------------------------------------------
 // Unified Panel Input Handling
 //-----------------------------------------------------------------------------

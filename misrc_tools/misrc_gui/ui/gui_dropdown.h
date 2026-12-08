@@ -26,6 +26,8 @@ typedef struct gui_app gui_app_t;
 #define DROPDOWN_LAYOUT         "Layout"
 #define DROPDOWN_LEFT_VIEW      "LeftView"
 #define DROPDOWN_RIGHT_VIEW     "RightView"
+#define DROPDOWN_BL_VIEW        "BlView"     /* Quad bottom-left */
+#define DROPDOWN_BR_VIEW        "BrView"     /* Quad bottom-right */
 #define DROPDOWN_CVBS_SYSTEM    "CvbsSystem"
 #define DROPDOWN_HISTOGRAM_BINS "HistogramBins"
 

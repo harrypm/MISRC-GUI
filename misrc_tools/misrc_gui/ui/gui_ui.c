@@ -7581,6 +7581,8 @@ static void render_channel_stats(gui_app_t *app, int channel,
         bool panel_split = (channel == 0) ? app->panel_config_a.split : app->panel_config_b.split;
         int left_view = (channel == 0) ? app->panel_config_a.left_view : app->panel_config_b.left_view;
         int right_view = (channel == 0) ? app->panel_config_a.right_view : app->panel_config_b.right_view;
+        const channel_panel_config_t *pcfg = (channel == 0) ? &app->panel_config_a : &app->panel_config_b;
+        const bool panel_quad = pcfg->quad;   // 2x2 (harrypm 2026-12-07)
         int view_count = 0;
         for (int vt = 0; vt < PANEL_VIEW_COUNT; vt++) {
             if (panel_view_type_available((panel_view_type_t)vt)) view_count++;
@@ -7593,7 +7595,8 @@ static void render_channel_stats(gui_app_t *app, int channel,
                     CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
             }
 
-            const char *layout_name = panel_split ? "Split" : "Single";
+            const char *layout_name = panel_quad ? (pcfg->whole ? "Quad Full" : "Quad")
+                                                 : panel_split ? "Split" : "Single";
             bool layout_dropdown_open = gui_dropdown_is_open(DROPDOWN_LAYOUT, channel);
             CLAY(CLAY_IDI("LayoutBtn", channel), {
                 .layout = {
@@ -7611,7 +7614,7 @@ static void render_channel_stats(gui_app_t *app, int channel,
         // Layout dropdown options
         if (gui_dropdown_is_open(DROPDOWN_LAYOUT, channel)) {
             CLAY(CLAY_IDI("LayoutOpts", channel),
-                 gui_ui_channel_menu(CLAY_IDI("LayoutBtn", channel), view_width, 2)) {
+                 gui_ui_channel_menu(CLAY_IDI("LayoutBtn", channel), view_width, 4)) {
                 bool single_hover = Clay_PointerOver(CLAY_IDI("LayoutOptSingle", channel));
                 Color single_color = gui_dropdown_option_color(!panel_split, single_hover);
                 CLAY(CLAY_IDI("LayoutOptSingle", channel), {
@@ -7626,7 +7629,7 @@ static void render_channel_stats(gui_app_t *app, int channel,
                 }
 
                 bool split_hover = Clay_PointerOver(CLAY_IDI("LayoutOptSplit", channel));
-                Color split_color = gui_dropdown_option_color(panel_split, split_hover);
+                Color split_color = gui_dropdown_option_color(panel_split && !panel_quad, split_hover);
                 CLAY(CLAY_IDI("LayoutOptSplit", channel), {
                     .layout = {
                         .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) },
@@ -7637,13 +7640,40 @@ static void render_channel_stats(gui_app_t *app, int channel,
                     CLAY_TEXT(CLAY_STRING("Split"),
                         CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(COLOR_TEXT) }));
                 }
+
+                bool quad_hover = Clay_PointerOver(CLAY_IDI("LayoutOptQuad", channel));
+                Color quad_color = gui_dropdown_option_color(panel_quad && !pcfg->whole, quad_hover);
+                CLAY(CLAY_IDI("LayoutOptQuad", channel), {
+                    .layout = {
+                        .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) },
+                        .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                    },
+                    .backgroundColor = to_clay_color(quad_color)
+                }) {
+                    CLAY_TEXT(CLAY_STRING("Quad"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(COLOR_TEXT) }));
+                }
+
+                // Quad Full: this channel's 2x2 grid over both channel rows.
+                bool qfull_hover = Clay_PointerOver(CLAY_IDI("LayoutOptQuadFull", channel));
+                Color qfull_color = gui_dropdown_option_color(panel_quad && pcfg->whole, qfull_hover);
+                CLAY(CLAY_IDI("LayoutOptQuadFull", channel), {
+                    .layout = {
+                        .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) },
+                        .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                    },
+                    .backgroundColor = to_clay_color(qfull_color)
+                }) {
+                    CLAY_TEXT(CLAY_STRING("Quad Full"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(COLOR_TEXT) }));
+                }
             }
         }
 
         // Left view row (always shown)
         CLAY(CLAY_IDI("LeftViewRow", channel), { .layout = STAT_ROW_LAYOUT }) {
             CLAY(CLAY_IDI("LblLeft", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
-                CLAY_TEXT(panel_split ? CLAY_STRING("Left:") : CLAY_STRING("View:"),
+                CLAY_TEXT(panel_quad ? CLAY_STRING("TL:") : panel_split ? CLAY_STRING("Left:") : CLAY_STRING("View:"),
                     CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
             }
 
@@ -7690,7 +7720,7 @@ static void render_channel_stats(gui_app_t *app, int channel,
         if (panel_split) {
             CLAY(CLAY_IDI("RightViewRow", channel), { .layout = STAT_ROW_LAYOUT }) {
                 CLAY(CLAY_IDI("LblRight", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
-                    CLAY_TEXT(CLAY_STRING("Right:"),
+                    CLAY_TEXT(panel_quad ? CLAY_STRING("TR:") : CLAY_STRING("Right:"),
                         CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
                 }
 
@@ -7720,6 +7750,54 @@ static void render_channel_stats(gui_app_t *app, int channel,
                         bool opt_hover = Clay_PointerOver(CLAY_IDI("RightViewOpt", channel * 32 + vt));
                         Color opt_color = gui_dropdown_option_color(right_view == vt, opt_hover);
                         CLAY(CLAY_IDI("RightViewOpt", channel * 32 + vt), {
+                            .layout = {
+                                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) },
+                                .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                            },
+                            .backgroundColor = to_clay_color(opt_color)
+                        }) {
+                            CLAY_TEXT(make_string(panel_view_type_name((panel_view_type_t)vt)),
+                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(COLOR_TEXT) }));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quad bottom-row view rows (BL / BR), same picker as Left / Right.
+        for (int slot = 2; panel_quad && slot < 4; ++slot) {
+            const bool bl = slot == 2;
+            const int cur = (int)pcfg->bottom_view[slot - 2];
+            const char *dd = bl ? DROPDOWN_BL_VIEW : DROPDOWN_BR_VIEW;
+            CLAY(bl ? CLAY_IDI("BlViewRow", channel) : CLAY_IDI("BrViewRow", channel), { .layout = STAT_ROW_LAYOUT }) {
+                CLAY(bl ? CLAY_IDI("LblBl", channel) : CLAY_IDI("LblBr", channel),
+                     { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
+                    CLAY_TEXT(bl ? CLAY_STRING("BL:") : CLAY_STRING("BR:"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+                }
+                CLAY(bl ? CLAY_IDI("BlViewBtn", channel) : CLAY_IDI("BrViewBtn", channel), {
+                    .layout = {
+                        .sizing = { CLAY_SIZING_FIXED(view_width), CLAY_SIZING_FIXED(18) },
+                        .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                    },
+                    .backgroundColor = to_clay_color(gui_dropdown_is_open(dd, channel) ? COLOR_BUTTON_HOVER : COLOR_BUTTON),
+                    .cornerRadius = CLAY_CORNER_RADIUS(3)
+                }) {
+                    CLAY_TEXT(make_string(panel_view_type_name((panel_view_type_t)cur)),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(COLOR_TEXT) }));
+                }
+            }
+            if (gui_dropdown_is_open(dd, channel)) {
+                CLAY(bl ? CLAY_IDI("BlViewOpts", channel) : CLAY_IDI("BrViewOpts", channel),
+                     gui_ui_channel_menu(bl ? CLAY_IDI("BlViewBtn", channel) : CLAY_IDI("BrViewBtn", channel),
+                                         view_width, view_count)) {
+                    for (int vi = 0; vi < PANEL_VIEW_COUNT; vi++) {
+                        const int vt = (int)panel_view_menu_order(vi);
+                        if (!panel_view_type_available((panel_view_type_t)vt)) continue;
+                        Clay_ElementId oid = bl ? CLAY_IDI("BlViewOpt", channel * 32 + vt)
+                                                : CLAY_IDI("BrViewOpt", channel * 32 + vt);
+                        Color opt_color = gui_dropdown_option_color(cur == vt, Clay_PointerOver(oid));
+                        CLAY(oid, {
                             .layout = {
                                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) },
                                 .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
@@ -8384,6 +8462,12 @@ static void render_channels_panel(gui_app_t *app, gui_ui_channel_spacing_t spaci
     // row and apply a natural fill layout for Channel A height (no reserved
     // spacer/dead area).
     bool single_channel_preview = ddd_single_channel || fx3_single_channel || cxadc_single_card;
+    // Quad Full (harrypm 2026-12-07: "takes up ch1 & ch2 pannel set positions
+    // with one input"): one channel's 2x2 grid fills both channel rows. A
+    // wins if both pick it; the hidden channel keeps decoding.
+    const bool quad_full_a = app->panel_config_a.quad && app->panel_config_a.whole;
+    const bool quad_full_b = !quad_full_a && app->panel_config_b.quad && app->panel_config_b.whole;
+    if (quad_full_a) single_channel_preview = true;
     Clay_SizingAxis channel_a_height = CLAY_SIZING_GROW(0);
     bool playback_mode = gui_ui_selected_device_is_playback(app);
 
@@ -8545,15 +8629,15 @@ static void render_channels_panel(gui_app_t *app, gui_ui_channel_spacing_t spaci
                                             timeline_layout.fileinfo_compact);
 
             // Playback scrub row aligned with Channel A preview.
-            render_playback_timeline_row(app, 0, playback_timeline_display_a, playback_fill_w_a,
+            if (!quad_full_b) render_playback_timeline_row(app, 0, playback_timeline_display_a, playback_fill_w_a,
                                           playback_has_file_a, playback_seekable_a, playback_indexing_a,
                                           playback_provisional_a, playback_verification_failed_a,
                                           spacing, &timeline_layout,
                                           playback_name_display_a, playback_readout_display_a,
                                           playback_fileinfo_display_a);
         }
-        // Channel A row: VU meter + waveform + stats
-        CLAY(CLAY_ID("ChannelARow"), {
+        // Channel A row: VU meter + waveform + stats (hidden by B's Quad Full)
+        if (!quad_full_b) CLAY(CLAY_ID("ChannelARow"), {
             .layout = {
                 .sizing = { CLAY_SIZING_GROW(0), channel_a_height },
                 .layoutDirection = CLAY_LEFT_TO_RIGHT,

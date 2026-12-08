@@ -9122,7 +9122,7 @@ static void video_panel_activate_plugin(video_panel_state_t *panel, video_plugin
 // published workers under reader registration and never waits for the UI.
 static _Atomic(gui_rf_preview_worker_t *) s_rf_routes[2][GUI_RF_PROFILE_COUNT];
 static unsigned s_rf_references[2][GUI_RF_PROFILE_COUNT];
-static vhs_fm_decoder_t *s_rf_bindings[4];
+static vhs_fm_decoder_t *s_rf_bindings[2*PANEL_SLOT_MAX];   /* ch*PANEL_SLOT_MAX + slot */
 static gui_rf_preview_worker_t *s_rf_audio_source;
 static bool s_rf_audio_audible;
 // Hi-Fi on CH3/4 hooks (set once at startup, before capture threads run).
@@ -9173,7 +9173,7 @@ static void video_detach_rf(vhs_fm_decoder_t *decoder) {
             gui_rf_preview_worker_destroy(worker);
         }
     }
-    for (int i=0;i<4;++i) if (s_rf_bindings[i]==decoder) s_rf_bindings[i]=NULL;
+    for (int i=0;i<2*PANEL_SLOT_MAX;++i) if (s_rf_bindings[i]==decoder) s_rf_bindings[i]=NULL;
     gui_vhs_fm_bind_worker(decoder,NULL);
     decoder->bound_channel=-1;
 }
@@ -9210,23 +9210,22 @@ void gui_video_update_rf_routes(gui_app_t *app) {
         applied_budget=budget;
     }
     channel_panel_config_t *configs[2]={&app->panel_config_a,&app->panel_config_b};
-    vhs_fm_decoder_t *desired[4]={0};
-    for (int ch=0;ch<2;++ch) {
-        desired[ch*2]=video_config_rf(configs[ch]->left_view,configs[ch]->left_state);
-        desired[ch*2+1]=configs[ch]->split ? video_config_rf(configs[ch]->right_view,configs[ch]->right_state) : NULL;
-    }
-    for (int i=0;i<4;++i) {
+    vhs_fm_decoder_t *desired[2*PANEL_SLOT_MAX]={0};
+    for (int ch=0;ch<2;++ch)
+        for (int s=0;s<panel_slot_count(configs[ch]);++s)
+            desired[ch*PANEL_SLOT_MAX+s]=video_config_rf(panel_slot_view(configs[ch],s),panel_slot_state(configs[ch],s));
+    for (int i=0;i<2*PANEL_SLOT_MAX;++i) {
         vhs_fm_decoder_t *old=s_rf_bindings[i];
         if (!old) continue;
         bool present=false;
-        for (int j=0;j<4;++j) if (desired[j]==old) present=true;
+        for (int j=0;j<2*PANEL_SLOT_MAX;++j) if (desired[j]==old) present=true;
         if (!present) video_detach_rf(old);
     }
     memset(s_rf_bindings,0,sizeof(s_rf_bindings));
-    for (int i=0;i<4;++i) {
+    for (int i=0;i<2*PANEL_SLOT_MAX;++i) {
         vhs_fm_decoder_t *decoder=desired[i];
         if (!decoder) continue;
-        int ch=i/2, sys=(int)gui_vhs_fm_get_profile(decoder);
+        int ch=i/PANEL_SLOT_MAX, sys=(int)gui_vhs_fm_get_profile(decoder);
         if (decoder->worker && (decoder->bound_channel!=ch || decoder->bound_profile!=sys))
             video_detach_rf(decoder);
         if (!decoder->worker) {
@@ -9258,7 +9257,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     for (int ch=0; ch<2; ++ch) {
         const gui_rf_scope_sink_t *sink = s_rf_scope_provider ? s_rf_scope_provider(ch) : NULL;
         gui_rf_preview_worker_t *chosen = NULL;
-        for (int i=ch*2; i<ch*2+2 && !chosen; ++i)
+        for (int i=ch*PANEL_SLOT_MAX; i<(ch+1)*PANEL_SLOT_MAX && !chosen; ++i)
             if (desired[i] && desired[i]->worker) chosen = desired[i]->worker;
         for (int sys=0; sys<GUI_RF_PROFILE_COUNT; ++sys) {
             gui_rf_preview_worker_t *worker = atomic_load(&s_rf_routes[ch][sys]);
@@ -9274,7 +9273,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
             const char *path = ch ? app->settings.playback_file_b : app->settings.playback_file_a;
             const bool changed = playback && (!was_playback || strcmp(path, history_file[ch]) != 0);
             if (changed) snprintf(history_file[ch], sizeof(history_file[ch]), "%s", path);
-            for (int i=ch*2; i<ch*2+2; ++i) {
+            for (int i=ch*PANEL_SLOT_MAX; i<(ch+1)*PANEL_SLOT_MAX; ++i) {
                 if (!desired[i] || !desired[i]->worker) continue;
                 gui_rf_preview_worker_set_step_history(desired[i]->worker, playback);
                 if (changed) gui_rf_preview_worker_clear_step_history(desired[i]->worker);
@@ -9285,7 +9284,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     }
     for (int ch=0; ch<2; ++ch) {
         int state = 0;
-        for (int i=ch*2; i<ch*2+2; ++i) {
+        for (int i=ch*PANEL_SLOT_MAX; i<(ch+1)*PANEL_SLOT_MAX; ++i) {
             if (!desired[i] || !desired[i]->worker) continue;
             if (!gui_rf_preview_worker_wait_idle(desired[i]->worker, 0)) state = 2;
             else if (state == 0) state = 1;
@@ -9307,10 +9306,10 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     } tails[2] = {0};
     unsigned ld_video_channels = 0;
     if (file_playback) {
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 2*PANEL_SLOT_MAX; ++i) {
             if (!desired[i] || !desired[i]->worker) continue;
             gui_rf_profile_t profile = gui_vhs_fm_get_profile(desired[i]);
-            int channel = i / 2;
+            int channel = i / PANEL_SLOT_MAX;
             unsigned bit = 1u << channel;
             if (!gui_rf_profile_is_laserdisc(profile) ||
                 !gui_rf_preview_worker_rate_supported(profile, atomic_load(&app->rf_source_rate_hz[channel])))
@@ -9320,8 +9319,12 @@ void gui_video_update_rf_routes(gui_app_t *app) {
                 tails[channel].state = gui_playback_get_channel_rf_end(app, channel, &tails[channel].token);
                 tails[channel].video_done = true;
                 ld_video_channels |= bit;
-            } else if (desired[i - 1] && desired[i - 1]->worker == desired[i]->worker) {
-                continue; // Two panels can share a worker on the same channel.
+            } else {
+                // Panels of one channel can share a worker (split / quad).
+                bool shared = false;
+                for (int j = channel * PANEL_SLOT_MAX; j < i && !shared; ++j)
+                    shared = desired[j] && desired[j]->worker == desired[i]->worker;
+                if (shared) continue;
             }
             if (tails[channel].state == PLAYBACK_RF_END_READY &&
                 !gui_rf_preview_worker_finish_ld_video(desired[i]->worker))
@@ -9333,13 +9336,13 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     gui_rf_preview_worker_t *previous_audio = s_rf_audio_source;
     int audio_panel = -1, audio_tail_channel = -1;
     bool audio_paused = false, audio_tail_done = false;
-    for (int i=0; i<4; ++i) {
+    for (int i=0; i<2*PANEL_SLOT_MAX; ++i) {
         if (!desired[i] || !desired[i]->worker) continue;
         gui_rf_profile_t profile = gui_vhs_fm_get_profile(desired[i]);
         if (!gui_rf_profile_has_audio(profile)) continue;
         if (rtl_input && (!gui_rf_profile_is_audio_only(profile) || !rtl_center_hz ||
             !gui_vhs_hifi_iq_supported(gui_rf_profile_format(profile), rtl_rate_hz, rtl_center_hz))) continue;
-        int channel = i / 2;
+        int channel = i / PANEL_SLOT_MAX;
         if (file_playback &&
             !gui_rf_preview_worker_rate_supported(profile, atomic_load(&app->rf_source_rate_hz[channel]))) continue;
         bool paused = file_playback && gui_playback_is_channel_paused(app, channel);
@@ -9377,7 +9380,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
                 mode = GUI_RF_LD_AUDIO_ANALOG;
             track_changed = gui_rf_preview_worker_set_ld_audio(audio_source, mode);
             burst_audio = mode == GUI_RF_LD_AUDIO_AC3;
-            for (int j=audio_panel+1; j<4; ++j)
+            for (int j=audio_panel+1; j<2*PANEL_SLOT_MAX; ++j)
                 if (desired[j] && desired[j]->worker==audio_source)
                     desired[j]->overlay.ld_audio=selected->overlay.ld_audio;
         }
@@ -9410,7 +9413,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     bool audible=audio_source && app->is_capturing && app->settings.audio_monitor_playback && !audio_paused;
     s_rf_audio_audible = audible;
     if (file_playback)
-        gui_playback_set_ld_audio_channel(app, can_drain_ld && audible && ld_source ? audio_panel / 2 : -1);
+        gui_playback_set_ld_audio_channel(app, can_drain_ld && audible && ld_source ? audio_panel / PANEL_SLOT_MAX : -1);
     const bool ld_playback = ld_source && audible && file_playback;
     const bool ld_sync = ld_playback && gui_playback_get_speed(app) == PLAYBACK_SPEED_1X;
     gui_audio_rf_mode_t audio_mode = ld_sync ? GUI_AUDIO_RF_LD_TIMED :
@@ -9431,7 +9434,7 @@ void gui_video_update_rf_routes(gui_app_t *app) {
         if (tails[channel].state == PLAYBACK_RF_END_READY && tails[channel].video_done &&
             (audio_tail_channel != channel || audio_tail_done || !audible ||
              audio_source != previous_audio || track_changed)) {
-            for (int i = channel * 2; i < channel * 2 + 2; ++i) {
+            for (int i = channel * PANEL_SLOT_MAX; i < (channel + 1) * PANEL_SLOT_MAX; ++i) {
                 if (tails[channel].panels & (1u << i))
                     gui_vhs_fm_latch_ld_tail(desired[i]);
             }
@@ -9578,8 +9581,9 @@ void gui_video_set_rf_scope_provider(const gui_rf_scope_sink_t *(*provider)(int 
 int gui_video_channel_rf_format(gui_app_t *app, int channel) {
     if (!app || channel < 0 || channel > 1) return -1;
     const channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
-    vhs_fm_decoder_t *dec = video_config_rf(cfg->left_view, cfg->left_state);
-    if (!dec && cfg->split) dec = video_config_rf(cfg->right_view, cfg->right_state);
+    vhs_fm_decoder_t *dec = NULL;
+    for (int s = 0; s < panel_slot_count(cfg) && !dec; ++s)
+        dec = video_config_rf(panel_slot_view(cfg, s), panel_slot_state(cfg, s));
     if (!dec || !dec->worker) return -1;
     const gui_rf_profile_t profile = gui_vhs_fm_get_profile(dec);
     // The field renderer feeds PAL / NTSC colour-under and LaserDisc; SECAM
@@ -9656,10 +9660,9 @@ static bool video_panel_frame(video_panel_state_t *panel, gui_video_frame_view_t
 bool gui_video_channel_frame(gui_app_t *app, int channel, gui_video_frame_view_t *out) {
     if (!app || !out || channel < 0 || channel > 1) return false;
     const channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
-    if (cfg->left_view == PANEL_VIEW_CVBS && cfg->left_state &&
-        video_panel_frame((video_panel_state_t *)cfg->left_state, out)) return true;
-    if (cfg->split && cfg->right_view == PANEL_VIEW_CVBS && cfg->right_state &&
-        video_panel_frame((video_panel_state_t *)cfg->right_state, out)) return true;
+    for (int s = 0; s < panel_slot_count(cfg); ++s)
+        if (panel_slot_view(cfg, s) == PANEL_VIEW_CVBS && panel_slot_state(cfg, s) &&
+            video_panel_frame((video_panel_state_t *)panel_slot_state(cfg, s), out)) return true;
     return false;
 }
 
@@ -9730,10 +9733,9 @@ bool gui_video_apply_name_hints(gui_app_t *app, int channel, const char *path,
         /* spin */
     }
     channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
-    for (int slot = 0; slot < 2; slot++) {
-        if (slot == 1 && !cfg->split) continue;
-        const panel_view_type_t view = slot ? cfg->right_view : cfg->left_view;
-        void *state = slot ? cfg->right_state : cfg->left_state;
+    for (int slot = 0; slot < panel_slot_count(cfg); slot++) {
+        const panel_view_type_t view = panel_slot_view(cfg, slot);
+        void *state = panel_slot_state(cfg, slot);
         if (view != PANEL_VIEW_CVBS || !state) continue;
         video_panel_state_t *panel = (video_panel_state_t *)state;
         const int d = dec >= 0 ? dec : (int)atomic_load(&panel->active_plugin);
@@ -10578,7 +10580,7 @@ static bool cvbs_vtable_handle_click(void *state, gui_app_t *app, int channel,
             bool ntsc = gui_vhs_fm_get_profile(vhs) == GUI_RF_PROFILE_NTSC_LASERDISC;
             vhs->overlay.ld_audio = vhs_next_ld_audio(vhs->overlay.ld_audio, ntsc);
             if (vhs->worker && vhs->worker==s_rf_audio_source) {
-                for (int i=0; i<4; ++i)
+                for (int i=0; i<2*PANEL_SLOT_MAX; ++i)
                     if (s_rf_bindings[i] && s_rf_bindings[i]->worker==vhs->worker)
                         s_rf_bindings[i]->overlay.ld_audio=vhs->overlay.ld_audio;
             }
@@ -10957,10 +10959,9 @@ void gui_video_follow_generator_system(gui_app_t *app, int system) {
                                            &app->panel_config_b };
     for (int ch = 0; ch < 2; ch++) {
         channel_panel_config_t *cfg = configs[ch];
-        for (int slot = 0; slot < 2; slot++) {
-            if (slot == 1 && !cfg->split) continue;
-            panel_view_type_t view = slot ? cfg->right_view : cfg->left_view;
-            void *state = slot ? cfg->right_state : cfg->left_state;
+        for (int slot = 0; slot < panel_slot_count(cfg); slot++) {
+            panel_view_type_t view = panel_slot_view(cfg, slot);
+            void *state = panel_slot_state(cfg, slot);
             /* MESECAM (3) is RF-only - the composite side decodes SECAM. */
             int composite_system = (system == 3) ? 2 : system;
             if ((unsigned)view < PANEL_VIEW_COUNT && s_feed_follow[view] && state) {

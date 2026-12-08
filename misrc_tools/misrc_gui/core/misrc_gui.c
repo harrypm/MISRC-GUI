@@ -159,10 +159,12 @@ static void print_usage(const char *program_name) {
             "--gen-format <format> preload the Test Gen tape format: vhs|svhs|\n"
             "           betamax|video8|hi8 (or 0-4). Mirrors the Fmt button on\n"
             "           FM RF waveform panels (the RF modulation family).\n"
-            "--panel-view <a|b>:<left>[,<right>] set a channel's panel view(s) at\n"
+            "--panel-view <a|b>:<v>[,<v>[,<v>,<v>]] set a channel's panel view(s) at\n"
             "           launch: waveform|fft|video|hifi|vector|wfm|histogram|spectro|radio\n"
             "           (waterfall = spectro with Dir Vertical). One view = single\n"
-            "           panel, two = split. Repeatable for both channels.\n"
+            "           panel, two = split, four = quad (2x2: left, right, bottom-left,\n"
+            "           bottom-right); four + ',full' = Quad Full (the grid over both\n"
+            "           channel rows). Repeatable for both channels.\n"
             "--wfm <key=value,...> launch state of WFM (waveform monitor) panels:\n"
             "           channel=y|yc|c, range=active|frame, units=ire|mv,\n"
             "           phosphor=on|off, intensity=0.1..10, system=auto|pal|ntsc|\n"
@@ -173,7 +175,8 @@ static void print_usage(const char *program_name) {
             "           (w = luma), area=active|full, range=8|10 (8-bit 0..255 /\n"
             "           10-bit 0..1023 scale), bins=64..4096 (any subset;\n"
             "           defaults parade, rgb, active, 8, 4096).\n"
-            "--popout <a|b>:<left|right>[,...] open those panels in pop-out windows\n"
+            "--popout <a|b>:<left|right|bottom-left|bottom-right>[,...] open those\n"
+            "           panels in pop-out windows (bottom-* = the Quad bottom row)\n"
             "           (own window per panel, any screen, F11 = fullscreen).\n"
             "--hifi <key=value,...> Hi-Fi audio decode on CH3/4 + HiFi panels:\n"
             "           decode=off|auto|pal|ntsc|beta (the Decoder button; off default),\n"
@@ -957,8 +960,7 @@ static int gui_run_role_headless_server(const char *config_path,
 static double gui_field_step_seconds(const gui_app_t *app) {
     int lines = app->settings.video_system == 1 ? 525 : 625;
     const channel_panel_config_t *cfg = &app->panel_config_a;
-    const void *video = cfg->left_view == PANEL_VIEW_CVBS ? cfg->left_state
-                      : (cfg->split && cfg->right_view == PANEL_VIEW_CVBS) ? cfg->right_state : NULL;
+    const void *video = panel_find_view_state(cfg, PANEL_VIEW_CVBS);
     if (video) (void)gui_video_panel_sync_source(video, NULL, &lines);
     return lines == 525 ? 1001.0 / 60000.0 : 1.0 / 50.0;
 }
@@ -972,11 +974,10 @@ static int gui_field_step_tap_fields(const gui_app_t *app) {
     const channel_panel_config_t *cfgs[2] = { &app->panel_config_a, &app->panel_config_b };
     for (int c = 0; c < 2; c++) {
         const channel_panel_config_t *cfg = cfgs[c];
-        const void *spectro[2] = {
-            cfg->left_view == PANEL_VIEW_SPECTROGRAPH ? cfg->left_state : NULL,
-            (cfg->split && cfg->right_view == PANEL_VIEW_SPECTROGRAPH) ? cfg->right_state : NULL,
-        };
-        for (int s = 0; s < 2; s++) {
+        const void *spectro[PANEL_SLOT_MAX] = { NULL };
+        for (int s = 0; s < panel_slot_count(cfg); s++)
+            if (panel_slot_view(cfg, s) == PANEL_VIEW_SPECTROGRAPH) spectro[s] = panel_slot_state(cfg, s);
+        for (int s = 0; s < PANEL_SLOT_MAX; s++) {
             const int fields = spectro[s] ? gui_spectrogram_step_fields(spectro[s]) : 0;
             if (fields > 0) return fields;
         }
@@ -1378,7 +1379,10 @@ static bool gui_apply_panel_view_arg(gui_app_t *app, const char *arg) {
 }
 
 static bool gui_apply_panel_view_spec(gui_app_t *app, const char *arg, const char *source) {
-    const char *usage = "--panel-view: expected <a|b>:<left>[,<right>] with views "
+    /* One view = Single, two = Split, four = Quad (2x2: left, right,
+     * bottom-left, bottom-right; harrypm 2026-12-07). */
+    const char *usage = "--panel-view: expected <a|b>:<view>[,<view>] (Split) or "
+                        "<a|b>:<view>,<view>,<view>,<view>[,full] (Quad / Quad Full) with views "
                         "waveform|fft|video|hifi|vector|wfm|histogram|spectro|radio "
                         "(waterfall = spectro, Dir Vertical)";
     char ch = arg ? (char)tolower((unsigned char)arg[0]) : 0;
@@ -1386,25 +1390,37 @@ static bool gui_apply_panel_view_spec(gui_app_t *app, const char *arg, const cha
         fprintf(stderr, "%s (got '%s')\n", usage, arg ? arg : "");
         return false;
     }
-    const char *left = arg + 2;
-    const char *comma = strchr(left, ',');
-    bool lvert = false, rvert = false;
-    int lv = gui_parse_panel_view_name(left, comma ? (size_t)(comma - left) : strlen(left), &lvert);
-    int rv = comma ? gui_parse_panel_view_name(comma + 1, strlen(comma + 1), &rvert) : -1;
-    if (lv < 0 || (comma && rv < 0)) {
+    int views[PANEL_SLOT_MAX]; bool vert[PANEL_SLOT_MAX] = { false };
+    int n = 0;
+    bool full = false;   /* trailing ",full" after four views = Quad Full */
+    for (const char *at = arg + 2; ; ) {
+        const char *comma = strchr(at, ',');
+        size_t len = comma ? (size_t)(comma - at) : strlen(at);
+        if (n == PANEL_SLOT_MAX && !comma && len == 4 && strncmp(at, "full", 4) == 0) { full = true; break; }
+        if (n == PANEL_SLOT_MAX) { n = -1; break; }
+        views[n] = gui_parse_panel_view_name(at, len, &vert[n]);
+        if (views[n] < 0) { n = -1; break; }
+        n++;
+        if (!comma) break;
+        at = comma + 1;
+    }
+    if (n != 1 && n != 2 && n != 4) {
         fprintf(stderr, "%s (got '%s')\n", usage, arg);
         return false;
     }
     channel_panel_config_t *config = (ch == 'a') ? &app->panel_config_a : &app->panel_config_b;
-    panel_config_set_split(config, comma != NULL);
-    panel_config_set_left_view(config, (panel_view_type_t)lv);
-    if (comma) panel_config_set_right_view(config, (panel_view_type_t)rv);
-    if (lvert && config->left_state) gui_spectrogram_set_vertical(config->left_state, true);
-    if (rvert && config->right_state) gui_spectrogram_set_vertical(config->right_state, true);
-    fprintf(stderr, "[AUTO] %s: channel %c %s%s%s%s%s\n", source, ch == 'a' ? 'A' : 'B',
-            panel_view_type_name((panel_view_type_t)lv), lvert ? " (Dir Vertical)" : "",
-            comma ? " | " : "",
-            comma ? panel_view_type_name((panel_view_type_t)rv) : "", rvert ? " (Dir Vertical)" : "");
+    panel_config_set_layout(config, n == 4 ? (full ? 3 : 2) : n == 2 ? 1 : 0);
+    char desc[160]; size_t dl = 0; desc[0] = '\0';
+    for (int s = 0; s < n; ++s) {
+        panel_config_set_slot_view(config, s, (panel_view_type_t)views[s]);
+        if (vert[s] && panel_slot_state(config, s))
+            gui_spectrogram_set_vertical(panel_slot_state(config, s), true);
+        int w = snprintf(desc + dl, sizeof(desc) - dl, "%s%s%s", s ? " | " : "",
+                         panel_view_type_name((panel_view_type_t)views[s]), vert[s] ? " (Dir Vertical)" : "");
+        if (w > 0 && (size_t)w < sizeof(desc) - dl) dl += (size_t)w;
+    }
+    fprintf(stderr, "[AUTO] %s: channel %c %s%s\n", source, ch == 'a' ? 'A' : 'B', desc,
+            full ? " (Quad Full)" : "");
     return true;
 }
 
@@ -1418,22 +1434,27 @@ static void gui_panel_settings_capture(gui_app_t *app) {
         char *decs = ch ? app->settings.video_decoder_b : app->settings.video_decoder_a;
         const size_t vsz = sizeof(app->settings.panel_view_a), dsz = sizeof(app->settings.video_decoder_a);
         while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
-        const panel_view_type_t lv = cfg->left_view, rv = cfg->right_view;
-        const bool split = cfg->split;
-        char l[48] = "-", r[48] = "-";
-        if (lv == PANEL_VIEW_CVBS && cfg->left_state) gui_video_panel_describe(cfg->left_state, l, sizeof(l));
-        if (split && rv == PANEL_VIEW_CVBS && cfg->right_state)
-            gui_video_panel_describe(cfg->right_state, r, sizeof(r));
-        if (!l[0]) snprintf(l, sizeof(l), "-");
-        if (!r[0]) snprintf(r, sizeof(r), "-");
-        atomic_flag_clear(&app->panel_config_lock);
-        if (split) {
-            snprintf(views, vsz, "%s,%s", panel_view_type_name(lv), panel_view_type_name(rv));
-        } else {
-            snprintf(views, vsz, "%s", panel_view_type_name(lv));
+        const int n = panel_slot_count(cfg);   /* 1 / 2 / 4: Single / Split / Quad */
+        panel_view_type_t v[PANEL_SLOT_MAX];
+        char d[PANEL_SLOT_MAX][48];
+        for (int s = 0; s < n; ++s) {
+            v[s] = panel_slot_view(cfg, s);
+            d[s][0] = '\0';
+            if (v[s] == PANEL_VIEW_CVBS && panel_slot_state(cfg, s))
+                gui_video_panel_describe(panel_slot_state(cfg, s), d[s], sizeof(d[s]));
+            if (!d[s][0]) snprintf(d[s], sizeof(d[s]), "-");
         }
-        if (split) snprintf(decs, dsz, "%s,%s", l, r);
-        else snprintf(decs, dsz, "%s", l);
+        atomic_flag_clear(&app->panel_config_lock);
+        size_t vl = 0, dl = 0;
+        const bool full = cfg->quad && cfg->whole;   /* Quad Full: trailing ",full" */
+        views[0] = decs[0] = '\0';
+        for (int s = 0; s < n; ++s) {
+            int w = snprintf(views + vl, vsz - vl, "%s%s", s ? "," : "", panel_view_type_name(v[s]));
+            if (w > 0 && (size_t)w < vsz - vl) vl += (size_t)w;
+            w = snprintf(decs + dl, dsz - dl, "%s%s", s ? "," : "", d[s]);
+            if (w > 0 && (size_t)w < dsz - dl) dl += (size_t)w;
+        }
+        if (full && vl + 5 < vsz) snprintf(views + vl, vsz - vl, ",full");
     }
 }
 
@@ -1448,16 +1469,18 @@ static void gui_panel_settings_apply(gui_app_t *app) {
         const char *views = ch ? app->settings.panel_view_b : app->settings.panel_view_a;
         const char *decs = ch ? app->settings.video_decoder_b : app->settings.video_decoder_a;
         if (!views[0]) continue;
-        char spec[64];
+        char spec[80];   /* "a:" + up to four view names */
         snprintf(spec, sizeof(spec), "%c:%s", ch ? 'b' : 'a', views);
         if (!gui_apply_panel_view_spec(app, spec, "saved panels")) continue;   // stale names: keep defaults
         channel_panel_config_t *cfg = ch ? &app->panel_config_b : &app->panel_config_a;
-        const char *comma = strchr(decs, ',');
-        const size_t llen = comma ? (size_t)(comma - decs) : strlen(decs);
-        if (cfg->left_view == PANEL_VIEW_CVBS && cfg->left_state)
-            gui_panel_settings_apply_decoder(cfg->left_state, decs, llen);
-        if (comma && cfg->split && cfg->right_view == PANEL_VIEW_CVBS && cfg->right_state)
-            gui_panel_settings_apply_decoder(cfg->right_state, comma + 1, strlen(comma + 1));
+        const char *at = decs;
+        for (int s = 0; s < panel_slot_count(cfg) && at; ++s) {
+            const char *comma = strchr(at, ',');
+            const size_t len = comma ? (size_t)(comma - at) : strlen(at);
+            if (panel_slot_view(cfg, s) == PANEL_VIEW_CVBS && panel_slot_state(cfg, s))
+                gui_panel_settings_apply_decoder(panel_slot_state(cfg, s), at, len);
+            at = comma ? comma + 1 : NULL;
+        }
         fprintf(stderr, "[AUTO] saved panels: channel %c video decoders %s\n", ch ? 'B' : 'A',
                 decs[0] ? decs : "(none)");
     }
@@ -1583,7 +1606,7 @@ int main(int argc, char **argv) {
             if (i + 1 < argc && panel_view_arg_count < 2) {
                 panel_view_args[panel_view_arg_count++] = argv[++i];
             } else {
-                fprintf(stderr, "--panel-view requires <a|b>:<left>[,<right>] (at most twice)\n");
+                fprintf(stderr, "--panel-view requires <a|b>:<v>[,<v>[,<v>,<v>]] (at most twice)\n");
                 return 1;
             }
             continue;
@@ -1614,7 +1637,7 @@ int main(int argc, char **argv) {
             // --popout <a|b>:<left|right>[,...]: open pop-out panel windows
             // at launch (hard rule dev/gui_automation_flags_rules.md).
             if (i + 1 >= argc) {
-                fprintf(stderr, "--popout requires <a|b>:<left|right>[,...]\n");
+                fprintf(stderr, "--popout requires <a|b>:<left|right|bottom-left|bottom-right>[,...]\n");
                 return 1;
             }
             if (!gui_popout_apply_launch_arg(argv[++i])) return 1;

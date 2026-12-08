@@ -1305,6 +1305,17 @@ void gui_app_init(gui_app_t *app) {
     app->panel_config_b.right_view = PANEL_VIEW_FFT;
     if (!app->headless_server) app->panel_config_b.left_state = panel_create_view_state(PANEL_VIEW_WAVEFORM);
     if (!app->headless_server) app->panel_config_b.right_state = panel_create_view_state(PANEL_VIEW_FFT);
+    // Quad bottom row (off by default; states made when Layout: Quad is picked).
+    for (int ch = 0; ch < 2; ++ch) {
+        channel_panel_config_t *c = ch ? &app->panel_config_b : &app->panel_config_a;
+        c->quad = false;
+        c->whole = false;
+        c->bottom_view[0] = PANEL_VIEW_SPECTROGRAPH;
+        c->bottom_view[1] = PANEL_VIEW_HISTOGRAM;
+        c->bottom_state[0] = c->bottom_state[1] = NULL;
+        c->bottom_cached_state[0] = c->bottom_cached_state[1] = NULL;
+        c->bottom_cached_view[0] = c->bottom_cached_view[1] = PANEL_VIEW_COUNT;
+    }
 
     // Note: All buffers (BUF_CAPTURE_RF, BUF_CAPTURE_AUDIO, etc.) are initialized
     // by buffer manager automatically on first use

@@ -188,16 +188,12 @@ static void process_panel_histograms(const channel_panel_config_t *config,
                                      size_t count) {
     if (!config) return;
 
-    // Check left panel
-    if (config->left_view == PANEL_VIEW_HISTOGRAM && config->left_state &&
-        ((histogram_panel_state_t *)config->left_state)->mode != HIST_MODE_PARADE) {
-        histogram_process((histogram_state_t *)config->left_state, samples, count);
-    }
-
-    // Check right panel (only if split mode is active)
-    if (config->split && config->right_view == PANEL_VIEW_HISTOGRAM && config->right_state &&
-        ((histogram_panel_state_t *)config->right_state)->mode != HIST_MODE_PARADE) {
-        histogram_process((histogram_state_t *)config->right_state, samples, count);
+    // Every active slot (single / split / quad).
+    for (int s = 0; s < panel_slot_count(config); ++s) {
+        void *state = panel_slot_state(config, s);
+        if (panel_slot_view(config, s) == PANEL_VIEW_HISTOGRAM && state &&
+            ((histogram_panel_state_t *)state)->mode != HIST_MODE_PARADE)
+            histogram_process((histogram_state_t *)state, samples, count);
     }
 }
 
