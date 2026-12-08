@@ -180,13 +180,11 @@ if (-not $SkipSync) {
             ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     }
 
-    $rev = (& git -C $root rev-parse --short HEAD).Trim()
-    $dirty = if (& git -C $root status --porcelain) { " plus uncommitted changes" } else { "" }
     $note = @"
 # third_party/mwadc is a mirror: do not edit it here
 
 Everything in this directory is copied from the standalone mwadc repository,
-$upstreamUrl (commit $rev$dirty), by that repository's
+$upstreamUrl, by that repository's
 ``scripts/build-all.ps1``. So are the GUI's Magewell files, from its ``misrc-gui/`` folder:
 ``misrc_tools/misrc_gui/input/gui_mwadc.c``, ``gui_mwadc.h`` (the capture backend) and
 ``misrc_tools/misrc_gui/ui/gui_ui_mwadc.c``, ``gui_ui_mwadc.h`` (the settings panel and its texts).
