@@ -1364,7 +1364,14 @@ static void gui_record_writer_failed(writer_ctx_t *wctx, const char *message) {
     fprintf(stderr, "[REC] Channel %c: %s\n", wctx->channel == 0 ? 'A' : 'B', message);
     if (wctx->app) {
         gui_record_log_capture_event(wctx->app, "ERROR", message, GUI_ERROR_CLASS_SYSTEM, 1);
-        if (gui_monitor_local_save_recording()) {
+        bool stop_capture = gui_monitor_local_save_recording();
+#if defined(__APPLE__)
+        if (gui_cxadc_macos_active()) {
+            gui_cxadc_macos_mark_failed();
+            stop_capture = true;
+        }
+#endif
+        if (stop_capture) {
             atomic_store(&wctx->app->dropout_stop_reason, GUI_DROPOUT_BACKPRESSURE);
             atomic_store(&wctx->app->dropout_stop_requested, true);
         }
@@ -1986,7 +1993,9 @@ static bool gui_record_flac_append_comment(FLAC__StreamMetadata *block,
  *   1. STREAMINFO.total_samples / sample_rate — the encoder writes raw Hz-domain
  *      sample counts but the RF FLAC stores sample_rate in kHz (40 MHz exceeds
  *      FLAC's 20-bit Hz field), so total_samples must be scaled to the kHz
- *      domain for the file's reported duration to match real time.
+ *      domain for the legacy file's reported duration to match real time.
+ *      Native macOS CXADC instead preserves actual counts (or unknown on
+ *      overflow), so standard readers do not truncate RF data.
  *   2. Vorbis comment duration tags (DURATION_SECONDS, LENGTH, RF_TOTAL_SAMPLES,
  *      RF_SAMPLE_RATE, RF_SAMPLE_RATE_KHZ) for post-processing tools.
  *
@@ -2026,6 +2035,16 @@ static void gui_record_finalize_flac_metadata(gui_app_t *app,
     FLAC__uint64 clamped_total = (duration_total_samples > max_total_samples)
                                    ? max_total_samples
                                    : duration_total_samples;
+#if defined(__APPLE__)
+    // Native CXADC RF files must work with standard FLAC readers, including
+    // HiFi-Decode/libsndfile, which stop at STREAMINFO.total_samples. A
+    // duration-scaled count truncates their input by 1000x. Keep the actual
+    // count, or the FLAC-defined "unknown" value when it exceeds 36 bits.
+    // Explicit RF rate/duration tags still describe the kHz-header RF file.
+    if (app && app->selected_device >= 0 && app->selected_device < app->device_count &&
+        app->devices[app->selected_device].type == DEVICE_TYPE_CXADC)
+        clamped_total = total_samples <= max_total_samples ? total_samples : 0;
+#endif
 
     FLAC__Metadata_SimpleIterator *it = FLAC__metadata_simple_iterator_new();
     if (!it) {
@@ -2952,11 +2971,11 @@ int gui_record_start(gui_app_t *app) {
     bool native_audio=app->settings.enable_audio_4ch || app->settings.enable_audio_2ch_12 ||
         app->settings.enable_audio_2ch_34 || app->settings.enable_audio_1ch[0] || app->settings.enable_audio_1ch[1] ||
         app->settings.enable_audio_1ch[2] || app->settings.enable_audio_1ch[3];
-    if(gui_cxadc_macos_active() && (app->settings.use_flac || app->settings.enable_resample_a ||
+    if(gui_cxadc_macos_active() && (
         (app->settings.capture_a && app->settings.rf_bits_a!=8) ||
-        (app->settings.capture_b && (app->settings.rf_bits_b!=8 || app->settings.enable_resample_b)) ||
+        (app->settings.capture_b && app->settings.rf_bits_b!=8) ||
         (!native_clockgen && (app->settings.capture_b || native_audio)))) {
-        gui_app_set_status(app,"macOS CXADC requires native RAW8; select Clockgen for dual RF and audio");return -1;
+        gui_app_set_status(app,"macOS CXADC requires 8-bit output; select Clockgen for dual RF and audio");return -1;
     }
 #endif
 

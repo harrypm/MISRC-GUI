@@ -44,6 +44,11 @@ static int record_fixture_stat_at(int fd, const char *name, struct stat *info, i
 #else
 #undef fstatat
 #endif
+#if defined(__APPLE__)
+static bool fixture_macos_active, fixture_macos_failed;
+bool gui_cxadc_macos_active(void) { return fixture_macos_active; }
+void gui_cxadc_macos_mark_failed(void) { fixture_macos_failed = true; }
+#endif
 #include <FLAC/stream_encoder.h>
 #include <FLAC/stream_decoder.h>
 #include <assert.h>
@@ -142,6 +147,22 @@ static void check_flac_finalize(const char *directory) {
         CHECK(FLAC__metadata_get_streaminfo(path, &info));
         CHECK(info.data.stream_info.total_samples == 8);
         CHECK(info.data.stream_info.sample_rate == 20000);
+#if defined(__APPLE__)
+        gui_app_t *native = calloc(1, sizeof(*native));
+        assert(native);
+        native->selected_device = 0;
+        native->device_count = 1;
+        native->devices[0].type = DEVICE_TYPE_CXADC;
+        gui_record_finalize_flac_metadata(native, path, "native RF", 8000, 20000);
+        CHECK(FLAC__metadata_get_streaminfo(path, &info));
+        CHECK(info.data.stream_info.total_samples == 8000);
+        gui_record_finalize_flac_metadata(native, path, "long RF", (UINT64_C(1)<<36)+7, 20000);
+        CHECK(FLAC__metadata_get_streaminfo(path, &info));
+        CHECK(info.data.stream_info.total_samples == 0);
+        // Restore the short fixture's actual count and tags for checks below.
+        gui_record_finalize_flac_metadata(native, path, "native RF", 8000, 20000);
+        free(native);
+#endif
         FLAC__StreamMetadata *tags = NULL;
         CHECK(FLAC__metadata_get_tags(path, &tags));
         if (tags) {
@@ -166,6 +187,7 @@ typedef struct {
     const int16_t *expected;
     size_t count;
     size_t decoded;
+    uint8_t bits;
 } legacy_flac_check_t;
 
 static FLAC__StreamDecoderWriteStatus check_legacy_flac_samples(
@@ -180,7 +202,9 @@ static FLAC__StreamDecoderWriteStatus check_legacy_flac_samples(
     }
     if (check->expected) {
         for (size_t i = 0; i < count; ++i)
-            assert(samples[0][i] == check->expected[check->decoded + i]);
+            assert(samples[0][i] == (check->bits == 8 ?
+                gui_record_sample_12bit_to_i8(check->expected[check->decoded + i]) :
+                check->expected[check->decoded + i]));
     }
     check->decoded += count;
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
@@ -419,7 +443,7 @@ static void check_legacy_writer(gui_app_t *app, const char *directory, bool flac
     int16_t *input = malloc(count * sizeof(*input));
     assert(input);
     for (size_t i = 0; i < count; ++i)
-        input[i] = (int16_t)(((int)(i % 97) - 48) * 16);
+        input[i] = (int16_t)(((int)(i % 256) - 128) * 16);
 
     buffer_config_t configs[BUF_COUNT];
     for (int id = 0; id < BUF_COUNT; ++id)
@@ -483,7 +507,7 @@ static void check_legacy_writer(gui_app_t *app, const char *directory, bool flac
     if (flac) {
         FLAC__StreamDecoder *decoder = FLAC__stream_decoder_new();
         assert(decoder);
-        legacy_flac_check_t check = {resample ? NULL : input, output_count, 0};
+        legacy_flac_check_t check = {resample ? NULL : input, output_count, 0, bits};
         assert(FLAC__stream_decoder_init_FILE(decoder, file, check_legacy_flac_samples,
                      NULL, check_legacy_flac_error, &check) == FLAC__STREAM_DECODER_INIT_STATUS_OK);
         CHECK(FLAC__stream_decoder_process_until_end_of_stream(decoder));
@@ -670,7 +694,7 @@ static void check_active_spill(gui_app_t *app, const char *directory, bool flac,
     if (flac) {
         FLAC__StreamDecoder *decoder = FLAC__stream_decoder_new();
         assert(decoder);
-        legacy_flac_check_t check = {input, count, 0};
+        legacy_flac_check_t check = {input, count, 0, 12};
         assert(FLAC__stream_decoder_init_FILE(decoder, file, check_legacy_flac_samples,
                      NULL, check_legacy_flac_error, &check) == FLAC__STREAM_DECODER_INIT_STATUS_OK);
         CHECK(FLAC__stream_decoder_process_until_end_of_stream(decoder));
@@ -1327,6 +1351,66 @@ static void check_physical_audio_source_loss(gui_app_t *app) {
     CHECK(!atomic_load(&s_record_producer_lost_data));
 }
 
+
+#if LIBSOXR_ENABLED
+/* Exercise the actual recording resampler (not the display resampler):
+ * irregular chunks, independent channel rates, anti-aliasing and EOF drain. */
+typedef struct { int16_t *data; size_t count, capacity; } native_resample_check_t;
+static bool collect_native_resample(writer_ctx_t *ctx, const int16_t *data,
+                                    size_t count, void *user) {
+    (void)ctx;
+    native_resample_check_t *check = user;
+    assert(check->count + count <= check->capacity);
+    memcpy(check->data + check->count, data, count * sizeof(*data));
+    check->count += count;
+    return true;
+}
+static void check_native_resample_rates(void) {
+    const size_t count = 160000;
+    int16_t *input = malloc(count * sizeof(*input));
+    int16_t *output = malloc(count * sizeof(*output));
+    int16_t *scratch = malloc(GUI_RECORD_WRITER_BLOCK_BYTES);
+    assert(input && output && scratch);
+    const double pi = acos(-1.0);
+    for (size_t i = 0; i < count; ++i)
+        input[i] = (int16_t)lround(500 * sin(2*pi*i/40.0) +
+                                  500 * sin(2*pi*17*i/40.0));
+    const float rates[] = {10000, 20000, 24000, 28000};
+    for (size_t rate = 0; rate < 4; ++rate) {
+        writer_ctx_t ctx = {.enable_resample = true, .input_sample_rate_khz = 40000,
+                            .resample_rate_khz = rates[rate], .resample_quality = 3};
+        native_resample_check_t check = {output, 0, count};
+        const size_t chunks[] = {1, 257, 4093, 65536, 31};
+        size_t used = 0, part = 0;
+        while (used < count) {
+            size_t n = chunks[part++ % 5];
+            if (n > count-used) n = count-used;
+            CHECK(gui_record_process_samples(&ctx, input+used, n, scratch,
+                                              collect_native_resample, &check));
+            used += n;
+        }
+        CHECK(gui_record_finish_resampler(&ctx, scratch, collect_native_resample, &check, true));
+        CHECK(ctx.soxr == NULL);
+        CHECK(check.count == (size_t)lround(count*rates[rate]/40000.0));
+        double pass_s = 0, pass_c = 0, alias_s = 0, alias_c = 0;
+        const double out_mhz = rates[rate]/1000.0;
+        double alias = fmod(17.0, out_mhz);
+        if (alias > out_mhz/2) alias = out_mhz-alias;
+        const size_t edge = 256;
+        for (size_t i = edge; i < check.count-edge; ++i) {
+            pass_s += output[i]*sin(2*pi*i/out_mhz);
+            pass_c += output[i]*cos(2*pi*i/out_mhz);
+            alias_s += output[i]*sin(2*pi*alias*i/out_mhz);
+            alias_c += output[i]*cos(2*pi*alias*i/out_mhz);
+        }
+        double n = check.count-2*edge;
+        CHECK(fabs(2*hypot(pass_s, pass_c)/n-500) < 3);
+        CHECK(2*hypot(alias_s, alias_c)/n < 3);
+    }
+    free(input); free(output); free(scratch);
+}
+#endif
+
 int main(void) {
     check_output_queue_sizing();
     gui_app_t *app = calloc(1, sizeof(*app));
@@ -1422,11 +1506,16 @@ int main(void) {
 #endif
     check_legacy_writer(app, directory, false, 8, false, 17, 23);
     check_legacy_writer(app, directory, false, 16, false, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
+    // Native CXADC: all 256 unsigned codes survive centering/FLAC exactly.
+    check_legacy_writer(app, directory, true, 8, false, 257, 255);
+    check_legacy_writer(app, directory, true, 8, false, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
     check_legacy_writer(app, directory, true, 12, false, 17, 23);
     check_legacy_writer(app, directory, true, 12, false, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
 #if LIBSOXR_ENABLED
     check_legacy_writer(app, directory, false, 16, true, 17, 23);
     check_legacy_writer(app, directory, false, 16, true, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
+    check_legacy_writer(app, directory, true, 8, true, 17, 23);
+    check_legacy_writer(app, directory, true, 8, true, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
     check_legacy_writer(app, directory, true, 12, true, 17, 23);
     check_legacy_writer(app, directory, true, 12, true, GUI_RECORD_WRITER_BLOCK_SAMPLES + 31, 37);
 #endif
@@ -1453,6 +1542,7 @@ int main(void) {
     check_failed_spill_enqueue(app, directory);
 #if LIBSOXR_ENABLED
     check_resampler_failure();
+    check_native_resample_rates();
 #endif
     check_capture_log_collision(app, directory);
     check_physical_audio_source_loss(app);
@@ -1466,6 +1556,17 @@ int main(void) {
     check_receiver_replaced_payload(directory, false);
     check_receiver_replaced_payload(directory, true);
     check_receiver_posix_group(directory);
+#endif
+#if defined(__APPLE__)
+    fixture_macos_active = true;
+    fixture_macos_failed = false;
+    atomic_store(&app->dropout_stop_requested, false);
+    writer_ctx_t fault_writer = {.app = app, .channel = 0};
+    gui_record_writer_failed(&fault_writer, "controlled macOS writer failure");
+    CHECK(fixture_macos_failed);
+    CHECK(atomic_load(&app->dropout_stop_requested));
+    CHECK(atomic_load(&app->dropout_stop_reason) == GUI_DROPOUT_BACKPRESSURE);
+    fixture_macos_active = false;
 #endif
     remove_path(directory, true);
     free(app);

@@ -2859,7 +2859,8 @@ int gui_cxadc_start(gui_app_t *app, int card_count, bool misrc_clockgen_mode)
     }
     for(int i=0;i<2;i++)app->settings.cxadc_tenbit_mode_card[i]=false;
     app->settings.rf_bits_a=8;app->settings.rf_bits_b=8;
-    app->settings.enable_resample_a=false;app->settings.enable_resample_b=false;
+    // Native unsigned8 is exactly representable in the existing signed12
+    // extraction pipeline; preserve the operator's per-channel writer rates.
     if(card_count==1) {
         app->settings.capture_a=true;app->settings.capture_b=false;
         app->settings.enable_audio_4ch=false;app->settings.enable_audio_2ch_12=false;app->settings.enable_audio_2ch_34=false;
