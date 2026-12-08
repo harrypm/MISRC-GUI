@@ -29,7 +29,13 @@ carries which signal, enable per-channel software resampling if desired:
 | S-VHS video, not hardware-validated in this change | 28 MSPS | 28000 |
 
 Use SoXR HQ (quality3), zero resampling gain, FLAC level8, encoder verification
-on, and four encoder threads per channel for the tested configuration. Disable
+on, and four encoder threads per channel for the tested configuration. The
+single FLAC thread setting applies to each channel (4 means about8 encoder
+threads across two channels). Click the rate box next to each resampling toggle:
+on ClockGen it cycles40(native) →28 →24 →20 →10 →40(native) MSPS. Intermediate
+choices enable software resampling; returning to native disables it. Select20
+for the verified video channel and10 for Hi-Fi. Rate clicks are blocked while
+recording/finalizing and do not change physical clocks or bit mode. Disable
 both resamplers for original-rate lossless FLAC. Stop capture before changing
 settings. The existing native 8-bit restriction remains; this does not add
 10-bit hardware support. Input settings such as VMUX and gain are independent

@@ -354,10 +354,45 @@ static void format_cxadc_hw_label(char *dst, size_t dst_len, float khz)
 static int s_cxadc_rate_pos[2] = { 0, 0 };
 static int s_cxadc_rate_total[2] = { 0, 0 };
 
+#if defined(__APPLE__)
+// Only the recording rate changes here; native ADC clocks and bit mode stay put.
+static void gui_ui_cxadc_macos_cycle_rate(gui_app_t *app, int card_idx)
+{
+    if (!app || card_idx < 0 || card_idx > 1) return;
+    if (app->is_recording || gui_record_is_finalizing()) {
+        gui_app_set_status(app, "Stop recording and wait for finalization before changing RF output rate");
+        return;
+    }
+    float native = (float)gui_cxadc_macos_rate() / 1000.0f;
+    if (!(native > 0)) return;
+    bool *enabled = card_idx ? &app->settings.enable_resample_b : &app->settings.enable_resample_a;
+    float *rate = card_idx ? &app->settings.resample_rate_b : &app->settings.resample_rate_a;
+    float current = *enabled ? *rate : native;
+    const float presets[] = {28000, 24000, 20000, 10000};
+    float next = native;
+    for (size_t i = 0; i < sizeof(presets)/sizeof(presets[0]); ++i) {
+        if (presets[i] < native - 0.5f && presets[i] < current - 0.5f) {
+            next = presets[i];
+            break;
+        }
+    }
+    *rate = next;
+    *enabled = next < native - 0.5f;
+    gui_settings_save(&app->settings);
+    char message[160];
+    snprintf(message, sizeof(message), "CH %c: %s %.6g MSPS; native input remains %.6g MSPS",
+             card_idx ? 'B' : 'A', *enabled ? "software" : "native",
+             (double)next/1000.0, (double)native/1000.0);
+    gui_app_set_status(app, message);
+    gui_ui_warn_low_rate(app, next);
+}
+#endif
+
 static void gui_ui_cxadc_cycle_rate(gui_app_t *app, int card_idx)
 {
 #if defined(__APPLE__)
-    (void)card_idx;gui_app_set_status(app,"macOS CXADC: stock 28.636363 MSPS unsigned8 only; F8 for hardware settings");return;
+    gui_ui_cxadc_macos_cycle_rate(app, card_idx);
+    return;
 #endif
     if (!app) return;
     if (card_idx < 0 || card_idx > 1) card_idx = 0;
