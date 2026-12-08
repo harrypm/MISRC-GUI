@@ -110,6 +110,11 @@ static void on_frame(void *ctx, const uint8_t *rgba, int w, int h, uint64_t end_
                      const gui_rf_decode_status_t *st)
 {
     meter_t *m = ctx;
+    {   /* RF_FRAME_LOG=<path>: one line per frame, its end time in seconds */
+        static FILE *fl = NULL; static int fl_init = 0;
+        if (!fl_init) { fl_init = 1; const char *p = getenv("RF_FRAME_LOG"); if (p) fl = fopen(p, "w"); }
+        if (fl) fprintf(fl, "%.6f\n", (double)end_sample / 20e6);
+    }
     if (m->dump_path && m->frames == m->dump_at) {
         FILE *f = fopen(m->dump_path, "wb");
         if (f) {
@@ -231,6 +236,8 @@ int main(int argc, char **argv)
     gui_rf_resampler_t *rs = svhs ? gui_rf_resampler_create_ed_beta(rate) : gui_rf_resampler_create(rate);
     gui_rf_decoder_t *dec = gui_rf_decoder_create_profile(prof);
     if (!rs || !dec) { fprintf(stderr, "create failed (rate %u)\n", rate); return 1; }
+    /* RF_FULL_FRAME=1: render Full frames (VBI + blanking), as the GUI's Frame: Full */
+    if (getenv("RF_FULL_FRAME")) gui_rf_decoder_set_frame_mode(dec, true);
 
     char cmd[2048];
     /* optional start offset (seconds of capture), argv[5] */

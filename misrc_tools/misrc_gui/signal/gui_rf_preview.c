@@ -1658,6 +1658,25 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
         if (!laserdisc && line < (3*d->p.eq_count+1)/2+1) valid[y]=false;
         if (valid[y]) burst_count++;
     }
+    /* Burst-blanked lines next to the vertical interval (PAL's 4-field
+     * Bruch sequence blanks around lines 623-6 / 310-318, so the line after
+     * the fixed exclusion and a field's last line lose their burst in some
+     * fields) still pass the lenient test above on colour-under noise and
+     * drew a rainbow row at the top and bottom of the Full frame (harrypm
+     * 2026-12-07). A line whose burst is under a quarter of the field's
+     * median is not a burst: luma only, out of the colour-lock count. */
+    if (!laserdisc && burst_count>8) {
+        double sorted[RF_MAX_LINES]; int m=0;
+        for (int y=0; y<rows; ++y) if (valid[y]) sorted[m++]=magnitudes[y];
+        qsort(sorted,(size_t)m,sizeof(double),rf_compare_double);
+        const double floor_level=sorted[m/2]*.25;
+        for (int y=0; y<rows; ++y) if (valid[y] && magnitudes[y]<floor_level) {
+            valid[y]=false; burst_count--;
+#ifdef RF_LOCK_DEBUG
+            if (getenv("RF_WEAK_BURST_LOG")) fprintf(stderr,"WEAKBURST %d %d\n",line_first+y,parity);
+#endif
+        }
+    }
     /* VHS PAL heads use 0/-90 degrees per line; NTSC heads use -90/+90.
      * Identify the actual track from burst cadence, not from an assumed first
      * playback head. The final measured line burst absorbs remaining phase. */
@@ -1961,6 +1980,12 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
     return true;
 }
 
+/* Lines from this parity's field start to the next field start, as
+ * rf_render_field counts them (PAL 312 / 313, NTSC 263 / 262). */
+static int rf_parity_lines(const gui_rf_decoder_t *d, int parity) {
+    return d->format==GUI_RF_PAL ? (parity==0 ? 312 : 313) : (parity==0 ? 263 : 262);
+}
+
 static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
                               gui_rf_frame_callback_t callback, void *context) {
     double nominal=d->p.line_us*5.0;
@@ -2027,10 +2052,39 @@ static void rf_vertical_start(gui_rf_decoder_t *d, double first_eq,
         }
         double field_lines=(start-d->field_start)/cadence_period;
         double expected=d->format==GUI_RF_PAL ? 312.5 : 262.5;
+        /* Missed verticals between two validated ones: a tape dropout across
+         * the EQ / broad train loses the boundary, and the next good vertical
+         * then lands 2-4 fields later. When that span matches whole fields
+         * (same cadence tolerance) and the parity fits the count, place the
+         * missed boundaries on the line grid - field starts sit on the H grid
+         * 312 / 313 (NTSC 263 / 262) lines apart by parity, as
+         * rf_render_field counts them; an even split puts them half a line
+         * off and their lines miss every H - and render every field. Both
+         * ends are validated verticals; nothing is predicted ahead, and a
+         * damaged vertical is never itself used as a boundary. The luma ring
+         * (~5 PAL fields) and H history (2048 lines) still hold the span.
+         * See dev/prompt_rf_pal_ntsc_lock_readme.md section 6. */
+        int gap=0; double gap_lines=0.0;
+        for (int k=2; k<=4 && !gap; ++k) {
+            double sum=0.0;
+            for (int j=0; j<k; ++j) sum+=rf_parity_lines(d,(d->field_parity+j)&1);
+            if (fabs(field_lines-sum)<cadence_tolerance && parity==((d->field_parity+k)&1)) {
+                gap=k; gap_lines=sum;
+            }
+        }
         if (fabs(field_lines-expected)<cadence_tolerance && parity!=d->field_parity) {
             d->status.last_field_parity=d->field_parity;   // published with this field's frame
             rf_render_field(d,d->field_start,d->field_parity,
                             (uint64_t)llround(start*4.0),callback,context);
+        } else if (gap) {
+            double unit=(start-d->field_start)/gap_lines, at=d->field_start;
+            for (int j=0; j<gap; ++j) {
+                int p=(d->field_parity+j)&1;
+                double next=j+1<gap ? at+rf_parity_lines(d,p)*unit : start;
+                d->status.last_field_parity=p;
+                rf_render_field(d,at,p,(uint64_t)llround(next*4.0),callback,context);
+                at=next;
+            }
         } else {
             d->ready_fields=0;
             if (fabs(field_lines-expected)>=cadence_tolerance)

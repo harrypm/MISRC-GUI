@@ -215,6 +215,49 @@ dashes / smears to the right of white objects), not "dark outlines".
   and Sony NTSC samples from the title at 17 s): "this is a good
   improvement".
 
+### 6. Gatorade frame losses - missed verticals between two good ones (UNCOMMITTED, awaiting harrypm)
+
+harrypm picked "Gatorade sync rejects" (2026-12-07).
+
+- The "~14% lost" was partly blank tape. vhs-decode's own TBC
+  (VHS-Decode-Output.tbc.json) runs to 246.1 s, but past 229.6 s its sync
+  confidence drops from 45 to 10 and the picture is snow: unrecorded tape.
+  Over the recorded span (3.2-229.6 s) vhs-decode has about 5,629 frames
+  (99.4%). main had 5,356 (94.6%).
+- Losses track tape dropouts. 120-180 s and 210-230 s (vhs-decode 10-26
+  dropouts per field) hold most of them. Meter `RF_FRAME_LOG=<file>` logs
+  frame end times.
+- Every vertical boundary classified (debug `VB` log, field length vs
+  parity), out of 10,780 normal:
+
+  | Count | Case |
+  |---|---|
+  | 85 | one field later, parity repeated |
+  | 71 | exactly two fields later, consistent parity |
+  | 26 | exactly three fields later, consistent parity |
+  | ~20 | four fields later |
+  | 13 | inconsistent |
+
+  One missed vertical costs two fields: the next good one lands two
+  fields later and was rejected for cadence.
+- Change (`rf_vertical_start`): when the next validated vertical arrives
+  2-4 fields later within the cadence tolerance, with parity consistent
+  with the count, the missed boundaries are placed on the line grid
+  (312 / 313, NTSC 263 / 262 lines by parity, as `rf_render_field` counts
+  them) and every field is rendered. Both ends are validated verticals;
+  nothing is predicted ahead.
+  - An even 312.5-line split was tried: line-map rejects rose 11 -> 74,
+    because starts half a line off miss every H.
+  - `run_damaged_vertical` and all RF Preview tests pass. It stops before
+    the next vertical, so the contract is unchanged.
+- Gatorade to 229.6 s: frames 5,356 -> 5,496 (93.3 -> 95.7% of the span),
+  cadence rejects 259 -> 155. Field-to-field shift is unchanged (sd 2.24 /
+  2.26 px). Sony and Panasonic are unchanged (no gaps). Daimler and Munday
+  are NOT yet re-checked: the L: drive was offline.
+- Left: the 85 parity repeats. A wrong half-line parity reading under a
+  dropout makes the next good vertical look like a repeat too (37 of 85
+  follow another repeat). This is not touched.
+
 ## Still open
 
 - S-VHS, Beta and MESECAM may fold the low band the same way. There are no
