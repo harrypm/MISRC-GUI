@@ -6,16 +6,48 @@ no driver, DMA, interrupt or ADC configuration changes are required.
 
 ## Build and launch
 
-Keep this checkout next to `cxadc-macos`. From the driver checkout:
+The native backend is already in upstream MISRC-GUI. The additional packaging
+and recording fixes here are based on upstream `7de8e42` (v1.2.9, 2026-12-08).
+An older official download does not acquire these fixes by installing a driver.
+
+From this GUI checkout, using the prerequisites in INSTALLATION.md:
 
 ```sh
-scripts/prepare-misrc-gui.sh ../MISRC-GUI
-scripts/launch-misrc-clockgen.sh
+scripts/build-local.sh --all
+scripts/package-macos-app.sh build-local dist/MISRC.app
+open dist/MISRC.app
 ```
 
-This is the existing local development signing workflow, not a distributed
-installer. The approved DriverKit extension and client library must already be
-available. No system-security changes are part of this integration.
+The macOS build downloads the optional cxadc-macos client at pinned public
+commit `464cf587c8399df95368ec097032fbd4810e944e`, builds it for the target
+architecture, and places it beside the executable. The client ABI headers must
+match. An existing source checkout can be supplied with `CXADC_MACOS_SOURCE_DIR`;
+its client/common sources must match that pin. The package includes corresponding
+source, license and provenance under Contents/Resources. No entire driver checkout
+is embedded. This is a user-space dependency, not an installed DriverKit extension.
+
+The CI architecture jobs use the same packager. The universal merge signs again
+with the driver-user-client entitlement and includes both client architectures.
+Local builds also sign the bare executable. Default signing is ad hoc, matching
+the existing experimental distribution workflow; notarization and installation on
+a fresh Mac under normal security settings have not been established. Including
+an entitlement does not grant unavailable Apple signing/provisioning capabilities.
+The driver identifier currently authorized is `com.example.CXADC.Driver`; changing
+that identifier requires updating the entitlement and driver together.
+
+Install and approve the cxadc-macos DriverKit extension separately, following its
+README. This package never installs a driver or changes security settings. Once
+the native driver is attached, ordinary GUI launch does not request the unrelated
+legacy USB administrator relaunch. Explicit non-CXADC device selectors retain
+that existing behavior. Permit microphone access for ClockGen audio when asked.
+No `CXADC_CLIENT_LIBRARY` or `MISRC_GUI_NO_ADMIN` override is required for this app.
+The macOS client requires macOS13 or newer; real-hardware verification is on the
+M3 Max/macOS26.7.1 only, not Intel or older macOS releases.
+
+The driver's older prepare/launch scripts remain useful development conveniences.
+They are not needed to launch this packaged app. Before this change reaches an
+official release, use a build containing these commits and avoid replacing it
+with an older download through the updater.
 
 Select **[CXADC] CXADC Clockgen**, set the recording directory to an existing
 folder on the intended mounted disk, and keep both RF output widths at 8 bits.
@@ -118,3 +150,22 @@ and STREAMINFO. Both driver stops were verified with PCI command0 restored,
 no quarantine and no reported DMA/queue overruns or recording drops. PCM and
 head-switch WAVs finalized; NORM versus Hi-Fi analog-output selection was not
 confirmed. Picture preview was not enabled in these automated writer tests.
+
+### Latest-upstream standalone app verification (2026-12-08)
+
+The v1.2.9-based app passed signature/deep verification, smoke/help checks and
+nine focused tests, including production startup routing. Pinned-source download
+and both arm64/x86_64 client compilation passed; Intel hardware and hosted
+universal CI were not tested locally. A real10-second GUI recording without
+launcher overrides produced199,360,512 video samples at20MSPS and99,680,256
+Hi-Fi samples at10MSPS (9.9680256s each). Full FLAC decoding/MD5/count checks
+passed, alongside stereo48kHz PCM and498 head-switch edges at20ms median spacing.
+Both driver stops were verified, PCI command0 restored, with no reported errors,
+overruns or recording drops. Video decoded to496 PAL fields; Hi-Fi decode passed.
+These counters do not establish sample-exact start or authoritative zero loss.
+
+The full test-suite build was attempted but stopped at the upstream
+`gui_capture_watchdog_test` linker error: duplicate `gui_app_start_capture` and
+`gui_app_stop_capture` symbols between its test and playback-audio stub. Those
+sources and that target definition are unchanged by this integration. The focused
+nine-test suite passes. No unrelated watchdog/test refactor is included.

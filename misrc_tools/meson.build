@@ -435,6 +435,8 @@ if host_system != 'android'
         args: [files('test/gui_macos_cxadc_reconnect_test.py')])
       test('gui_macos_cxadc_stream', path_test_python,
         args: [files('test/gui_macos_cxadc_stream_test.py')])
+      test('gui_macos_cxadc_launch', path_test_python,
+        args: [files('test/gui_macos_cxadc_launch_test.py')])
       test('gui_macos_cxadc_rate_ui', path_test_python,
         args: [files('test/gui_macos_cxadc_rate_ui_test.py')])
     endif

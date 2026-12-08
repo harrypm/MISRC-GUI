@@ -75,3 +75,21 @@ The local==CI contract is enforced by `python misrc_tools/test/ci_guard_tests.py
 - Linux/macOS: `build-local/misrc_gui`
 
 Run `misrc_gui --smoke-test` to verify the binary is functional (same assertion CI uses).
+
+## Native macOS CXADC app
+
+With the cxadc-macos DriverKit extension separately installed and approved,
+macOS builds include the pinned optional client library and driver-access
+entitlement. Build a standalone app with:
+
+```sh
+scripts/build-local.sh --all
+scripts/package-macos-app.sh build-local dist/MISRC.app
+open dist/MISRC.app
+```
+
+The release workflow uses the same packager. No separate library-copying or
+launcher script is required by this app. See
+[macOS CXADC recording](docs/MACOS-CXADC-RECORDING.md) for signing limitations,
+requirements, RF rates and file interpretation. These instructions describe this
+source revision; they do not retrofit older downloaded releases.
