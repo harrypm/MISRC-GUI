@@ -175,14 +175,10 @@ bool gui_mwadc_available(void) {
 //-----------------------------------------------------------------------------
 
 static void *s_lock;               // SRWLOCK (pointer-sized, zero = unlocked)
-static mwadc_device *s_dev;        // open card (kept armed between captures)
+static mwadc_device *s_dev;        // open card (only while capturing)
 static int s_dev_board = -1; // device key of s_dev: rotary switch | channel << 4
 static atomic_bool s_running;
 static atomic_bool s_audio_running;
-// When the card was last fully armed (inputs / rate / format), for the settling hint: inputs with
-// the clamp off drift for 1-2 minutes after arming. 0 = not armed.
-static atomic_uint_fast64_t s_armed_ms;
-static char s_arm_key[64];
 
 // Stream state read by the frame callback (set before mwadc_start).
 static mwadc_stream_info s_info;
@@ -216,6 +212,10 @@ static uint32_t s_line_hz;             // line-in rate (48000)
 static uint64_t s_rf_timeline, s_rf_written, s_line_written;
 static void *s_pump_lock; // SRWLOCK
 static void line_pump(gui_app_t *app);
+
+// Last FPGA temperature read (NAN = none) and when (get_time_ms), for gui_mwadc_temperature.
+static double s_temp_c = NAN;
+static uint64_t s_temp_ms;
 
 static void lock(void) { AcquireSRWLockExclusive(&s_lock); }
 static void unlock(void) { ReleaseSRWLockExclusive(&s_lock); }
@@ -513,13 +513,8 @@ static mwadc_config *build_config(const gui_app_t *app, const gui_settings_t *se
     return c;
 }
 
-static int ensure_open(gui_app_t *app, int key) {
-    if (s_dev && s_dev_board == key) return 0;
-    if (s_dev) {
-        mw.close(s_dev);
-        s_dev = NULL;
-    }
-    atomic_store(&s_armed_ms, 0); // a newly opened card is armed (and settles) from scratch
+// Lock held.
+static int open_card(gui_app_t *app, int key) {
     s_dev = mw.open(NULL, key & 15, key >> 4, -1);
     if (!s_dev) {
         char msg[200];
@@ -529,6 +524,15 @@ static int ensure_open(gui_app_t *app, int key) {
     }
     s_dev_board = key;
     return 0;
+}
+
+// Stops the stream and line-in, puts the card back to normal video use and frees it. Lock held.
+static void close_card(void) {
+    s_temp_c = NAN;
+    if (!s_dev) return;
+    mw.close(s_dev);
+    s_dev = NULL;
+    s_dev_board = -1;
 }
 
 //-----------------------------------------------------------------------------
@@ -922,16 +926,13 @@ static void reset_counters(gui_app_t *app) {
 
 static int start_blocking(gui_app_t *app, int key) {
     lock();
-    if (ensure_open(app, key) < 0) {
+    if (open_card(app, key) < 0) {
         unlock();
         return -1;
     }
     int adc_a, adc_b;
     mwadc_config *c = build_config(app, &app->settings, &adc_a, &adc_b);
-    if (!c) {
-        unlock();
-        return -1;
-    }
+    if (!c) goto fail;
     gui_app_set_status(app, "Magewell: arming the card...");
     mwadc_stream_info info;
     int r = mw.arm(s_dev, c, &info);
@@ -940,8 +941,7 @@ static int start_blocking(gui_app_t *app, int key) {
         char msg[200];
         snprintf(msg, sizeof(msg), "Magewell: %s", mw.last_error());
         gui_app_set_status(app, msg);
-        unlock();
-        return -1;
+        goto fail;
     }
     s_info = info;
     s_adc_a = adc_a;
@@ -951,16 +951,6 @@ static int start_blocking(gui_app_t *app, int key) {
     s_run_input_b = app->settings.mwadc_input_b;
     s_run_rate_hz = app->settings.mwadc_rate_hz;
     s_run_bits = app->settings.mwadc_bits;
-    {   // A different input / rate / bit depth re-locks the card: its inputs settle anew.
-        const gui_settings_t *s = &app->settings;
-        char key[64];
-        snprintf(key, sizeof(key), "%d|%d|%d|%u|%d", s_dev_board, s->mwadc_input_a, s->mwadc_input_b,
-                 (unsigned)effective_rate_of(card_of_board(s_dev_board), s), bits_of(card_of_board(s_dev_board), s));
-        if (strcmp(key, s_arm_key) != 0 || !atomic_load(&s_armed_ms)) {
-            snprintf(s_arm_key, sizeof(s_arm_key), "%s", key);
-            atomic_store(&s_armed_ms, get_time_ms());
-        }
-    }
 
     reset_counters(app);
     s_rf_timeline = s_rf_written = 0;
@@ -972,8 +962,7 @@ static int start_blocking(gui_app_t *app, int key) {
     app->capture_mode_runtime_misrc = app->user_capture_mode_misrc;
     if (bufmgr_ensure_init(&app->buffers, BUF_CAPTURE_RF) != 0) {
         gui_app_set_status(app, "Failed to initialize capture buffer");
-        unlock();
-        return -1;
+        goto fail;
     }
     bufmgr_reset(&app->buffers, BUF_CAPTURE_RF);
     atomic_store(&s_running, true);
@@ -982,8 +971,7 @@ static int start_blocking(gui_app_t *app, int key) {
         gui_app_set_status(app, "Failed to start extraction");
         atomic_store(&s_running, false);
         app->is_capturing = false;
-        unlock();
-        return -1;
+        goto fail;
     }
     if (app->display_thread && gui_display_thread_start(app->display_thread, app, &app->buffers) < 0)
         fprintf(stderr, "[MWADC] display thread failed to start (non-fatal)\n");
@@ -1000,8 +988,7 @@ static int start_blocking(gui_app_t *app, int key) {
         app->is_capturing = false;
         if (app->display_thread) gui_display_thread_stop(app->display_thread);
         gui_extract_stop();
-        unlock();
-        return -1;
+        goto fail;
     }
     // The line-in always runs (the Dual DVI has none); the GUI's audio outputs decide what gets written.
     const bool has_line_in = card_of_board(s_dev_board) != MWADC_CARD_DUAL_DVI;
@@ -1013,6 +1000,11 @@ static int start_blocking(gui_app_t *app, int key) {
              !has_line_in ? ", no line-in on this card" : atomic_load(&s_audio_running) ? ", line-in on" : ", line-in failed");
     gui_app_set_status(app, msg);
     return 0;
+
+fail: // a card that did not start goes back to normal video use
+    close_card();
+    unlock();
+    return -1;
 }
 
 // Opening and arming the card takes seconds, so it runs on a worker: the UI thread keeps drawing
@@ -1064,7 +1056,7 @@ int gui_mwadc_poll_start(gui_app_t *app) {
     return atomic_load(&s_start_rc) == 0 ? 1 : -1;
 }
 
-// Waits for a start in progress (app exit, release).
+// Waits for a start in progress (app exit).
 static void wait_start(void) {
     if (!s_start_joinable) return;
     thrd_join(s_start_thr, NULL);
@@ -1083,11 +1075,12 @@ void gui_mwadc_stop(gui_app_t *app) {
         pump_unlock();
         if (atomic_exchange(&s_audio_running, false)) mw.audio_stop(s_dev);
     }
+    close_card();
     unlock();
     if (app->display_thread) gui_display_thread_stop(app->display_thread);
     gui_extract_stop();
     atomic_store(&app->stream_synced, false);
-    gui_app_set_status(app, "Magewell capture stopped (card stays armed)");
+    gui_app_set_status(app, "Magewell capture stopped (card back to normal video use)");
 }
 
 bool gui_mwadc_is_running(void) {
@@ -1217,17 +1210,6 @@ int gui_mwadc_channel_adc(const gui_app_t *app, int ch) {
     return gui_mwadc_inputs[ib].adc;
 }
 
-int gui_mwadc_settle_seconds(void) {
-    const uint64_t t = atomic_load(&s_armed_ms);
-    if (!t) return -1;
-    const uint64_t now = get_time_ms();
-    return now > t ? (int)((now - t) / 1000u) : 0;
-}
-
-// Last FPGA temperature read (NAN = none) and when (get_time_ms), for gui_mwadc_temperature.
-static double s_temp_c = NAN;
-static uint64_t s_temp_ms;
-
 bool gui_mwadc_temperature(double *celsius) {
     if (s_load_state <= 0 || !celsius) return false;
     const uint64_t now = get_time_ms();
@@ -1246,17 +1228,7 @@ bool gui_mwadc_temperature(double *celsius) {
 void gui_mwadc_release(void) {
     if (s_load_state <= 0) return;
     wait_start();
-    if (s_app && atomic_load(&s_running)) gui_mwadc_stop(s_app);
-    lock();
-    s_temp_c = NAN;
-    if (s_dev) {
-        mw.close(s_dev); // stops, restores the card
-        s_dev = NULL;
-        s_dev_board = -1;
-    }
-    atomic_store(&s_armed_ms, 0);
-    s_arm_key[0] = 0;
-    unlock();
+    if (s_app && atomic_load(&s_running)) gui_mwadc_stop(s_app); // closes the card
 }
 
 #endif // ENABLE_MWADC

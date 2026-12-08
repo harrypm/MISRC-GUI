@@ -1413,7 +1413,7 @@ void gui_app_cleanup(gui_app_t *app) {
         gui_app_stop_capture(app);
     }
 #ifdef ENABLE_MWADC
-    // Put the Magewell card back to normal video use.
+    // A Magewell start still in progress at exit: stop it (puts the card back to normal video use).
     gui_mwadc_release();
 #endif
 #ifdef ENABLE_DDD
@@ -2094,10 +2094,6 @@ int gui_app_start_capture(gui_app_t *app) {
     }
 
     device_info_t *dev = &app->devices[app->selected_device];
-#ifdef ENABLE_MWADC
-    // Another source: give the Magewell card back to normal video use.
-    if (dev->type != DEVICE_TYPE_MWADC) gui_mwadc_release();
-#endif
 #ifdef __ANDROID__
     /* Do not carry the previous device's pending stop into a new backend. */
     atomic_store(&app->dropout_stop_reason, GUI_DROPOUT_NONE);

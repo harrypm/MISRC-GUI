@@ -1,7 +1,7 @@
 # third_party/mwadc is a mirror: do not edit it here
 
 Everything in this directory is copied from the standalone mwadc repository,
-https://github.com/JonasCz/mwadc (commit c3e0ed7 plus uncommitted changes), by that repository's
+https://github.com/JonasCz/mwadc (commit 8c26fb0), by that repository's
 `scripts/build-all.ps1`. So are the GUI's Magewell files, from its `misrc-gui/` folder:
 `misrc_tools/misrc_gui/input/gui_mwadc.c`, `gui_mwadc.h` (the capture backend) and
 `misrc_tools/misrc_gui/ui/gui_ui_mwadc.c`, `gui_ui_mwadc.h` (the settings panel and its texts).

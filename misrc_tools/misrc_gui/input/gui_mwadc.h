@@ -13,9 +13,8 @@
  * path) is loaded at run time; without it, or without a card, no device is
  * listed. Windows only.
  *
- * The card stays armed between capture stop/start (inputs with the clamp
- * off need 1-2 minutes to settle after arming); it is put back to normal
- * video use when another device starts capturing or the GUI exits.
+ * The card is armed on connect and put back to normal video use on
+ * disconnect (or when a start fails).
  */
 
 #ifndef GUI_MWADC_H
@@ -123,9 +122,6 @@ void   gui_mwadc_adc_window(int adc, int gain, int centre, double *lo, double *h
 void   gui_mwadc_effective_bits(int adc, int gain, int centre, int link_bits, double *span, double *code_bits, double *enob);
 // ADC (0..2) behind GUI channel 0 (A) / 1 (B); -1 when that channel is off.
 int    gui_mwadc_channel_adc(const gui_app_t *app, int ch);
-// Seconds since the card was last armed with its current inputs / rate (inputs with the clamp
-// off drift for 1-2 minutes after that); -1 when not armed.
-int    gui_mwadc_settle_seconds(void);
 
 // True when mwadc_ffi.dll loaded (first call tries to load it).
 bool gui_mwadc_available(void);
@@ -151,7 +147,7 @@ bool gui_mwadc_is_starting(void);
 // Per frame: 0 = still starting / nothing pending, 1 = capture started, -1 = start failed.
 int gui_mwadc_poll_start(gui_app_t *app);
 
-// Stop streaming (the card stays armed).
+// Stop streaming and put the card back to normal video use (closes it).
 void gui_mwadc_stop(gui_app_t *app);
 
 bool gui_mwadc_is_running(void);
@@ -171,11 +167,11 @@ bool gui_mwadc_line_cursor(const gui_app_t *app, uint64_t rf_byte, size_t *curso
 // -1 on error). Safe to call when not capturing (no-op).
 int gui_mwadc_apply_settings(gui_app_t *app);
 
-// Put the card back to normal video use and close it (app exit, other device).
+// App exit: waits for a start in progress, then stops (gui_mwadc_stop) if capturing.
 void gui_mwadc_release(void);
 
 // FPGA core temperature (degrees C) of the open card, read at most once a second (UI thread).
-// False while no card is open (before the first capture, after gui_mwadc_release).
+// False while no card is open (not capturing).
 bool gui_mwadc_temperature(double *celsius);
 
 #endif // ENABLE_MWADC
