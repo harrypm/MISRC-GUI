@@ -499,7 +499,7 @@ static void render_mwadc_levels(gui_app_t *app)
         gui_mwadc_effective_bits(adc, g, c, gui_mwadc_link_bits(app), &span, &code_bits, &enob);
 
         const int o = gui_mwadc_offset_of(app, adc);
-        snprintf(off_lbl[ch], sizeof(off_lbl[ch]), "2. Offset - CH %c (ADC%d)", cn, adc);
+        snprintf(off_lbl[ch], sizeof(off_lbl[ch]), "2. Digital offset - CH %c (ADC%d)", cn, adc);
         snprintf(off_val[ch], sizeof(off_val[ch]), "%+.2f", o / 4.0);
         snprintf(off_ro[ch], sizeof(off_ro[ch]), "Output shows ADC codes %.0f..%.0f", lo, hi);
         snprintf(gain_lbl[ch], sizeof(gain_lbl[ch]), "3. Digital gain - CH %c (ADC%d)", cn, adc);

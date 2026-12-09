@@ -10,7 +10,7 @@ Similar in function to [cxadc](https://github.com/happycube/cxadc-linux3), but o
 **Features:**
 
 * 160 MSPS on one channel
-* 100 MSPS on three channels (clock-sync-locked to each other)
+* 100 MSPS (120MSPS 8-bit) on three channels (clock-sync-locked to each other)
 * Somewhere around 8-9 bits of effective resolution (theoretically 10 bits, limited by the card's noise floor and introduced DC offset)
 * software programmable anti-alias / low-pass filter, 10/16/27/41+ Mhz
 * software programmable (limited) analog gain, attenuation only

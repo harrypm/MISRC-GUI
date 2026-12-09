@@ -3,7 +3,7 @@ members = ["core", "cli", "ffi"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
