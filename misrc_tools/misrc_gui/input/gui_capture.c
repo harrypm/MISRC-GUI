@@ -45,6 +45,9 @@
 #include "../signal/gui_cvbs.h"
 #include "../signal/gui_demod.h"
 #include "../signal/gui_testgen.h"
+#ifdef ENABLE_MWADC
+#include "gui_mwadc.h"
+#endif
 #ifdef ENABLE_RTLSDR
 #include "gui_rtlsdr.h"
 #ifdef __ANDROID__
@@ -1409,6 +1412,10 @@ void gui_app_cleanup(gui_app_t *app) {
     if (app->is_capturing) {
         gui_app_stop_capture(app);
     }
+#ifdef ENABLE_MWADC
+    // A Magewell start still in progress at exit: stop it (puts the card back to normal video use).
+    gui_mwadc_release();
+#endif
 #ifdef ENABLE_DDD
     // Safety net: ensure the DdD Clockgen Lite ALSA audio device is always
     // closed on app exit, even if capture was already stopped (the normal
@@ -1704,6 +1711,33 @@ void gui_app_enumerate_devices(gui_app_t *app) {
             dst->type = DEVICE_TYPE_RTLSDR;
             dst->index = rtls[i].index;
             dst->rtlsdr_blog_v4 = rtls[i].blog_v4;
+            app->device_count++;
+        }
+    }
+#endif
+
+    // Magewell Pro Capture raw-ADC cards (only when mwadc_ffi.dll is present).
+#ifdef ENABLE_MWADC
+    {
+        mwadc_gui_device_t mws[4];
+        int mw_count = gui_mwadc_enumerate(mws, 4);
+        for (int i = 0; i < mw_count && app->device_count < MAX_DEVICES; i++) {
+            device_info_t *dst = &app->devices[app->device_count];
+            snprintf(dst->name, sizeof(dst->name), "[Magewell] %s", mws[i].name);
+            snprintf(dst->serial, sizeof(dst->serial), "%s", mws[i].serial);
+            dst->type = DEVICE_TYPE_MWADC;
+            dst->index = mws[i].board;
+            app->device_count++;
+        }
+        // A Magewell card is on the PCI bus but the SDK runtime is missing: list it with board -1;
+        // selecting it or starting a capture shows the install dialog (gui_mwadc_show_sdk_missing).
+        if (gui_mwadc_sdk_missing() && app->device_count < MAX_DEVICES) {
+            device_info_t *dst = &app->devices[app->device_count];
+            snprintf(dst->name, sizeof(dst->name), "[Magewell] %s: MWCaptureRT not installed",
+                     gui_mwadc_missing_card());
+            snprintf(dst->serial, sizeof(dst->serial), "MWADC_NOSDK");
+            dst->type = DEVICE_TYPE_MWADC;
+            dst->index = -1;
             app->device_count++;
         }
     }
@@ -2020,6 +2054,9 @@ int gui_app_start_capture(gui_app_t *app) {
     if (!app || gui_playback_is_starting(app)) {
         return -1;
     }
+#ifdef ENABLE_MWADC
+    if (gui_mwadc_is_starting()) return 0; // the card is still connecting
+#endif
 #ifdef __ANDROID__
     if (gui_net_capture_controls_locked(app)) return -1;
 #endif
@@ -2206,6 +2243,17 @@ int gui_app_start_capture(gui_app_t *app) {
             proc_set_priority(PROC_PRIORITY_NORMAL);
         }
         return fx3_rc;
+    }
+#endif
+
+#ifdef ENABLE_MWADC
+    // Magewell raw ADC: two of the card's ADCs -> channels A/B.
+    if (dev->type == DEVICE_TYPE_MWADC) {
+        proc_set_priority(PROC_PRIORITY_ABOVE);
+        // The card arms on a worker; gui_app_poll_capture_start() finishes the start.
+        int mw_rc = gui_mwadc_start(app, dev->index);
+        if (mw_rc != 0) proc_set_priority(PROC_PRIORITY_NORMAL);
+        return mw_rc;
     }
 #endif
 
@@ -2693,6 +2741,29 @@ windows_mf_open_hid:
 
 void gui_app_poll_capture_start(gui_app_t *app) {
     if (!app) return;
+#ifdef ENABLE_MWADC
+    {
+        int mw = gui_mwadc_poll_start(app);
+        if (mw > 0) {
+            app->capture_start_time = gui_runtime_time();
+            app->reconnect_pending = false;
+            app->reconnect_attempts = 0;
+            {
+                time_t t = time(NULL);
+                struct tm tmv;
+                localtime_s(&tmv, &t);
+                snprintf(app->capture_timestamp, sizeof(app->capture_timestamp), "%04d.%02d.%02d_%02d.%02d.%02d",
+                         (tmv.tm_year + 1900), (tmv.tm_mon + 1), (tmv.tm_mday),
+                         (tmv.tm_hour), (tmv.tm_min), (tmv.tm_sec));
+            }
+            gui_capture_hold_power_assertions();
+            // Line-in -> BUF_CAPTURE_AUDIO: the monitor/meters/WAV thread, as for DdD Clockgen.
+            if (gui_mwadc_line_audio_running()) (void)gui_audio_start(app, &app->buffers);
+        } else if (mw < 0) {
+            proc_set_priority(PROC_PRIORITY_NORMAL);
+        }
+    }
+#endif
 #ifdef __ANDROID__
     android_poll_capture_transition(app);
 #endif
@@ -3137,6 +3208,15 @@ static void gui_app_stop_capture_impl(gui_app_t *app) {
 #ifdef ENABLE_FX3
     if (dev->type == DEVICE_TYPE_FX3) {
         gui_fx3_stop(app);
+        gui_app_clear_display(app);
+        return;
+    }
+#endif
+#ifdef ENABLE_MWADC
+    if (dev->type == DEVICE_TYPE_MWADC) {
+        gui_mwadc_stop(app);
+        // Line-in stopped above; the audio thread drains the ring and closes the WAVs (no-op if not started).
+        gui_audio_stop(app);
         gui_app_clear_display(app);
         return;
     }

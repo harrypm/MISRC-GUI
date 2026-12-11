@@ -1,0 +1,200 @@
+# Builds the Windows x86_64 zip (the command-line tools and the C API, not MISRC-GUI) and
+# fetches Magewell's runtime installer MWCaptureRT.exe, on demand only (Actions tab >
+# "Build" > "Run workflow"); see docs/ci.md for the cache and the release options.
+#
+# The work is done by the same scripts as a local build (scripts/package.ps1,
+# scripts/publish-release.sh); this file only restores/saves the caches, fetches
+# MWCaptureRT.exe and hands the files on.
+
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Run the unit tests (cargo test)
+        type: boolean
+        default: true
+      publish:
+        description: What to do with the files
+        type: choice
+        options:
+          - artifacts only
+          - draft release
+          - release
+        default: artifacts only
+
+permissions:
+  contents: read
+
+env:
+  # Magewell Capture SDK: its installer (Inno Setup) carries MWCaptureRT.exe
+  MW_SDK_VERSION: 3.3.1.1596
+  MW_SDK_SHA256: b463ee004050c05f06bd2a0ba0b906c2ca4d5d4d65f57d4e9da57e00b2096c5a
+  # innoextract unpacks the SDK installer without running it
+  INNOEXTRACT_URL: https://github.com/dscharrer/innoextract/releases/download/1.9/innoextract-1.9-windows.zip
+  INNOEXTRACT_SHA256: 6989342c9b026a00a72a38f23b62a8e6a22cc5de69805cf47d68ac2fec993065
+
+jobs:
+  setup:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: plan
+        run: |
+          set -euo pipefail
+          v="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "mwadc") | .version')"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version $v" >> "$GITHUB_STEP_SUMMARY"
+
+      # Fail before building anything if the release can't be made.
+      - if: inputs.publish != 'artifacts only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh --check
+
+  build:
+    name: windows-x86_64
+    needs: setup
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # signed build provenance for the files (actions/attest): the OIDC token for the
+      # Sigstore certificate, storing the attestation, and the artifact storage record
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@v5
+
+      # --- MWCaptureRT.exe -------------------------------------------------------------
+      # Extracted once per SDK version (the download is ~110 MB), then kept in the cache.
+      - name: Cache MWCaptureRT.exe
+        id: mwrt-cache
+        uses: actions/cache@v5
+        with:
+          path: build/mwcapturert
+          key: mwcapturert-${{ env.MW_SDK_VERSION }}-${{ env.MW_SDK_SHA256 }}
+
+      - name: Fetch MWCaptureRT.exe
+        if: steps.mwrt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          function Get-Verified($url, $sha, $file) {
+              Invoke-WebRequest -Uri $url -OutFile $file
+              $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLower()
+              if ($got -ne $sha) { throw "$url`: SHA-256 $got, expected $sha" }
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP 'mwsdk'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          Get-Verified $env:INNOEXTRACT_URL $env:INNOEXTRACT_SHA256 "$tmp\innoextract.zip"
+          Expand-Archive "$tmp\innoextract.zip" "$tmp\innoextract"
+
+          $sdkUrl = "https://www.magewell.com/files/sdk/Magewell_Capture_SDK_Windows_$($env:MW_SDK_VERSION).zip"
+          Get-Verified $sdkUrl $env:MW_SDK_SHA256 "$tmp\sdk.zip"
+          Expand-Archive "$tmp\sdk.zip" "$tmp\sdk"
+          $installer = @(Get-ChildItem "$tmp\sdk" -Recurse -File -Filter 'MWCaptureSDK.exe')
+          if ($installer.Count -ne 1) { throw "expected one MWCaptureSDK.exe in the SDK zip, found $($installer.Count)" }
+
+          # only the runtime and its redistribution licence (both in app\Runtime\)
+          & "$tmp\innoextract\innoextract.exe" --include MWCaptureRT.exe --include RedistLicense.rtf `
+              --output-dir "$tmp\unpacked" $installer[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "innoextract failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force -Path build/mwcapturert | Out-Null
+          foreach ($pair in @(@('MWCaptureRT.exe', 'MWCaptureRT.exe'), @('RedistLicense.rtf', 'MWCaptureRT-RedistLicense.rtf'))) {
+              $src = "$tmp\unpacked\app\Runtime\$($pair[0])"
+              if (-not (Test-Path -LiteralPath $src)) {
+                  & "$tmp\innoextract\innoextract.exe" --list $installer[0].FullName | Select-String -Pattern 'Runtime'
+                  throw "no app\Runtime\$($pair[0]) in the SDK installer"
+              }
+              Copy-Item -LiteralPath $src -Destination "build/mwcapturert/$($pair[1])"
+          }
+          Get-Item build/mwcapturert/MWCaptureRT.exe | Format-List Name, Length, VersionInfo
+
+      # --- mwadc -----------------------------------------------------------------------
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build and package
+        shell: pwsh
+        run: scripts/package.ps1 -SkipTests:$('${{ inputs.run_tests }}' -ne 'true')
+
+      # --- Result ----------------------------------------------------------------------
+      # SLSA build provenance for each file, checked with
+      #   gh attestation verify <file> --repo <owner>/<repo>
+      # For MWCaptureRT.exe and its licence it only proves this workflow took them from
+      # Magewell's SDK download (whose hash is checked above), not that Magewell signed them.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            build/package/mwadc-${{ needs.setup.outputs.version }}-windows-x86_64.zip
+            build/mwcapturert/MWCaptureRT.exe
+            build/mwcapturert/MWCaptureRT-RedistLicense.rtf
+
+      # Each file is its own artifact, not a zip of it (archive: false: the download is the
+      # file itself, the artifact is named after it).
+      - name: Upload zip
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/package/mwadc-${{ needs.setup.outputs.version }}-windows-x86_64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload MWCaptureRT.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/mwcapturert/MWCaptureRT.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload MWCaptureRT's licence
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/mwcapturert/MWCaptureRT-RedistLicense.rtf
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release
+    needs: [setup, build]
+    if: inputs.publish != 'artifacts only'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      # skip-decompress: every artifact is a single file (archive: false), saved under its own
+      # name; without it the action unpacks the one that is itself a zip (the mwadc zip).
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/files
+          merge-multiple: true
+          skip-decompress: true
+
+      # publish-release.sh looks for the files directly in the folder; make sure none ended up
+      # in a sub-folder named after its artifact
+      - name: Flatten the downloads
+        run: |
+          find "$RUNNER_TEMP/files" -mindepth 2 -type f \( -name '*.zip' -o -name '*.exe' -o -name '*.rtf' \) \
+            -exec mv -t "$RUNNER_TEMP/files" {} +
+          ls -l "$RUNNER_TEMP/files"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          scripts/publish-release.sh $([[ "$PUBLISH" == 'draft release' ]] && echo --draft) "$RUNNER_TEMP/files" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

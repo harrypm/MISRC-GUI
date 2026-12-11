@@ -88,6 +88,11 @@ void gui_extract_init_record_rbs(gui_app_t *app);
 // Check if recording is enabled and get FLAC mode
 bool gui_extract_is_recording(bool *use_flac);
 
+/* BUF_CAPTURE_RF byte positions (bytes_written) where a bounded recording starts and, after
+ * gui_extract_request_record_stop, ends. False when the recording is not bounded / not stopping. */
+bool gui_extract_record_start_byte(uint64_t *byte);
+bool gui_extract_record_stop_byte(uint64_t *byte);
+
 // Update clip counts and peak values from extracted samples
 // Processes sample buffers and updates app's atomic counters
 void gui_extract_update_stats(gui_app_t *app, const int16_t *buf_a,
