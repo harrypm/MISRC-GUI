@@ -162,9 +162,9 @@ bool gui_mwadc_line_audio_running(void);
 // cursor can be ahead of the audio ring's tail by up to a frame: that audio is still to come.
 bool gui_mwadc_line_cursor(const gui_app_t *app, uint64_t rf_byte, size_t *cursor);
 
-// Re-apply the settings. Anti-alias and all levels apply live; input or
-// rate changes need a capture restart (returns 1 then, 0 when applied,
-// -1 on error). Safe to call when not capturing (no-op).
+// Re-apply the settings while capturing: the anti-alias filter, input offset and all levels
+// apply live; inputs and rate keep their running values until the next start. 0 when applied
+// (or not capturing), -1 on error.
 int gui_mwadc_apply_settings(gui_app_t *app);
 
 // App exit: waits for a start in progress, then stops (gui_mwadc_stop) if capturing.

@@ -106,7 +106,7 @@ to `dist\` only: MISRC-GUI's build makes `mwadc_ffi.dll`, never the tools.
 
 This repository is developed here and copied into MISRC-GUI, where these files are never edited: everything as
 `third_party/mwadc`, except `misrc-gui/`, which holds the GUI's own Magewell files (`input/gui_mwadc.c/.h`, the
-capture backend; `ui/gui_ui_mwadc.c/.h`, the settings panel with all its texts) and goes to `misrc_tools/misrc_gui/`.
+capture backend; `ui/gui_ui_mwadc.c/.h`, the Magewell settings dialog with all its texts) and goes to `misrc_tools/misrc_gui/`.
 The `ENABLE_MWADC` hooks in other GUI files and the meson options stay MISRC-GUI's. With a MISRC-GUI checkout next to
 this one:
 
@@ -130,7 +130,7 @@ Working on the GUI side:
 - MSYS2 UCRT64 needs meson, fftw, flac, soxr, opus and openh264; the other dependencies go to `.deps/install`.
   With gcc 16, hsdaoh needs `-DCMAKE_C_FLAGS="-mpclmul -msse4.1"`.
 - The relink fails while `misrc_gui.exe` runs from `.deps/build-gui` (exe and DLL locked): close it first.
-- Unattended test, from `.deps/build-gui`: `misrc_gui.exe --config cfg.json --select-device "board 0" --auto-record 3`
+- Unattended test, from `.deps/build-gui`: `misrc_gui.exe --config cfg.json --select-device "00 Pro Capture" --auto-record 3`
   (the config needs a valid `output_path`). Decode the 40 MSPS FLACs with ffmpeg; Python's soundfile cannot read them.
 - Repository files use LF line endings; Python text-mode writes on Windows turn them into CRLF.
 

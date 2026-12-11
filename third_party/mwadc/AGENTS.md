@@ -4,7 +4,7 @@ Everything in this directory is copied from the standalone mwadc repository,
 https://github.com/JonasCz/mwadc, by that repository's
 `scripts/build-all.ps1`. So are the GUI's Magewell files, from its `misrc-gui/` folder:
 `misrc_tools/misrc_gui/input/gui_mwadc.c`, `gui_mwadc.h` (the capture backend) and
-`misrc_tools/misrc_gui/ui/gui_ui_mwadc.c`, `gui_ui_mwadc.h` (the settings panel and its texts).
+`misrc_tools/misrc_gui/ui/gui_ui_mwadc.c`, `gui_ui_mwadc.h` (the settings dialog and its texts).
 
 **Coding agents and contributors:** make changes to these files in https://github.com/JonasCz/mwadc,
 then run its `scripts/build-all.ps1` to bring them here. The script refuses to copy over a file

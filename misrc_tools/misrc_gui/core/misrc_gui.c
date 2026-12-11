@@ -253,7 +253,7 @@ static void print_usage(const char *program_name) {
             "           popup cannot stall the run. Progress is logged with\n"
             "           [AUTO] prefixes on stderr.\n"
 #ifdef ENABLE_MWADC
-            "mwadc_* config keys preload the Magewell settings rows (levels:\n"
+            "mwadc_* config keys preload the Magewell settings dialog (levels:\n"
             "           mwadc_afe_gain, mwadc_offset0..2, mwadc_gain0..2).\n"
 #endif
             "\n"

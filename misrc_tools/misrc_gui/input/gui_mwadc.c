@@ -317,7 +317,16 @@ int gui_mwadc_enumerate(mwadc_gui_device_t *devices, int max_devices) {
         d->board = key;
         d->card = card;
         d->sdk_index = info[i].index;
-        snprintf(d->name, sizeof(d->name), "%s (board %X)", info[i].name, info[i].board);
+        // Named as Windows lists the card: its device number (rotary switch), then the product;
+        // a Dual DVI's channels as "NN-0" / "NN-1" (mwadc's name for the second ends in " Ch 1").
+        char product[64];
+        snprintf(product, sizeof(product), "%s", info[i].name);
+        char *ch_suffix = strstr(product, " Ch ");
+        if (ch_suffix) *ch_suffix = 0;
+        if (card == MWADC_CARD_DUAL_DVI)
+            snprintf(d->name, sizeof(d->name), "%02X-%u %s", info[i].board, (unsigned)info[i].channel, product);
+        else
+            snprintf(d->name, sizeof(d->name), "%02X %s", info[i].board, product);
         // Both channels of a dual card may report the card's serial: keep their settings apart.
         if (info[i].channel)
             snprintf(d->serial, sizeof(d->serial), "MWADC_%.20s_CH%u", info[i].serial, (unsigned)info[i].channel);
@@ -1093,20 +1102,15 @@ bool gui_mwadc_line_audio_running(void) {
 
 int gui_mwadc_apply_settings(gui_app_t *app) {
     if (!atomic_load(&s_running) || !s_dev) return 0;
-    // The front end (filter, levels) changes live; inputs and rate only at the next start.
-    // Build the update with the running inputs and rate, so a pending input / rate change never
-    // blocks level changes meanwhile.
+    // The front end (filter, levels) changes live; inputs and rate only at the next start (the
+    // settings dialog disables them while capturing). Build the update with the running inputs
+    // and rate, so a changed one never blocks the live update.
     static gui_settings_t live;
     live = app->settings;
     live.mwadc_input_a = s_run_input_a;
     live.mwadc_input_b = s_run_input_b;
     live.mwadc_rate_hz = s_run_rate_hz;
     live.mwadc_bits = s_run_bits;
-    const unsigned card = card_of_board(s_dev_board);
-    const bool pending = app->settings.mwadc_input_a != s_run_input_a ||
-                         app->settings.mwadc_input_b != s_run_input_b ||
-                         effective_rate_of(card, &app->settings) != effective_rate_of(card, &live) ||
-                         bits_of(card, &app->settings) != bits_of(card, &live);
     lock();
     int adc_a, adc_b;
     mwadc_config *c = build_config(app, &live, &adc_a, &adc_b);
@@ -1114,7 +1118,7 @@ int gui_mwadc_apply_settings(gui_app_t *app) {
         unlock();
         return -1;
     }
-    int rc = pending ? 1 : 0;
+    int rc = 0;
     mwadc_stream_info info;
     if (mw.arm(s_dev, c, &info) < 0) {
         fprintf(stderr, "[MWADC] live update: %s\n", mw.last_error());
@@ -1125,7 +1129,6 @@ int gui_mwadc_apply_settings(gui_app_t *app) {
     mw.config_free(c);
     unlock();
     if (rc < 0) gui_app_set_status(app, "Magewell: live update failed (see log)");
-    else if (rc == 1) gui_app_set_status(app, "Magewell: new input / rate applies when capture restarts");
     return rc;
 }
 

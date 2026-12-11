@@ -3908,6 +3908,12 @@ static void render_settings_panel(gui_app_t *app) {
     // DdD/FX3 are single-channel and single-card CXADC has no RF-B source.
     // In both cases RF-B controls are disabled (grayed out).
     bool settings_b_disabled = settings_ddd_mode || settings_fx3_mode || (settings_cxadc_mode && !settings_cxadc_has_channel_b);
+#ifdef ENABLE_MWADC
+    // Magewell: RF B only exists with a channel B input (Magewell settings dialog).
+    const bool settings_mwadc_mode = gui_ui_selected_device_is_mwadc(app);
+    const bool settings_mwadc_b_off = settings_mwadc_mode && !gui_ui_mwadc_channel_b_on(app);
+    settings_b_disabled = settings_b_disabled || settings_mwadc_b_off;
+#endif
     // CH-B settings controls (bits/tags/resample) are editable only when
     // channel B is both available and enabled for capture.
     bool settings_b_controls_disabled = settings_b_disabled || !app->settings.capture_b;
@@ -4316,11 +4322,6 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                         }
                     }
 #endif // ENABLE_RTLSDR
-#ifdef ENABLE_MWADC
-                    if (gui_ui_selected_device_is_mwadc(app)) {
-                        gui_ui_mwadc_render_settings(app);
-                    }
-#endif
                     CLAY_TEXT(CLAY_STRING("Capture:"),
                         CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
 
@@ -4372,18 +4373,19 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                                                  app->settings.rtlsdr_hifi_rf_tag, true);
                         }
                     } else {
-                        // Magewell: RF A/B can only be captured with an input selected above.
-                        const bool mw_dev = gui_ui_selected_device_is_mwadc(app);
-                        const bool mw_a_na = mw_dev && !gui_ui_mwadc_channel_has_input(app, 0);
-                        const bool mw_b_na = mw_dev && !gui_ui_mwadc_channel_has_input(app, 1);
+#ifdef ENABLE_MWADC
+                        const bool mw_b_na = settings_mwadc_b_off;
+#else
+                        const bool mw_b_na = false;
+#endif
                         CLAY(CLAY_ID("ToggleRowCaptureA"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }, .childGap = 10 } }) {
-                            const bool a_on = app->settings.capture_a && !mw_a_na;
-                            Color cap_a_toggle_bg = mw_a_na ? ui_disabled_color(COLOR_BUTTON) : (a_on ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
-                            Color cap_a_fg = mw_a_na ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
+                            const bool a_on = app->settings.capture_a;
+                            Color cap_a_toggle_bg = a_on ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON;
+                            Color cap_a_fg = COLOR_TEXT;
                             CLAY(CLAY_ID("ToggleCaptureA"), { .layout = { .sizing = { CLAY_SIZING_FIXED(80), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(cap_a_toggle_bg), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
-                                CLAY_TEXT(mw_a_na ? CLAY_STRING("N/A") : a_on ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
+                                CLAY_TEXT(a_on ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
                             }
-                            CLAY_TEXT(mw_a_na ? CLAY_STRING("RF A - select an input above first") : CLAY_STRING("RF A"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
+                            CLAY_TEXT(CLAY_STRING("RF A"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_a_fg) }));
 
                             // RF bit depth selector (moved up into Capture segment)
                             CLAY(CLAY_ID("CaptureRowSpacerA"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
@@ -4403,7 +4405,10 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                                 CLAY_TEXT(mw_b_na ? CLAY_STRING("N/A") : app->settings.capture_b ? CLAY_STRING("ON") : CLAY_STRING("OFF"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(cap_b_toggle_fg) }));
                             }
                             Color rf_b_label_fg = b_off_ui ? ui_disabled_color(COLOR_TEXT) : COLOR_TEXT;
-                            CLAY_TEXT(mw_b_na ? CLAY_STRING("RF B - select an input above first") : CLAY_STRING("RF B"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(rf_b_label_fg) }));
+                            CLAY_TEXT(CLAY_STRING("RF B"), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(rf_b_label_fg) }));
+#ifdef ENABLE_MWADC
+                            if (mw_b_na) gui_ui_mwadc_render_settings_link(0, "Enable this in ", " first");
+#endif
 
                             CLAY(CLAY_ID("CaptureRowSpacerB"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
                             snprintf(settings_rf_bits_b_display, sizeof(settings_rf_bits_b_display), "%s-bit", rf_bits_label(app->settings.rf_bits_b));
@@ -4574,6 +4579,15 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                             CLAY(CLAY_ID("ResampleRateABox"), { .layout = { .sizing = { CLAY_SIZING_FIXED(110), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(rate_bg), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
                                 CLAY_TEXT(make_string(settings_resample_a_display), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(rate_fg) }));
                             }
+#ifdef ENABLE_MWADC
+                            // Magewell: resampling goes below the card's rate, set in the dialog.
+                            if (settings_mwadc_mode && app->settings.enable_resample_a) {
+                                char mw_from[48], mw_rate[24];
+                                format_msps_label(mw_rate, sizeof(mw_rate), gui_ui_mwadc_rate_khz(app));
+                                snprintf(mw_from, sizeof(mw_from), "from %s in ", mw_rate);
+                                gui_ui_mwadc_render_settings_link(1, mw_from, NULL);
+                            }
+#endif
                         }
                     }
 
@@ -4643,6 +4657,14 @@ CLAY(CLAY_ID("SettingsOutputPath"), {
                             CLAY(CLAY_ID("ResampleRateBBox"), { .layout = { .sizing = { CLAY_SIZING_FIXED(110), CLAY_SIZING_FIXED(28) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }, .backgroundColor = to_clay_color(rate_bg), .cornerRadius = CLAY_CORNER_RADIUS(4) }) {
                                 CLAY_TEXT(make_string(settings_resample_b_display), CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(rate_fg) }));
                             }
+#ifdef ENABLE_MWADC
+                            if (settings_mwadc_mode && !settings_b_controls_disabled && app->settings.enable_resample_b) {
+                                char mw_from[48], mw_rate[24];
+                                format_msps_label(mw_rate, sizeof(mw_rate), gui_ui_mwadc_rate_khz(app));
+                                snprintf(mw_from, sizeof(mw_from), "from %s in ", mw_rate);
+                                gui_ui_mwadc_render_settings_link(2, mw_from, NULL);
+                            }
+#endif
                         }
                     }
 
@@ -6776,10 +6798,12 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
                                !mwadc_mode &&
                                !gui_net_is_client(app);
     Color mode_bg = mode_misrc ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON;
-    if (!mode_change_allowed) {
+    // Magewell: the button opens the settings dialog (usable while capturing and recording).
+    const bool mode_button_enabled = mode_change_allowed || (mwadc_mode && !gui_net_is_client(app));
+    if (!mode_button_enabled) {
         mode_bg = ui_disabled_color(mode_bg);
     }
-    Color mode_fg = mode_change_allowed ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT);
+    Color mode_fg = mode_button_enabled ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT);
 
     // Choose the most spacious toolbar profile whose minimum single-row
     // requirement fits the current width. The device dropdown is the row's
@@ -6950,7 +6974,8 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
             gui_ui_selected_device_is_sdr(app),
             gui_ui_selected_device_is_test_gen(app));
     if (mwadc_mode) {
-        mode_label = chosen_tier >= GUI_UI_TOOLBAR_TIER_VERY_NARROW ? "Magewell" : "Mode: Magewell";
+        mode_label = chosen_tier >= GUI_UI_TOOLBAR_TIER_TINY ? "MW..."
+                   : chosen_tier > GUI_UI_TOOLBAR_TIER_FULL ? "Magewell..." : "Magewell settings...";
     }
     int mode_toggle_width = gui_ui_measure_button_width(app,
                                                         mode_label,
@@ -10145,6 +10170,10 @@ void gui_render_layout(gui_app_t *app) {
     // Settings panel overlay (if open)
     render_settings_panel(app);
     render_monitor_folder_picker(app);
+#ifdef ENABLE_MWADC
+    // Magewell settings dialog (if open), over the settings panel.
+    gui_ui_mwadc_render_dialog(app);
+#endif
 
     // Record-limit popup overlay (if open)
     if (!gui_ui_selected_device_is_playback(app)) {
@@ -10386,7 +10415,7 @@ void gui_handle_interactions(gui_app_t *app) {
         s_record_limit_timecode_edit = false;
     }
 #ifdef ENABLE_MWADC
-    gui_ui_mwadc_drag_tick(app);
+    gui_ui_mwadc_tick(app);
 #endif
     if (!IsMouseButtonDown(MOUSE_LEFT_BUTTON)) {
         s_playback_scrub_active = false;
@@ -10695,6 +10724,14 @@ void gui_handle_interactions(gui_app_t *app) {
         }
     }
     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+#ifdef ENABLE_MWADC
+        // Magewell settings dialog (modal while open) and its links in the capture settings.
+        if (gui_ui_mwadc_handle_click(app)) {
+            gui_ui_clear_text_edit();
+            gui_ui_set_click_consumed();
+            return;
+        }
+#endif
         if(s_monitor_folder_open&&(app->settings.net_mode==GUI_NET_MODE_MONITOR_CLIENT)){
             if(gui_ui_is_text_field_active(UI_TEXT_FIELD_MONITOR_SERVER_BROWSER_PATH) &&
                !Clay_PointerOver(CLAY_ID("RemoteBrowseCurrent")) &&
@@ -11595,7 +11632,9 @@ void gui_handle_interactions(gui_app_t *app) {
                 gui_app_set_status(app, "RTL-SDR: I/Q is fixed (CH1 = I, CH2 = Q); MISRC/HSDAOH mode not applicable");
 #ifdef ENABLE_MWADC
             } else if (gui_ui_selected_device_is_mwadc(app)) {
-                gui_app_set_status(app, "Magewell backend selected; MISRC/HSDAOH mode not applicable (CH A/B are set in Settings)");
+                // Magewell: the button opens the card's settings dialog.
+                gui_ui_clear_text_edit();
+                gui_ui_mwadc_open_dialog();
 #endif
             } else if (gui_net_is_client(app)) {
                 gui_app_set_status(app, "Client mode mirrors server capture mode; change mode on server");
@@ -11906,8 +11945,24 @@ void gui_handle_interactions(gui_app_t *app) {
             bool settings_fx3_mode = false;
 #endif
             bool settings_b_disabled = settings_ddd_mode || settings_fx3_mode || (settings_cxadc_mode && !settings_cxadc_has_channel_b);
+#ifdef ENABLE_MWADC
+            const bool settings_mwadc_mode = gui_ui_selected_device_is_mwadc(app);
+            const bool settings_mwadc_b_off = settings_mwadc_mode && !gui_ui_mwadc_channel_b_on(app);
+            settings_b_disabled = settings_b_disabled || settings_mwadc_b_off;
+#else
+            const bool settings_mwadc_mode = false;
+            const bool settings_mwadc_b_off = false;
+#endif
             bool settings_b_controls_disabled = settings_b_disabled || !app->settings.capture_b;
             float settings_non_cxadc_base_rate_a_khz = 40000.0f;
+            float settings_non_cxadc_base_rate_b_khz = 40000.0f;
+#ifdef ENABLE_MWADC
+            // Magewell: the card's sample rate (resampling only goes below it).
+            if (settings_mwadc_mode) {
+                settings_non_cxadc_base_rate_a_khz = gui_ui_mwadc_rate_khz(app);
+                settings_non_cxadc_base_rate_b_khz = settings_non_cxadc_base_rate_a_khz;
+            }
+#endif
 #ifdef ENABLE_DDD
             if (settings_ddd_v1_mode) {
                 settings_non_cxadc_base_rate_a_khz =
@@ -11917,7 +11972,7 @@ void gui_handle_interactions(gui_app_t *app) {
             float settings_base_rate_a_khz = settings_cxadc_mode
                 ? gui_ui_cxadc_hw_rate_khz(app, 0)
                 : settings_non_cxadc_base_rate_a_khz;
-            float settings_base_rate_b_khz = settings_cxadc_mode ? gui_ui_cxadc_hw_rate_khz(app, settings_cxadc_has_channel_b ? 1 : 0) : 40000.0f;
+            float settings_base_rate_b_khz = settings_cxadc_mode ? gui_ui_cxadc_hw_rate_khz(app, settings_cxadc_has_channel_b ? 1 : 0) : settings_non_cxadc_base_rate_b_khz;
             if (Clay_PointerOver(CLAY_ID("SettingsBackdrop")) || Clay_PointerOver(CLAY_ID("SettingsCloseButton"))) {
                 app->settings_panel_open = false;
                 gui_ui_clear_text_edit();
@@ -11940,10 +11995,7 @@ void gui_handle_interactions(gui_app_t *app) {
                 return;
             }
 #endif
-            const bool mw_dev_click = gui_ui_selected_device_is_mwadc(app);
-            const bool mw_a_na_click = mw_dev_click && !gui_ui_mwadc_channel_has_input(app, 0);
-            const bool mw_b_na_click = mw_dev_click && !gui_ui_mwadc_channel_has_input(app, 1);
-            if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureA")) && !mw_a_na_click) {
+            if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureA"))) {
                 app->settings.capture_a = !app->settings.capture_a;
                 gui_settings_save(&app->settings);
                 if (!gui_ui_text_field_can_edit(app, s_active_text_field)) {
@@ -11951,8 +12003,8 @@ void gui_handle_interactions(gui_app_t *app) {
                 }
             }
             if (!hifi_rf_record && Clay_PointerOver(CLAY_ID("ToggleCaptureB"))) {
-                if (mw_b_na_click) {
-                    gui_app_set_status(app, "Select a channel B input in the Magewell settings first");
+                if (settings_mwadc_b_off) {
+                    gui_app_set_status(app, "Enable channel B in the Magewell settings first");
                 } else if (settings_b_disabled) {
                     if (settings_ddd_mode) {
                         gui_app_set_status(app, "DdD is single-channel; channel B has no signal source");
@@ -12127,6 +12179,13 @@ void gui_handle_interactions(gui_app_t *app) {
                 {
                     if (settings_cxadc_mode) {
                         gui_ui_cxadc_cycle_rate(app, 0);
+#ifdef ENABLE_MWADC
+                    } else if (settings_mwadc_mode) {
+                        // Magewell: only rates below the card's sample rate.
+                        app->settings.resample_rate_a = gui_ui_mwadc_next_resample_khz(app, app->settings.resample_rate_a);
+                        gui_settings_save(&app->settings);
+                        gui_ui_warn_low_rate(app, app->settings.resample_rate_a);
+#endif
                     } else {
                         app->settings.resample_rate_a = cycle_resample_khz(app->settings.resample_rate_a, settings_base_rate_a_khz);
                         gui_settings_save(&app->settings);
@@ -12142,6 +12201,8 @@ void gui_handle_interactions(gui_app_t *app) {
                         gui_app_set_status(app, "FX3ADC is single-channel; channel B resample not applicable");
                     } else if (settings_cxadc_mode) {
                         gui_app_set_status(app, "Single-card CXADC has no RF channel B source");
+                    } else if (settings_mwadc_b_off) {
+                        gui_app_set_status(app, "Enable channel B in the Magewell settings first");
                     } else if (!app->settings.capture_b) {
                         gui_app_set_status(app, "Enable RF channel B to edit CH B resample settings");
                     }
@@ -12162,6 +12223,8 @@ void gui_handle_interactions(gui_app_t *app) {
                         gui_app_set_status(app, "FX3ADC is single-channel; channel B resample not applicable");
                     } else if (settings_cxadc_mode) {
                         gui_app_set_status(app, "Single-card CXADC has no RF channel B source");
+                    } else if (settings_mwadc_b_off) {
+                        gui_app_set_status(app, "Enable channel B in the Magewell settings first");
                     } else if (!app->settings.capture_b) {
                         gui_app_set_status(app, "Enable RF channel B to edit CH B resample settings");
                     }
@@ -12169,6 +12232,12 @@ void gui_handle_interactions(gui_app_t *app) {
                     if (settings_cxadc_mode) {
                         int bcard = settings_cxadc_has_channel_b ? 1 : 0;
                         gui_ui_cxadc_cycle_rate(app, bcard);
+#ifdef ENABLE_MWADC
+                    } else if (settings_mwadc_mode) {
+                        app->settings.resample_rate_b = gui_ui_mwadc_next_resample_khz(app, app->settings.resample_rate_b);
+                        gui_settings_save(&app->settings);
+                        gui_ui_warn_low_rate(app, app->settings.resample_rate_b);
+#endif
                     } else {
                         app->settings.resample_rate_b = cycle_resample_khz(app->settings.resample_rate_b, settings_base_rate_b_khz);
                         gui_settings_save(&app->settings);
@@ -12177,12 +12246,6 @@ void gui_handle_interactions(gui_app_t *app) {
                 }
             }
 
-#ifdef ENABLE_MWADC
-            if (gui_ui_selected_device_is_mwadc(app) && gui_ui_mwadc_handle_click(app)) {
-                gui_ui_set_click_consumed();
-                return;
-            }
-#endif
             // SDR controls (shown for any SDR backend; today only RTL-SDR).
 #ifdef ENABLE_RTLSDR
             if (gui_ui_selected_device_is_sdr(app)) {
