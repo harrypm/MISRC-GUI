@@ -676,10 +676,8 @@ void gui_ui_mwadc_render_dialog(gui_app_t *app)
         }) {
             CLAY(CLAY_ID("MwadcColumns"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .layoutDirection = two_col ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM, .childGap = two_col ? 24 : 6 } }) {
                 CLAY(CLAY_ID("MwadcColLeft"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .layoutDirection = CLAY_TOP_TO_BOTTOM, .childGap = 6 } }) {
-                    render_mwadc_group("INPUTS");
-                    if (locked)
-                        CLAY_TEXT(CLAY_STRING("Disconnect to change the inputs or the sample rate. The other settings apply live."),
-                                  CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_METER_YELLOW) }));
+                    render_mwadc_group(locked ? "INPUTS (disconnect to change the inputs or the sample rate; the other settings apply live)"
+                                              : "INPUTS");
                     render_mwadc_dropdown_row(MW_ROW_IN_A, in_a, open == MW_ROW_IN_A, locked, "Channel A",
                                               "ADC0 (Y, CVBS, S-Y) has 10 bits; ADC1/ADC2 have 9.");
                     render_mwadc_dropdown_row(MW_ROW_IN_B, in_b, open == MW_ROW_IN_B, locked, "Channel B",
