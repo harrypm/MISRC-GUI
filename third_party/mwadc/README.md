@@ -33,6 +33,18 @@ Theoretically possible, maybe, but definitely won't work yet:
 * USB capture devices with analog in from Magewell: the driver of the newer ones works quite similarly to the PCIE ones
 * Other USB, thunderbolt ADV78xx or 74xx devices from BlackMagic, Avermedia: these chips all theoretically support raw ADC mode, but whether the driver might expose access to these features is unknown.
 
+**Input amplification and filtering**:
+
+Amplification is probably needed. Most usual amplifiers used for vhs-decode will probably work. I used a OPA657, modified as per [this guide](https://github.com/tandersn/cxadc-hw-mod/wiki/OPA657-Amp-board-modification), but with 10uF and 1k resistors, which so far works well for VHS and DV RF capture.
+
+
+An external low-pass filter is also useful, as the internal one introduces extra noise. The "7th LC filter" modules on AliExpress are decent:
+
+<img src="docs/images/7th-lc-filter.avif" width="256"></img>
+
+I use a 10Mhz one for VHS (capture at 40Msps), for other uses the 30Mhz one (and capture at 80Msps, then resample to e.g. 40Msps for SVHS) would likely be a good option.
+
+
 **How it works:**
 
 
