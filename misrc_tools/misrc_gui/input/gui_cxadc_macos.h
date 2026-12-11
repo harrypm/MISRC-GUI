@@ -6,6 +6,7 @@
 #include <stdbool.h>
 struct gui_app;
 int gui_cxadc_macos_detect(void);
+bool gui_cxadc_macos_driver_available(void);
 bool gui_cxadc_macos_clockgen_available(void);
 uint32_t gui_cxadc_macos_rate(void);
 void gui_cxadc_macos_profile(bool clockgen);

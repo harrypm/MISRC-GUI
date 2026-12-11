@@ -173,6 +173,12 @@ else
   meson compile -C "$BUILD_PATH" misrc_gui
 fi
 
+if [[ "$(uname -s)" == Darwin ]]; then
+  "$SCRIPT_DIR/build-cxadc-client-macos.sh" "$BUILD_PATH/libcxadc-client.dylib"
+  codesign --force --sign - --timestamp=none --entitlements \
+    "$REPO_ROOT/assets/macos/CXADC.entitlements" "$BUILD_PATH/misrc_gui"
+fi
+
 log "Smoke test"
 "$BUILD_PATH/misrc_gui" --smoke-test
 

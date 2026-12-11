@@ -73,6 +73,17 @@ static bool load_api(void) {
     if(audio_api && (audio_api->abi_version!=1 || audio_api->struct_bytes!=sizeof(*audio_api)))audio_api=NULL;
     return true;
 }
+/* Read-only startup probe: an installed DriverKit client does not need root.
+ * Do not open the device, alter ADC state, or probe ClockGen here. */
+bool gui_cxadc_macos_driver_available(void) {
+    if (!load_api()) return false;
+    cxadc_client_device found[MAX_NATIVE_DEVICES];
+    size_t count = 0;
+    if (api->enumerate(found, MAX_NATIVE_DEVICES, &count)) return false;
+    for (size_t i = 0; i < count && i < MAX_NATIVE_DEVICES; ++i)
+        if (found[i].driver_attached) return true;
+    return false;
+}
 int gui_cxadc_macos_detect(void) {
     if(atomic_load(&active))return device_count;
     if(!load_api())return 0;

@@ -711,9 +711,25 @@ static bool gui_build_elevated_command(int argc, char **argv, char *out, size_t 
     return true;
 }
 
+/* Preserve legacy USB-device elevation when explicitly selecting that backend. */
+static bool gui_macos_native_driver_launch(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--select-device") == 0 && i + 1 < argc) {
+            const char *selector = argv[i + 1];
+            bool cxadc = false;
+            for (const char *p = selector; *p; ++p)
+                if (strncasecmp(p, "CXADC", 5) == 0) { cxadc = true; break; }
+            if (!cxadc) return false;
+        }
+    }
+    return gui_cxadc_macos_driver_available();
+}
+
 static int gui_macos_relaunch_as_admin_if_needed(int argc, char **argv)
 {
-    if (getenv("MISRC_GUI_NO_ADMIN") || geteuid() == 0) {
+    if (getenv("MISRC_GUI_NO_ADMIN") || geteuid() == 0 ||
+        gui_macos_native_driver_launch(argc, argv)) {
         return 0;
     }
 
