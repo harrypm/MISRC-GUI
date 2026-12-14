@@ -1115,16 +1115,31 @@ jobs:
             /usr/local/Homebrew/Library/Taps/hashicorp/homebrew-tap; do
             rm -rf "$tap_dir"
           done
+          # 2026-12-14 (macos-15-intel): the image no longer ships meson, so
+          # `brew install meson` pulls brew's python@3.15, whose link step
+          # fails on python.org's /usr/local/bin/idle3.15 already in the image
+          # ("The `brew link` step did not complete successfully"). On a failed
+          # install, relink brew's python@3.x kegs over those files and retry
+          # once. The "files were overwritten during the brew link step"
+          # warning that follows is expected.
+          brew_install() {
+            if ! brew install "$1"; then
+              for keg in $(brew list --formula | grep '^python@3\.'); do
+                brew link --overwrite "$keg" || true
+              done
+              brew install "$1"
+            fi
+          }
           for formula in cmake fftw flac libusb libuvc meson nasm ninja pkgconf libsoxr opus; do
             if ! brew list --versions "$formula" >/dev/null 2>&1; then
-              brew install "$formula"
+              brew_install "$formula"
             fi
           done
           if ! brew list --versions openh264 >/dev/null 2>&1; then
-            brew install openh264
+            brew_install openh264
           fi
           if ! brew list --versions ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
+            brew_install ffmpeg
           fi
 
       - name: Build and stage architecture app bundle
