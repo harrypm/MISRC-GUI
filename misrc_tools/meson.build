@@ -682,7 +682,8 @@ if raylib_dep.found()
   # Magewell raw-ADC backend (run-time loaded mwadc_ffi.dll)
   if mwadc_enabled
     if host_system == 'windows'
-      sources_gui += ['misrc_gui/input/gui_mwadc.c', 'misrc_gui/ui/gui_ui_mwadc.c']
+      sources_gui += ['misrc_gui/input/gui_mwadc.c', 'misrc_gui/ui/gui_ui_mwadc.c',
+                      'misrc_gui/input/gui_mwadc_bundle.c']
     else
       sources_gui += ['misrc_gui/input/gui_mwadc_posix.c', 'misrc_gui/ui/gui_ui_mwadc.c']
     endif
@@ -898,6 +899,22 @@ if raylib_dep.found()
   if host_system == 'windows' or host_system == 'cygwin'
     windows_mod = import('windows')
     gui_win_resources = windows_mod.compile_resources('misrc_gui/assets/misrc_gui.rc')
+    # -Dmwadc_dll=<path>: bundle a prebuilt mwadc_ffi.dll inside the exe (the
+    # release stays a single MISRC.exe; gui_mwadc_bundle.c extracts it).
+    mwadc_dll = get_option('mwadc_dll')
+    if mwadc_enabled and mwadc_dll != ''
+      if not fs.is_file(mwadc_dll)
+        error('-Dmwadc_dll: no such file: ' + mwadc_dll)
+      endif
+      mwadc_rc_conf = configuration_data()
+      mwadc_rc_conf.set('MWADC_DLL', mwadc_dll.replace('\\', '/'))
+      mwadc_rc = configure_file(input: 'misrc_gui/assets/mwadc_bundle.rc.in',
+                                output: 'mwadc_bundle.rc',
+                                configuration: mwadc_rc_conf)
+      gui_win_resources += windows_mod.compile_resources(mwadc_rc, depend_files: [mwadc_dll])
+      gui_cflags += ['-DMWADC_BUNDLED_DLL=1']
+      message('Bundling ' + mwadc_dll + ' inside the GUI executable')
+    endif
   endif
 
   # Headless CLI capture mode: compile misrc_capture.c into the GUI binary

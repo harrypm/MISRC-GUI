@@ -154,6 +154,29 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
         if snippet not in workflow_text:
             return fail(f"Workflow is missing macOS conditional brew install snippet: {snippet}")
     return 0
+def check_windows_mwadc_bundle_policy(workflow_path: Path) -> int:
+    """Both Windows jobs bundle the prebuilt Magewell driver DLL inside MISRC.exe.
+
+    The release stays one MISRC.exe (the in-app updater installs the first file
+    of the zip, older installed updaters included), so mwadc_ffi.dll travels as a
+    resource (meson -Dmwadc_dll). It comes from the harrypm/MISRC-ci-cache release
+    for the third_party/mwadc tree (mwadc-cache.yml), sha256-checked, and the x86_64
+    smoke test must load it (MISRC_SMOKE_REQUIRE_MWADC=1). 2026-12-14.
+    """
+    text = read_text(workflow_path)
+    required_counts = [
+        ("- name: Fetch prebuilt mwadc_ffi.dll (MISRC-ci-cache)", 2),
+        ("https://github.com/harrypm/MISRC-ci-cache/releases/download/$tag", 2),
+        ("$tag = \"mwadc-ffi-$($tree.Substring(0, 12))\"", 2),
+        ("-Dmwadc_dll=\"$(cygpath -m \"$PWD/.mwadc/mwadc_ffi.dll\")\"", 2),
+        ("grep -q 'mwadc_api_version' mwadc_ffi.objdump.txt", 2),
+        ("MISRC_SMOKE_REQUIRE_MWADC=1 ./dist/MISRC.exe --smoke-test", 1),
+    ]
+    for snippet, count in required_counts:
+        found = text.count(snippet)
+        if found != count:
+            return fail(f"Windows mwadc bundle: expected {count}x {snippet!r}, found {found}")
+    return 0
 def check_msys2_toolchain_policy(workflow_path: Path) -> int:
     """MSYS2 toolchain policy for the Windows CI jobs.
 
@@ -3169,6 +3192,7 @@ def main() -> int:
         ("shell script Git executable modes", lambda: check_shell_script_git_modes(repo_root)),
         ("actions runtime policy", lambda: check_actions_runtime_policy(workflow_path)),
         ("macOS brew install policy", lambda: check_macos_brew_install_policy(workflow_path)),
+        ("Windows mwadc_ffi.dll bundle policy", lambda: check_windows_mwadc_bundle_policy(workflow_path)),
         ("workflow FFT dependency policy", lambda: check_workflow_fft_dependency_policy(workflow_path)),
         ("MSYS2 toolchain policy", lambda: check_msys2_toolchain_policy(workflow_path)),
         ("libc direct-include contract", lambda: check_libc_direct_include_contract(repo_root)),

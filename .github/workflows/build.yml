@@ -677,6 +677,39 @@ jobs:
           VERSION="$(misrc_tools/ci-resolve-version.sh)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Fetch prebuilt mwadc_ffi.dll (MISRC-ci-cache)
+        # The Magewell driver DLL is bundled inside MISRC.exe (meson
+        # -Dmwadc_dll). It comes prebuilt from the harrypm/MISRC-ci-cache release
+        # for this third_party/mwadc tree (mwadc-cache.yml publishes it), so
+        # this job needs no Rust toolchain or crates.io fetch. A tree with no
+        # published build yet falls back to building it here (slow; run
+        # mwadc-cache.yml after an mwadc sync).
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tree = (git rev-parse HEAD:third_party/mwadc).Trim()
+          $tag = "mwadc-ffi-$($tree.Substring(0, 12))"
+          $asset = "mwadc_ffi-windows-x86_64.dll"
+          $base = "https://github.com/harrypm/MISRC-ci-cache/releases/download/$tag"
+          New-Item -ItemType Directory -Force .mwadc | Out-Null
+          $dll = ".mwadc/mwadc_ffi.dll"
+          $fetched = $true
+          try {
+            Invoke-WebRequest "$base/$asset" -OutFile $dll
+            Invoke-WebRequest "$base/$asset.sha256" -OutFile "$dll.sha256"
+          } catch {
+            $fetched = $false
+            Write-Host "::warning::No prebuilt $asset in MISRC-ci-cache release $tag; building it with cargo. Run the 'Rebuild mwadc_ffi.dll CI cache' workflow to publish it."
+          }
+          if ($fetched) {
+            $expected = ((Get-Content "$dll.sha256" -Raw).Trim() -split '\s+')[0].ToLower()
+            $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+            if ($expected -ne $actual) { throw "mwadc_ffi.dll sha256 mismatch: expected $expected, got $actual" }
+            Write-Host "Using prebuilt $asset from $tag ($((Get-Item $dll).Length) bytes)"
+          } else {
+            & scripts/build-mwadc-ffi.ps1 -Arch x86_64 -Out $dll
+          }
+
       - name: Build and package EXE
         shell: msys2 {0}
         env:
@@ -758,7 +791,7 @@ jobs:
           DEPS_PREFIX="$DEPS_PREFIX" bash scripts/build-rtlsdr.sh
           pkg-config --modversion fftw3f
           pkg-config --modversion libavcodec libavutil libswscale
-          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled
+          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled -Dmwadc_dll="$(cygpath -m "$PWD/.mwadc/mwadc_ffi.dll")"
           meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test
           meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity
 
@@ -784,7 +817,16 @@ jobs:
           }
 
           assert_no_nonsystem_dlls "dist/MISRC.exe"
-          ./dist/MISRC.exe --smoke-test
+          # Bundled Magewell driver: exports the C API, and links no VC++
+          # runtime DLL (static CRT; it is loaded from MISRC.exe's extract dir).
+          objdump -p .mwadc/mwadc_ffi.dll > mwadc_ffi.objdump.txt
+          grep -q 'mwadc_api_version' mwadc_ffi.objdump.txt
+          if grep -Eiq 'DLL Name: (VCRUNTIME|MSVCP)' mwadc_ffi.objdump.txt; then
+            echo "mwadc_ffi.dll needs the VC++ runtime (build without +crt-static?)" >&2
+            exit 1
+          fi
+          # The smoke test extracts and loads the bundled DLL and checks its API.
+          MISRC_SMOKE_REQUIRE_MWADC=1 ./dist/MISRC.exe --smoke-test
           set +e
           "$BUILD_DIR/misrc_capture.exe" -h > capture_help.txt 2>&1
           RC_CAPTURE=$?
@@ -918,6 +960,39 @@ jobs:
           VERSION="$(misrc_tools/ci-resolve-version.sh)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Fetch prebuilt mwadc_ffi.dll (MISRC-ci-cache)
+        # The Magewell driver DLL is bundled inside MISRC.exe (meson
+        # -Dmwadc_dll). It comes prebuilt from the harrypm/MISRC-ci-cache release
+        # for this third_party/mwadc tree (mwadc-cache.yml publishes it), so
+        # this job needs no Rust toolchain or crates.io fetch. A tree with no
+        # published build yet falls back to building it here (slow; run
+        # mwadc-cache.yml after an mwadc sync).
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tree = (git rev-parse HEAD:third_party/mwadc).Trim()
+          $tag = "mwadc-ffi-$($tree.Substring(0, 12))"
+          $asset = "mwadc_ffi-windows-arm64.dll"
+          $base = "https://github.com/harrypm/MISRC-ci-cache/releases/download/$tag"
+          New-Item -ItemType Directory -Force .mwadc | Out-Null
+          $dll = ".mwadc/mwadc_ffi.dll"
+          $fetched = $true
+          try {
+            Invoke-WebRequest "$base/$asset" -OutFile $dll
+            Invoke-WebRequest "$base/$asset.sha256" -OutFile "$dll.sha256"
+          } catch {
+            $fetched = $false
+            Write-Host "::warning::No prebuilt $asset in MISRC-ci-cache release $tag; building it with cargo. Run the 'Rebuild mwadc_ffi.dll CI cache' workflow to publish it."
+          }
+          if ($fetched) {
+            $expected = ((Get-Content "$dll.sha256" -Raw).Trim() -split '\s+')[0].ToLower()
+            $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+            if ($expected -ne $actual) { throw "mwadc_ffi.dll sha256 mismatch: expected $expected, got $actual" }
+            Write-Host "Using prebuilt $asset from $tag ($((Get-Item $dll).Length) bytes)"
+          } else {
+            & scripts/build-mwadc-ffi.ps1 -Arch arm64 -Out $dll
+          }
+
       - name: Build and package EXE (ARM64)
         shell: msys2 {0}
         env:
@@ -999,7 +1074,7 @@ jobs:
           DEPS_PREFIX="$DEPS_PREFIX" bash scripts/build-rtlsdr.sh
           pkg-config --modversion fftw3f
           pkg-config --modversion libavcodec libavutil libswscale
-          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled
+          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled -Dmwadc_dll="$(cygpath -m "$PWD/.mwadc/mwadc_ffi.dll")"
           meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test
           meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity
 
@@ -1026,6 +1101,14 @@ jobs:
           }
 
           assert_no_nonsystem_dlls "dist/MISRC.exe"
+          # Bundled Magewell driver: exports the C API, and links no VC++
+          # runtime DLL (static CRT; it is loaded from MISRC.exe's extract dir).
+          objdump -p .mwadc/mwadc_ffi.dll > mwadc_ffi.objdump.txt
+          grep -q 'mwadc_api_version' mwadc_ffi.objdump.txt
+          if grep -Eiq 'DLL Name: (VCRUNTIME|MSVCP)' mwadc_ffi.objdump.txt; then
+            echo "mwadc_ffi.dll needs the VC++ runtime (build without +crt-static?)" >&2
+            exit 1
+          fi
           # Windows ARM64 binaries cannot be executed on windows-2022 x64 runners.
           # Post-build CI guard tests still run (binary introspection only, no exec):
           # assert no stale hsdaoh DLL dependency (static link expected) + FX3 symbols.

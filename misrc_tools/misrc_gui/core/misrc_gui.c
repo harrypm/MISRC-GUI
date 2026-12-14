@@ -57,6 +57,9 @@
 #include "../visualization/gui_oscilloscope.h"   // --wave
 #include "../input/gui_capture.h"
 #include "../input/gui_device_sim.h"   // --simulate-device
+#if defined(_WIN32) && defined(ENABLE_MWADC)
+#include "../input/gui_mwadc_bundle.h"  // mwadc_ffi.dll inside MISRC.exe
+#endif
 #ifdef ENABLE_MWADC
 #include "../input/gui_mwadc.h"
 #include "../ui/gui_ui_mwadc.h"
@@ -1924,7 +1927,13 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (smoke_test) {
+#if defined(_WIN32) && defined(ENABLE_MWADC)
+        // The bundled Magewell driver DLL extracts, loads and has the
+        // expected API (CI sets MISRC_SMOKE_REQUIRE_MWADC=1).
+        return gui_mwadc_bundle_smoke_test();
+#else
         return 0;
+#endif
     }
     if (update_cli_mode != GUI_UPDATE_CLI_NONE || update_cli_mode_error) {
         // Headless update mode: fully windowless, before settings/elevation.
@@ -2224,6 +2233,11 @@ int main(int argc, char **argv) {
 #endif
 
     // Enumerate available devices
+#if defined(_WIN32) && defined(ENABLE_MWADC)
+    // Load the mwadc_ffi.dll carried inside MISRC.exe before the first
+    // enumeration asks for it by name (input/gui_mwadc_bundle.h).
+    (void)gui_mwadc_bundle_preload();
+#endif
     gui_app_enumerate_devices(&app);
     {
         int hs_idx = gui_find_first_device_of_type(&app, DEVICE_TYPE_HSDAOH);

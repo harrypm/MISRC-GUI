@@ -1,0 +1,86 @@
+name: Rebuild mwadc_ffi.dll CI cache
+
+# Maintenance workflow: builds mwadc_ffi.dll (the Magewell raw-ADC driver,
+# third_party/mwadc) for Windows x86_64 and arm64 with scripts/build-mwadc-ffi.ps1
+# and publishes it to the harrypm/MISRC-ci-cache release
+# mwadc-ffi-<first 12 of the git tree hash of third_party/mwadc>, which the
+# Windows jobs of build.yml download and bundle inside MISRC.exe instead of
+# building it with cargo on every run. Run it from the Actions tab after an mwadc
+# sync (a new tree hash); until then build.yml falls back to building it.
+#
+# Upload: with the CI_CACHE_PAT repo secret (fine-grained PAT, Contents: read+write
+# on harrypm/MISRC-ci-cache) the publish job uploads the release itself. Without it
+# the DLLs stay as this run's artifact (mwadc-ffi-dll) and are published with
+# `gh release upload` from a machine logged in to the cache repo.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build mwadc_ffi.dll (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2022
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = "mwadc_ffi-windows-${{ matrix.arch }}.dll"
+          & scripts/build-mwadc-ffi.ps1 -Arch ${{ matrix.arch }} -Out "out/$asset"
+          $hash = (Get-FileHash "out/$asset" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -NoNewline -Path "out/$asset.sha256" -Value "$hash  $asset`n"
+          Get-Content "out/$asset.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mwadc-ffi-dll-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish to MISRC-ci-cache
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: mwadc-ffi-dll-*
+          merge-multiple: true
+          path: out
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.CI_CACHE_PAT }}
+        run: |
+          set -eux
+          TREE="$(git rev-parse HEAD:third_party/mwadc)"
+          TAG="mwadc-ffi-${TREE:0:12}"
+          ls -l out
+          (cd out && sha256sum -c ./*.sha256)
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::notice::CI_CACHE_PAT is not set: publish the mwadc-ffi-dll-* artifacts of this run to harrypm/MISRC-ci-cache release ${TAG} by hand."
+            exit 0
+          fi
+          gh release view "$TAG" --repo harrypm/MISRC-ci-cache >/dev/null 2>&1 ||
+            gh release create "$TAG" --repo harrypm/MISRC-ci-cache --title "mwadc_ffi.dll ${TREE:0:12}" \
+              --notes "Prebuilt mwadc_ffi.dll (Windows x86_64 / arm64, MSVC, static CRT) for third_party/mwadc tree ${TREE} of harrypm/MISRC-GUI."
+          gh release upload "$TAG" --repo harrypm/MISRC-ci-cache --clobber out/*

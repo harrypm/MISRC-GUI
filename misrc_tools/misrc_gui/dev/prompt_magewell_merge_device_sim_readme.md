@@ -82,6 +82,37 @@ never ahead of the RF. Windows builds refuse the flag (they load the real DLL).
 Not checked here: the dialog by hand (level sliders, links, inputs per card) — that is what
 the flag is for; Windows with a real card.
 
+## mwadc_ffi.dll in the Windows release (2026-12-14)
+
+Request (harrypm): "just pre-compile and cache and bundle the dll"; "MISRC-Cache repo
+should have already been built at this point to cut down on build times and external
+calls dependencys wise".
+
+The first CI runs after the merge built the backend on Windows but had no cargo, so no
+`mwadc_ffi.dll` shipped: the Magewell device could never appear in a release.
+
+- **Prebuilt, cached:** `.github/workflows/mwadc-cache.yml` (manual) builds the DLL on
+  windows-2022 (x86_64) and windows-11-arm (arm64) with `scripts/build-mwadc-ffi.ps1`
+  (Rust MSVC, `+crt-static`: no VC++ runtime) and publishes it to the
+  `harrypm/MISRC-ci-cache` release `mwadc-ffi-<first 12 of git rev-parse HEAD:third_party/mwadc>`
+  (`mwadc_ffi-windows-<arch>.dll` + `.sha256`). No CI_CACHE_PAT secret exists in this repo,
+  so the run's artifacts are published with a local `gh release upload`. The tree hash
+  in the tag means a new mwadc sync can never pick up a stale DLL: run the workflow
+  after each sync.
+- **Consumed:** both Windows jobs of build.yml download it (sha256-checked) before
+  building; only a tree with no published DLL falls back to cargo (warning annotation).
+- **Bundled inside MISRC.exe, not next to it:** the in-app updater installs the *first
+  file* of the release zip, so a second file in the zip could be installed as MISRC.exe
+  by any updater already in the field. meson `-Dmwadc_dll=<path>` embeds the DLL as an
+  RCDATA resource; `input/gui_mwadc_bundle.c` extracts it on first launch to
+  `%LOCALAPPDATA%\MISRC-GUI\mwadc\<content hash>\mwadc_ffi.dll` (temp file + rename) and
+  preloads it, so the mirrored `gui_mwadc.c`'s `LoadLibraryW(L"mwadc_ffi.dll")` gets that
+  module. A `mwadc_ffi.dll` next to the exe (developer builds) takes precedence.
+- **Checked in CI:** the DLL exports `mwadc_api_version` and imports no VCRUNTIME/MSVCP;
+  the x86_64 job's `MISRC_SMOKE_REQUIRE_MWADC=1 MISRC.exe --smoke-test` extracts, loads
+  and checks the API version (the arm64 job has no smoke run). Static guard
+  "Windows mwadc_ffi.dll bundle policy" keeps both jobs wired.
+
 ## For the mwadc upstream (not edited here)
 
 1. With the SDK runtime missing, `gui_mwadc_enumerate` logs
