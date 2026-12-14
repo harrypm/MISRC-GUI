@@ -94,6 +94,10 @@ GUI autoload trigger flag.**
       - `band=fm|air|2m|marine|70cm|pmr`, `gain=auto|<dB 0..60>`, `agc=on|off`, `rate=0.25M|1.024M|1.2M|1.536M|2.0M|2.048M|2.4M`.
     - Logs `[AUTO] --radio`, `[AUTO] --radio settings: ...` and `[AUTO] Radio panel: ...`. [2026-11-27]
 - Radio panel SDR Band dropdown + MHz frequency box: no new flag (the SDR frequency is the `rtlsdr_freq_hz` config key; the mode is `demod_mode`). RTL-SDR stock layout (CH1 single Radio on the first RTL-SDR capture): `--rtl-layout on|off`. [2026-11-27]
+- CXADC sidebar Gain: stepper and 6dB: toggle (per channel, under DC:): config keys
+  `cxadc_level_a|b` (0..31, -1 = leave the driver's value) and `cxadc_sixdb_a|b`
+  (0/1 or true/false, -1 = leave). Written to the cards at capture start; logs
+  `[CXADC] card N gain: level=X sixdb=Y`. [2026-12-10]
 - Player-mode name hints (automatic, no control; off switch for tests):
   - Flag: `--name-hints on|off` (default on; logs `[AUTO] --name-hints` and `[AUTO] name hint: channel X -> ...` when applied). [2026-11-26]
 - View rename (2026-11-26): "Demod" is now "Radio" (`--panel-view ...radio`); the old name `demod` still parses.

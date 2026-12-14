@@ -476,6 +476,10 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     settings->rf_bits_b = 16;
     settings->cxadc_tenbit_mode_card[0] = false;
     settings->cxadc_tenbit_mode_card[1] = false;
+    settings->cxadc_level_card[0] = -1;
+    settings->cxadc_level_card[1] = -1;
+    settings->cxadc_sixdb_card[0] = -1;
+    settings->cxadc_sixdb_card[1] = -1;
     
     // Individual channel filenames
     for (int i = 0; i < 4; i++) {
@@ -697,6 +701,10 @@ void gui_settings_save(const gui_settings_t *settings) {
     fprintf(f, "  \"rf_bits_b\": %u,\n", (unsigned)settings->rf_bits_b);
     fprintf(f, "  \"cxadc_tenbit_mode_a\": %s,\n", settings->cxadc_tenbit_mode_card[0] ? "true" : "false");
     fprintf(f, "  \"cxadc_tenbit_mode_b\": %s,\n", settings->cxadc_tenbit_mode_card[1] ? "true" : "false");
+    fprintf(f, "  \"cxadc_level_a\": %d,\n", settings->cxadc_level_card[0]);
+    fprintf(f, "  \"cxadc_level_b\": %d,\n", settings->cxadc_level_card[1]);
+    fprintf(f, "  \"cxadc_sixdb_a\": %d,\n", settings->cxadc_sixdb_card[0]);
+    fprintf(f, "  \"cxadc_sixdb_b\": %d,\n", settings->cxadc_sixdb_card[1]);
     gui_settings_write_string(f, "rf_tag_a", settings->rf_channel_tags[0], true);
     gui_settings_write_string(f, "rf_tag_b", settings->rf_channel_tags[1], true);
     gui_settings_write_string(f, "output_filename_a", settings->output_filename_a, true);
@@ -1246,6 +1254,23 @@ void gui_settings_load(gui_settings_t *settings) {
     if (!cxadc_mode_legacy_loaded) {
         settings->cxadc_tenbit_mode_card[0] = false;
         settings->cxadc_tenbit_mode_card[1] = false;
+    }
+    // CXADC gain picks: out-of-range values (hand-edited config) fall back
+    // to -1 (leave the driver's value alone).
+    {
+        static const char *level_keys[2] = { "cxadc_level_a", "cxadc_level_b" };
+        static const char *sixdb_keys[2] = { "cxadc_sixdb_a", "cxadc_sixdb_b" };
+        for (int i = 0; i < 2; i++) {
+            if ((value = find_value(content, level_keys[i])) != NULL) {
+                int v = atoi(value);
+                settings->cxadc_level_card[i] = (v >= 0 && v <= 31) ? v : -1;
+            }
+            if ((value = find_value(content, sixdb_keys[i])) != NULL) {
+                int v = (strcmp(value, "true") == 0) ? 1
+                      : (strcmp(value, "false") == 0) ? 0 : atoi(value);
+                settings->cxadc_sixdb_card[i] = (v == 0 || v == 1) ? v : -1;
+            }
+        }
     }
     if ((value = find_value(content, "rf_tag_a")) != NULL) {
         if (!gui_settings_load_string(settings->rf_channel_tags[0], sizeof(settings->rf_channel_tags[0]), value))

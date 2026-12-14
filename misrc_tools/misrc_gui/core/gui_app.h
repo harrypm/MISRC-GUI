@@ -276,6 +276,12 @@ typedef struct {
     // true=driver tenbit (16-bit samples @ base 20 MSPS).
     // [0]=card A (cxadc0), [1]=card B (cxadc1).
     bool cxadc_tenbit_mode_card[2];
+    // CXADC gain per card, written to the card at capture start and live
+    // from the sidebar Gain:/6dB: rows. -1 = never picked by the user: the
+    // driver's current value is left alone (shown, not overwritten).
+    // level 0..31 (driver `level`), sixdb 0/1 (driver `sixdb`).
+    int cxadc_level_card[2];
+    int cxadc_sixdb_card[2];
     // Optional per-channel RF tags used in auto naming (e.g. "luma", "chroma")
     char rf_channel_tags[2][32];
 

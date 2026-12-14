@@ -3,19 +3,26 @@
  * Ch3/4 on player mode and on capture modes (if there is no input/stream
  * from a MISRC V2.5 or HSDAOH with 4ch input)").
  *
- * One audio-only RF preview worker (VHS Hi-Fi NTSC / PAL profile, or the
- * Beta Hi-Fi profile) decodes the Hi-Fi FM carriers of one RF channel to
- * 48 kHz stereo. It runs only when picked by hand (HiFi panel Decoder
+ * PER-CHANNEL decoders (harrypm 2026-12-12: "the decoder is not channel
+ * isolated"): every RF channel with a HiFi panel (or the forced Source
+ * pick) gets its OWN audio-only RF preview worker (VHS Hi-Fi NTSC / PAL
+ * profile, or the Beta Hi-Fi profile) decoding that channel's Hi-Fi FM
+ * carriers to 48 kHz stereo. The HiFi panel renders the channel it is
+ * opened on. Decode runs only when picked by hand (HiFi panel Decoder
  * button, settings hifi34_enabled, --hifi decode=) while a source runs
- * (harrypm 2026-11-26). Then, when the device has no real CH3/4 audio:
- * - CH3/4 meters show the decoded L / R (app->hifi34_peak),
+ * (harrypm 2026-11-26). With no HiFi panel on either channel and Source
+ * Auto, one best-scoring channel still decodes (the original behaviour,
+ * so CH3/4 monitoring works without a panel). Then, when the device has
+ * no real CH3/4 audio:
+ * - CH3/4 meters show the MONITORED decode's L / R (app->hifi34_peak),
  * - the CH3/4 monitor plays it (gui_video_update_rf_routes override),
- * - the HiFi panel draws its waveform (gui_hifi34_copy_recent).
+ * - each HiFi panel draws its own channel's waveform.
  *
- * Channel and format: Auto by the carrier probe (gui_hifi_probe.c) on both
- * RF channels - the channel whose 0.9-2.2 MHz band is mostly a VHS NTSC
- * (1.3 / 1.7 MHz) or PAL (1.4 / 1.8 MHz) carrier pair - or forced by the
- * settings (hifi34_source / hifi34_format; --hifi src=,fmt=).
+ * Format: Auto by the carrier probe (gui_hifi_probe.c) per channel - the
+ * 0.9-2.2 MHz band mostly a VHS NTSC (1.3 / 1.7 MHz) or PAL (1.4 / 1.8
+ * MHz) carrier pair - or forced by the settings (hifi34_format,
+ * --hifi fmt=). The CH3/4 MONITOR source: the forced Source pick
+ * (hifi34_source, --hifi src=), else the better-scoring running decode.
  */
 #ifndef GUI_HIFI34_H
 #define GUI_HIFI34_H
@@ -51,11 +58,18 @@ void gui_hifi34_update(struct gui_app *app);
 void gui_hifi34_shutdown(void);
 
 void gui_hifi34_get_status(gui_hifi34_status_t *status);
+/* Per-channel status (the HiFi panel renders the channel it is opened on).
+ * channel 0 = RF A, 1 = RF B. */
+void gui_hifi34_get_status_channel(int channel, gui_hifi34_status_t *status);
 /* Newest decoded stereo frames (interleaved L R, 48 kHz), oldest first.
- * Returns the frames copied (fewer while the history fills). Render thread. */
+ * Returns the frames copied (fewer while the history fills). Render thread.
+ * The channel-less forms are the legacy aggregate (the monitored channel,
+ * else the first running decode); the _channel forms are the panel's path. */
 size_t gui_hifi34_copy_recent(float *stereo, size_t frames);
+size_t gui_hifi34_copy_recent_channel(int channel, float *stereo, size_t frames);
 /* Total frames decoded so far (changes while audio flows). */
 uint64_t gui_hifi34_frames_total(void);
+uint64_t gui_hifi34_frames_total_channel(int channel);
 
 /* Settings value names (Auto / A / B; Auto / VHS PAL / VHS NTSC / Beta). */
 const char *gui_hifi34_source_name(int source);

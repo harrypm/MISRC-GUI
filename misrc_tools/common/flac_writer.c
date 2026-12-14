@@ -424,6 +424,16 @@ struct flac_writer {
     // Background output queue (stream mode), NULL = direct writes
     flac_out_queue_t *outq;
 
+    // Stream mode: logical output position, and a copy of the metadata
+    // region (every byte before the first audio frame, kept current through
+    // libFLAC's finish-time rewrites) for flac_writer_finish_with_metadata.
+    uint64_t out_pos;
+    uint8_t *head;
+    size_t head_len;
+    size_t head_cap;
+    bool head_frozen;     // first audio frame seen: head_len is final
+    bool head_failed;     // unexpected layout or too large: no in-place edit
+
 #if FLAC_WRITER_SPREAD_WORKERS
     // Low-power systems (common/threading.h): libFLAC starts its workers
     // inside the first process() calls, from the calling thread, and they
@@ -726,6 +736,39 @@ static const char* flac_thread_status_string(uint32_t status) {
  * after encoding is complete, which is required for proper file loading.
  * ============================================================================ */
 
+// Metadata-region copy (see struct flac_writer). Libflac writes metadata
+// with samples == 0 and frames with samples > 0.
+#define FLAC_WRITER_HEAD_MAX ((size_t)64 * 1024 * 1024)
+static void flac_head_note_write(flac_writer_t *writer, const FLAC__byte *buffer,
+                                 size_t bytes, uint32_t samples)
+{
+    if (!writer->head_failed) {
+        if (!writer->head_frozen && samples > 0) writer->head_frozen = true;
+        if (!writer->head_frozen) {
+            size_t need = writer->head_len + bytes;
+            if (writer->out_pos != writer->head_len || need > FLAC_WRITER_HEAD_MAX) {
+                writer->head_failed = true;
+            } else {
+                if (need > writer->head_cap) {
+                    size_t cap = writer->head_cap ? writer->head_cap : 65536;
+                    while (cap < need) cap *= 2;
+                    uint8_t *grown = realloc(writer->head, cap);
+                    if (!grown) writer->head_failed = true;
+                    else { writer->head = grown; writer->head_cap = cap; }
+                }
+                if (!writer->head_failed) {
+                    memcpy(writer->head + writer->head_len, buffer, bytes);
+                    writer->head_len = need;
+                }
+            }
+        } else if (writer->out_pos < writer->head_len) {
+            size_t room = writer->head_len - (size_t)writer->out_pos;
+            memcpy(writer->head + writer->out_pos, buffer, bytes < room ? bytes : room);
+        }
+    }
+    writer->out_pos += bytes;
+}
+
 // Write callback - writes encoded data to file and tracks bytes
 static FLAC__StreamEncoderWriteStatus stream_write_callback(
     const FLAC__StreamEncoder *encoder,
@@ -735,9 +778,10 @@ static FLAC__StreamEncoderWriteStatus stream_write_callback(
     uint32_t current_frame,
     void *client_data)
 {
-    (void)encoder; (void)samples; (void)current_frame;
+    (void)encoder; (void)current_frame;
     flac_writer_t *writer = (flac_writer_t *)client_data;
 
+    flac_head_note_write(writer, buffer, bytes, samples);
     if (writer->outq) {
         if (!flac_out_queue_write(writer, buffer, bytes)) {
             flac_out_queue_report_error(writer);
@@ -783,6 +827,7 @@ static FLAC__StreamEncoderSeekStatus stream_seek_callback(
          FLAC_STREAM_FSEEK(writer->output_file, (flac_file_off_t)absolute_byte_offset, SEEK_SET)) != 0) {
         return FLAC__STREAM_ENCODER_SEEK_STATUS_ERROR;
     }
+    writer->out_pos = absolute_byte_offset;
     return FLAC__STREAM_ENCODER_SEEK_STATUS_OK;
 }
 
@@ -1295,8 +1340,132 @@ int flac_writer_process_int16(flac_writer_t *writer, const int16_t *samples, uin
 /* ============================================================================
  * Finish Encoding
  * ============================================================================ */
+static flac_writer_error_t flac_writer_finish_encode(flac_writer_t *writer);
+static void flac_writer_destroy(flac_writer_t *writer);
+
 flac_writer_error_t flac_writer_finish(flac_writer_t *writer) {
     if (!writer) return FLAC_WRITER_ERR_ALLOC;
+    flac_writer_error_t result = flac_writer_finish_encode(writer);
+    flac_writer_destroy(writer);
+    return result;
+}
+
+/* In-memory read handle over the metadata copy, and the output-handle
+ * write/seek used for the in-place rewrite. */
+typedef struct { const uint8_t *data; size_t len; size_t pos; } flac_head_reader_t;
+static size_t flac_head_io_read(void *ptr, size_t size, size_t n, FLAC__IOHandle h) {
+    flac_head_reader_t *r = (flac_head_reader_t *)h;
+    if (!size) return 0;
+    size_t avail = r->len - r->pos, items = n;
+    if (items > avail / size) items = avail / size;
+    memcpy(ptr, r->data + r->pos, items * size);
+    r->pos += items * size;
+    return items;
+}
+static int flac_head_io_seek(FLAC__IOHandle h, FLAC__int64 offset, int whence) {
+    flac_head_reader_t *r = (flac_head_reader_t *)h;
+    FLAC__int64 base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (FLAC__int64)r->pos
+                     : (FLAC__int64)r->len;
+    FLAC__int64 to = base + offset;
+    if (to < 0 || to > (FLAC__int64)r->len) return -1;
+    r->pos = (size_t)to;
+    return 0;
+}
+static FLAC__int64 flac_head_io_tell(FLAC__IOHandle h) {
+    return (FLAC__int64)((flac_head_reader_t *)h)->pos;
+}
+static int flac_head_io_eof(FLAC__IOHandle h) {
+    flac_head_reader_t *r = (flac_head_reader_t *)h;
+    return r->pos >= r->len;
+}
+static size_t flac_out_io_write(const void *ptr, size_t size, size_t n, FLAC__IOHandle h) {
+    flac_writer_t *writer = (flac_writer_t *)h;
+    if (!size) return 0;
+    return flac_out_sink_write(writer, ptr, size * n) / size;
+}
+static int flac_out_io_seek(FLAC__IOHandle h, FLAC__int64 offset, int whence) {
+    flac_writer_t *writer = (flac_writer_t *)h;
+    return writer->config.sink_seek
+        ? writer->config.sink_seek(writer->output_file, (int64_t)offset, whence)
+        : FLAC_STREAM_FSEEK(writer->output_file, (flac_file_off_t)offset, whence);
+}
+
+static bool flac_writer_rewrite_metadata(flac_writer_t *writer,
+                                         flac_writer_metadata_edit_t edit, void *user)
+{
+    if (!writer->use_stream_callbacks || !writer->head_frozen || writer->head_failed ||
+        !writer->head || writer->head_len == 0)
+        return false;
+    flac_head_reader_t reader = { writer->head, writer->head_len, 0 };
+    const FLAC__IOCallbacks read_cb = {
+        flac_head_io_read, NULL, flac_head_io_seek, flac_head_io_tell, flac_head_io_eof, NULL
+    };
+    const FLAC__IOCallbacks write_cb = {
+        NULL, flac_out_io_write, flac_out_io_seek, NULL, NULL, NULL
+    };
+    FLAC__Metadata_Chain *chain = FLAC__metadata_chain_new();
+    FLAC__Metadata_Iterator *it = FLAC__metadata_iterator_new();
+    bool written = false;
+    do {
+        if (!chain || !it) break;
+        if (!FLAC__metadata_chain_read_with_callbacks(chain, (FLAC__IOHandle)&reader, read_cb)) break;
+        FLAC__metadata_iterator_init(it, chain);
+        bool ok = true;
+        uint64_t before = 0, after = 0;
+        FLAC__StreamMetadata *padding = NULL;
+        do {
+            FLAC__StreamMetadata *block = FLAC__metadata_iterator_get_block(it);
+            if (!block) continue;
+            before += block->length;
+            if (!edit(block, user)) { ok = false; break; }
+            after += block->length;
+            if (!padding && block->type == FLAC__METADATA_TYPE_PADDING) padding = block;
+        } while (FLAC__metadata_iterator_next(it));
+        if (!ok || !edit(NULL, user)) break;
+        // Keep the metadata length unchanged by resizing the PADDING block
+        // (it sits after the Vorbis comment, before the seektable: libFLAC's
+        // chain write only absorbs changes into padding that is the LAST
+        // block, so it would otherwise ask for a whole-file rewrite).
+        if (after != before) {
+            if (!padding) break;
+            if (after > before) {
+                if (padding->length < after - before) break;
+                padding->length -= (uint32_t)(after - before);
+            } else {
+                padding->length += (uint32_t)(before - after);
+            }
+        }
+        if (FLAC__metadata_chain_check_if_tempfile_needed(chain, /*use_padding=*/true)) break;
+        if (!FLAC__metadata_chain_write_with_callbacks(chain, /*use_padding=*/true,
+                                                       (FLAC__IOHandle)writer, write_cb)) {
+            report_error(writer, FLAC_WRITER_ERR_FINISH, "In-place FLAC metadata rewrite failed");
+            break;
+        }
+        // Leave the handle at the end of the file, where the caller expects it.
+        written = flac_out_io_seek((FLAC__IOHandle)writer, 0, SEEK_END) == 0;
+    } while (0);
+    if (it) FLAC__metadata_iterator_delete(it);
+    if (chain) FLAC__metadata_chain_delete(chain);
+    return written;
+}
+
+flac_writer_error_t flac_writer_finish_with_metadata(flac_writer_t *writer,
+                                                     flac_writer_metadata_edit_t edit,
+                                                     void *user,
+                                                     bool *metadata_written)
+{
+    if (metadata_written) *metadata_written = false;
+    if (!writer) return FLAC_WRITER_ERR_ALLOC;
+    flac_writer_error_t result = flac_writer_finish_encode(writer);
+    if (result == FLAC_WRITER_OK && edit) {
+        bool written = flac_writer_rewrite_metadata(writer, edit, user);
+        if (metadata_written) *metadata_written = written;
+    }
+    flac_writer_destroy(writer);
+    return result;
+}
+
+static flac_writer_error_t flac_writer_finish_encode(flac_writer_t *writer) {
 
     // Sort seektable before finishing
     if (writer->seektable) {
@@ -1330,16 +1499,17 @@ flac_writer_error_t flac_writer_finish(flac_writer_t *writer) {
         report_error(writer, FLAC_WRITER_ERR_FINISH, msg);
         result = FLAC_WRITER_ERR_FINISH;
     }
+    return result;
+}
 
-    // Cleanup
+static void flac_writer_destroy(flac_writer_t *writer) {
     if (writer->seektable) FLAC__metadata_object_delete(writer->seektable);
     if (writer->vorbis_comment) FLAC__metadata_object_delete(writer->vorbis_comment);
     if (writer->padding) FLAC__metadata_object_delete(writer->padding);
     FLAC__stream_encoder_delete(writer->encoder);
     if (writer->conv_buffer) free(writer->conv_buffer);
+    free(writer->head);
     free(writer);
-
-    return result;
 }
 
 /* ============================================================================
@@ -1354,6 +1524,7 @@ void flac_writer_abort(flac_writer_t *writer) {
     FLAC__stream_encoder_delete(writer->encoder);  // no callbacks while deleting
     (void)flac_out_queue_stop(writer);
     if (writer->conv_buffer) free(writer->conv_buffer);
+    free(writer->head);
     free(writer);
 }
 

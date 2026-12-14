@@ -113,6 +113,14 @@ static int s_cxadc_dc_anchor_device_index = -1;
 static bool s_cxadc_dc_anchor_valid[2] = { false, false };
 static int s_cxadc_dc_anchor_raw[2] = { 0, 0 };
 static int s_cxadc_dc_relative[2] = { 0, 0 };
+// CXADC sidebar Gain:/6dB: rows (layout signed off by harrypm 2026-12-10).
+// The driver value is read once per selected device (WMI reads are slow on
+// Windows, so never per frame); a saved setting (>= 0) wins over it.
+static int s_cxadc_gain_device_index = -1;
+static bool s_cxadc_gain_read[2] = { false, false };
+static int s_cxadc_gain_level[2] = { -1, -1 };   // -1 = unknown
+static int s_cxadc_gain_sixdb[2] = { -1, -1 };   // -1 = unknown
+static char s_cxadc_gain_text[2][8];
 
 void gui_ui_set_scale_percent(int percent)
 {
@@ -546,6 +554,104 @@ static bool gui_ui_map_cxadc_channel_to_card(const gui_app_t *app, int channel, 
         *card_idx_out = channel;
     }
     return true;
+}
+
+// Current gain values shown in a channel's Gain:/6dB: rows: the saved pick
+// when the user made one, else the card's driver value (read once per
+// selected device). -1 = unknown (no card / unreadable).
+static void gui_ui_cxadc_gain_values(gui_app_t *app, int channel, int *level_out, int *sixdb_out)
+{
+    *level_out = -1;
+    *sixdb_out = -1;
+    if (app->selected_device != s_cxadc_gain_device_index) {
+        s_cxadc_gain_device_index = app->selected_device;
+        s_cxadc_gain_read[0] = s_cxadc_gain_read[1] = false;
+    }
+    int card_idx = -1;
+    if (!gui_ui_map_cxadc_channel_to_card(app, channel, &card_idx)) return;
+    if (!s_cxadc_gain_read[card_idx]) {
+        s_cxadc_gain_read[card_idx] = true;
+        int level = -1;
+        bool sixdb = false;
+        s_cxadc_gain_level[card_idx] = (gui_cxadc_get_level(card_idx, &level) == 0) ? level : -1;
+        s_cxadc_gain_sixdb[card_idx] = (gui_cxadc_get_sixdb(card_idx, &sixdb) == 0) ? (sixdb ? 1 : 0) : -1;
+    }
+    int saved_level = app->settings.cxadc_level_card[card_idx];
+    int saved_sixdb = app->settings.cxadc_sixdb_card[card_idx];
+    *level_out = (saved_level >= 0) ? saved_level : s_cxadc_gain_level[card_idx];
+    *sixdb_out = (saved_sixdb >= 0) ? saved_sixdb : s_cxadc_gain_sixdb[card_idx];
+}
+
+static void gui_ui_cxadc_gain_write_failed(gui_app_t *app, const char *what)
+{
+    char msg[160];
+#if defined(__APPLE__)
+    snprintf(msg, sizeof(msg), "CXADC %s: %s", what, gui_cxadc_macos_error());
+    gui_app_set_status(app, msg);
+#else
+    if (errno == EACCES || errno == EPERM) {
+#if defined(_WIN32)
+        snprintf(msg, sizeof(msg), "CXADC %s write denied - re-run as administrator", what);
+        gui_app_set_status(app, msg);
+#else
+        gui_app_set_status(app, "CXADC permission denied: run sudo chgrp video /sys/class/cxadc/cxadc*/device/parameters/*");
+#endif
+    } else {
+        snprintf(msg, sizeof(msg), "Failed to update CXADC %s", what);
+        gui_app_set_status(app, msg);
+    }
+#endif
+}
+
+// Sidebar Gain:/6dB: click: write the card now (Linux/Windows apply it
+// while streaming) and save the pick, which capture start re-applies.
+// macOS refuses writes during capture: the pick is saved and applies at
+// the next capture start. A refused write anywhere else is not saved.
+static void gui_ui_cxadc_gain_click(gui_app_t *app, int channel, int level_delta, bool toggle_sixdb)
+{
+    int card_idx = -1;
+    if (!gui_ui_map_cxadc_channel_to_card(app, channel, &card_idx)) {
+        gui_app_set_status(app, "CXADC card not available for this channel");
+        return;
+    }
+    int level = -1, sixdb = -1;
+    gui_ui_cxadc_gain_values(app, channel, &level, &sixdb);
+    char ch = (channel == 0) ? 'A' : 'B';
+    char msg[128];
+#if defined(__APPLE__)
+    bool defer = app->is_capturing;
+#else
+    bool defer = false;
+#endif
+    if (level_delta != 0) {
+        if (level < 0) level = CXADC_LEVEL_DEFAULT;
+        int next = level + level_delta;
+        if (next < CXADC_LEVEL_MIN) next = CXADC_LEVEL_MIN;
+        if (next > CXADC_LEVEL_MAX) next = CXADC_LEVEL_MAX;
+        if (defer || gui_cxadc_set_level(card_idx, next) == 0) {
+            app->settings.cxadc_level_card[card_idx] = next;
+            if (!defer) s_cxadc_gain_level[card_idx] = next;
+            gui_settings_save(&app->settings);
+            snprintf(msg, sizeof(msg), "CH %c CXADC%d gain level: %d%s", ch, card_idx, next,
+                     defer ? " (applies on next capture start)" : "");
+            gui_app_set_status(app, msg);
+        } else {
+            gui_ui_cxadc_gain_write_failed(app, "gain level");
+        }
+    }
+    if (toggle_sixdb) {
+        bool next = !(sixdb == 1);
+        if (defer || gui_cxadc_set_sixdb(card_idx, next) == 0) {
+            app->settings.cxadc_sixdb_card[card_idx] = next ? 1 : 0;
+            if (!defer) s_cxadc_gain_sixdb[card_idx] = next ? 1 : 0;
+            gui_settings_save(&app->settings);
+            snprintf(msg, sizeof(msg), "CH %c CXADC%d 6 dB boost: %s%s", ch, card_idx, next ? "ON" : "OFF",
+                     defer ? " (applies on next capture start)" : "");
+            gui_app_set_status(app, msg);
+        } else {
+            gui_ui_cxadc_gain_write_failed(app, "6 dB boost");
+        }
+    }
 }
 // The Test Gen device ("[Simulated] Test Signal").
 static bool gui_ui_selected_device_is_test_gen(const gui_app_t *app)
@@ -1706,7 +1812,7 @@ static bool gui_ui_seek_playback_from_track(gui_app_t *app, int track_index, flo
     if (target_sample >= channel_total_samples) {
         target_sample = channel_total_samples - 1;
     }
-    gui_playback_seek_sample_channel(app, track_index, target_sample);
+    gui_playback_seek_linked_channel(app, track_index, target_sample);
     return true;
 }
 
@@ -7528,6 +7634,59 @@ static void render_channel_stats(gui_app_t *app, int channel,
                         CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
                 }
             }
+
+            // Gain: [\/] 16 [/\]  and  6dB: [OFF]  (harrypm sign-off
+            // 2026-12-10: rows under DC:, same button style).
+            int gain_level = -1, gain_sixdb = -1;
+            if (dc_card_available) gui_ui_cxadc_gain_values(app, channel, &gain_level, &gain_sixdb);
+            if (gain_level >= 0) snprintf(s_cxadc_gain_text[channel], sizeof(s_cxadc_gain_text[channel]), "%d", gain_level);
+            else snprintf(s_cxadc_gain_text[channel], sizeof(s_cxadc_gain_text[channel]), "--");
+
+            CLAY(CLAY_IDI("GainRow", channel), { .layout = STAT_ROW_LAYOUT }) {
+                CLAY(CLAY_IDI("LblGain", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
+                    CLAY_TEXT(CLAY_STRING("Gain:"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+                }
+                CLAY(CLAY_IDI("GainDown", channel), {
+                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                    .backgroundColor = to_clay_color(dc_btn_bg),
+                    .cornerRadius = CLAY_CORNER_RADIUS(3)
+                }) {
+                    CLAY_TEXT(CLAY_STRING("\\/"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
+                }
+                CLAY(CLAY_IDI("GainValue", channel), {
+                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }
+                }) {
+                    CLAY_TEXT(make_string(s_cxadc_gain_text[channel]),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT)), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                CLAY(CLAY_IDI("GainUp", channel), {
+                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                    .backgroundColor = to_clay_color(dc_btn_bg),
+                    .cornerRadius = CLAY_CORNER_RADIUS(3)
+                }) {
+                    CLAY_TEXT(CLAY_STRING("/\\"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
+                }
+            }
+
+            CLAY(CLAY_IDI("SixdbRow", channel), { .layout = STAT_ROW_LAYOUT }) {
+                CLAY(CLAY_IDI("LblSixdb", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
+                    CLAY_TEXT(CLAY_STRING("6dB:"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+                }
+                Color sixdb_bg = !dc_card_available ? ui_disabled_color(COLOR_BUTTON)
+                               : (gain_sixdb == 1 ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
+                CLAY(CLAY_IDI("SixdbBtn", channel), {
+                    .layout = { .sizing = { CLAY_SIZING_FIXED(60), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                    .backgroundColor = to_clay_color(sixdb_bg),
+                    .cornerRadius = CLAY_CORNER_RADIUS(3)
+                }) {
+                    CLAY_TEXT(gain_sixdb == 1 ? CLAY_STRING("ON") : CLAY_STRING("OFF"),
+                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
+                }
+            }
         }
 
 
@@ -7909,7 +8068,7 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
             break;
         }
         const uint64_t pos = out ? m.out : m.in;
-        gui_playback_seek_sample_channel(app, ch, pos);
+        gui_playback_seek_linked_channel(app, ch, pos);
         gui_ui_format_cut_time(tb, sizeof(tb), pos, rate);
         snprintf(msg, sizeof(msg), "%s at %s %s", cn, out ? "OUT" : "IN", tb);
         break;
@@ -10375,7 +10534,7 @@ void gui_handle_interactions(gui_app_t *app) {
                         } else {
                             target = (total - 1 > pos + step) ? (pos + step) : (total - 1);
                         }
-                        gui_playback_seek_sample_channel(app, wheel_channel, target);
+                        gui_playback_seek_linked_channel(app, wheel_channel, target);
                     }
                 }
             }
@@ -11704,6 +11863,14 @@ void gui_handle_interactions(gui_app_t *app) {
                 memset(s_cxadc_dc_relative, 0, sizeof(s_cxadc_dc_relative));
             }
             for (int ch = 0; ch < 2; ch++) {
+                bool gain_down = Clay_PointerOver(CLAY_IDI("GainDown", ch));
+                bool gain_up = Clay_PointerOver(CLAY_IDI("GainUp", ch));
+                bool sixdb_btn = Clay_PointerOver(CLAY_IDI("SixdbBtn", ch));
+                if (gain_down || gain_up || sixdb_btn) {
+                    gui_ui_cxadc_gain_click(app, ch, gain_down ? -1 : (gain_up ? 1 : 0), sixdb_btn);
+                    gui_ui_set_click_consumed();
+                    return;
+                }
                 bool dc_down = Clay_PointerOver(CLAY_IDI("DcOffsetDown", ch));
                 bool dc_up = Clay_PointerOver(CLAY_IDI("DcOffsetUp", ch));
                 if (!dc_down && !dc_up) continue;

@@ -9157,6 +9157,20 @@ static atomic_uint s_rf_route_readers;
 static atomic_bool s_rf_pressure_paused;
 static bool s_rf_input_supported = true; // The active RF producer owns this.
 static gui_rf_preview_pressure_t s_rf_pressure;
+/* Only workers in the s_rf_routes table are (re)enabled by the per-route
+ * loop in gui_video_update_rf_routes. The gui_hifi34 override worker is
+ * NOT in it: its lifetime and audio enable are owned by gui_hifi34.c
+ * (enabled at creation, disabled+destroyed in hifi34_stop_channel).
+ * Disabling it as the OUTGOING monitor source on a CH1/2 <-> CH3/4 (or
+ * Audio Mon) cycle killed the whole Hi-Fi decode - nothing here re-enabled
+ * it and the HiFi panel shares the audio path (2026-12-12 regression). */
+static bool rf_routes_own_worker(const gui_rf_preview_worker_t *w) {
+    for (int ch = 0; ch < 2; ch++)
+        for (int p = 0; p < GUI_RF_PROFILE_COUNT; p++)
+            if (atomic_load(&s_rf_routes[ch][p]) == w) return true;
+    return false;
+}
+
 static void video_detach_rf(vhs_fm_decoder_t *decoder) {
     if (!decoder || !decoder->worker) return;
     int ch=decoder->bound_channel, sys=decoder->bound_profile;
@@ -9407,7 +9421,8 @@ void gui_video_update_rf_routes(gui_app_t *app) {
     if (file_playback && (!s_rf_audio_source || audio_source != s_rf_audio_source || track_changed))
         gui_playback_set_ld_audio_channel(app, -1);
     if (audio_source != s_rf_audio_source) {
-        if (s_rf_audio_source) gui_rf_preview_worker_set_audio_enabled(s_rf_audio_source,false);
+        if (s_rf_audio_source && rf_routes_own_worker(s_rf_audio_source))
+            gui_rf_preview_worker_set_audio_enabled(s_rf_audio_source,false);
         s_rf_audio_source=audio_source;
     }
     bool audible=audio_source && app->is_capturing && app->settings.audio_monitor_playback && !audio_paused;

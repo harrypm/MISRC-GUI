@@ -56,6 +56,21 @@ int gui_cxadc_get_tenbit(int card_idx, int *value_out);
 // Returns 0 on success, -1 on error.
 int gui_cxadc_set_tenbit(int card_idx, bool enabled);
 
+// CXADC gain: ADC level (driver `level`, 0..31, driver default 16) and the
+// 6 dB boost (driver `sixdb`, 0/1, default off). Same range on every
+// platform: Linux sysfs, cxadc-win WMI (Level / EnableSixDB), macOS
+// DriverKit client. Linux and Windows apply a write while the card
+// streams; macOS refuses it until capture stops (returns -1).
+// The setters clamp level to the range. Return 0 on success, -1 on error
+// (errno EACCES/EPERM on a permission denial).
+#define CXADC_LEVEL_MIN 0
+#define CXADC_LEVEL_MAX 31
+#define CXADC_LEVEL_DEFAULT 16
+int gui_cxadc_get_level(int card_idx, int *value_out);
+int gui_cxadc_set_level(int card_idx, int value);
+int gui_cxadc_get_sixdb(int card_idx, bool *enabled_out);
+int gui_cxadc_set_sixdb(int card_idx, bool enabled);
+
 // Resolve a card's real hardware sample rate (Hz) for the given tenbit mode.
 // Reads crystal + tenxfsc from sysfs (Linux) and applies the cxadc rate rule:
 //   8-bit + tenxfsc=1 (upsampled 35.8) is presented as the crystal rate;

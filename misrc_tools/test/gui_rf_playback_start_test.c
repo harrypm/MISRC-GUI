@@ -936,6 +936,114 @@ static void start_test_drop_zones_and_audio(const char *a, const char *b, const 
     puts("Playback A/B drop zones, retained selections, FLAC monitor feed and remote start dispatch passed");
 }
 
+/* A drop must survive a stale KEPT file (2026-12-12 Linux player regression:
+ * a saved channel A whose file had been moved away aborted every fresh drop
+ * with "Playback A failed: open failed" before the dropped file ever opened).
+ * The classify worker re-validates kept slots; apply clears an unreadable one
+ * and the drop starts with what is real on disk. A junk-only drop still heals
+ * the stale path. A VALID kept file is retained untouched. */
+// Link: Synced user seeks lock both playheads at the same stream TIME, also
+// for mixed-rate pairs (A 20 MSPS video RF + B 10 MSPS Hi-Fi RF); Separate
+// moves only the scrubbed channel (harrypm 2026-12-12 report).
+static void start_test_linked_seek(void) {
+    playback_ctx_t *saved = s_playback;
+    static playback_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.info_a.total_samples = 20000000ull * 100;   // 100 s at 20 MSPS
+    ctx.info_b.total_samples = 10000000ull * 90;    // 90 s at 10 MSPS
+    ctx.channel_rate_hz[0] = 20000000.0;
+    ctx.channel_rate_hz[1] = 10000000.0;
+    s_playback = &ctx;
+    gui_app_t *app = &start_test_app;
+    bool was_separate = atomic_load(&app->playback_link_separate);
+
+#define RESET_SEEKS() do { atomic_store(&ctx.pending_seek[0], PLAYBACK_NO_SEEK); \
+                           atomic_store(&ctx.pending_seek[1], PLAYBACK_NO_SEEK); } while (0)
+    atomic_store(&app->playback_link_separate, false);
+    RESET_SEEKS();
+    gui_playback_seek_linked_channel(app, 0, 20000000ull * 30);      // A to 30 s
+    assert(atomic_load(&ctx.pending_seek[0]) == 20000000ull * 30);
+    assert(atomic_load(&ctx.pending_seek[1]) == 10000000ull * 30);   // B follows to 30 s
+    RESET_SEEKS();
+    gui_playback_seek_linked_channel(app, 1, 10000000ull * 45);      // B to 45 s
+    assert(atomic_load(&ctx.pending_seek[1]) == 10000000ull * 45);
+    assert(atomic_load(&ctx.pending_seek[0]) == 20000000ull * 45);   // A follows
+    RESET_SEEKS();
+    gui_playback_seek_linked_channel(app, 0, 20000000ull * 95);      // past B's end
+    assert(atomic_load(&ctx.pending_seek[1]) == ctx.info_b.total_samples - 1);
+
+    atomic_store(&app->playback_link_separate, true);
+    RESET_SEEKS();
+    gui_playback_seek_linked_channel(app, 0, 20000000ull * 10);
+    assert(atomic_load(&ctx.pending_seek[0]) == 20000000ull * 10);
+    assert(atomic_load(&ctx.pending_seek[1]) == PLAYBACK_NO_SEEK);   // peer untouched
+#undef RESET_SEEKS
+
+    atomic_store(&app->playback_link_separate, was_separate);
+    s_playback = saved;
+    printf("PASS linked seek (Synced time-lock, mixed rates, Separate)\n");
+}
+
+static void start_test_drop_stale_kept(const char *fixture, const char *other) {
+    start_test_app.device_count = 1;
+    start_test_app.devices[0].type = DEVICE_TYPE_PLAYBACK;
+    start_test_app.selected_device = 0;
+    start_test_app.settings.net_mode = GUI_NET_MODE_LOCAL;
+    start_test_app.settings.playback_file_b[0] = '\0';
+    start_test_app.settings.playback_audio_file[0] = '\0';
+    start_test_app.panel_config_a.left_bounds = (Rectangle){0, 0, 200, 100};
+    start_test_app.panel_config_b.left_bounds = (Rectangle){0, 100, 200, 100};
+
+    // Stale kept A + fresh B-zone drop: playback starts on B alone and the
+    // saved A path self-heals to empty instead of vetoing the drop.
+    snprintf(start_test_app.settings.playback_file_a,
+             sizeof(start_test_app.settings.playback_file_a), "%s",
+             "stale-moved-away.flac");
+    atomic_store(&start_test_channel_mask, 2u);
+    const char *paths[] = { other };
+    assert(gui_playback_handle_dropped_files(&start_test_app, paths, 1, 40, 130));
+    assert(start_test_poll_complete() == 1);
+    assert(start_test_app.settings.playback_file_a[0] == '\0');
+    assert(strcmp(start_test_app.settings.playback_file_b, other) == 0);
+    playback_file_info_t info = {0};
+    assert(!gui_playback_get_file_info_a(&start_test_app, &info));
+    assert(gui_playback_get_file_info_b(&start_test_app, &info) && info.valid);
+    start_test_stop_clean();
+
+    // Stale kept A + a drop with no playable files: still no start, but the
+    // stale path is healed out of the settings for the next attempt.
+    snprintf(start_test_app.settings.playback_file_a,
+             sizeof(start_test_app.settings.playback_file_a), "%s",
+             "stale-moved-away.flac");
+    start_test_app.settings.playback_file_b[0] = '\0';
+    const char *junk[] = { "stale-moved-away.flac" };
+    assert(gui_playback_handle_dropped_files(&start_test_app, junk, 1, 40, 30));
+    assert(start_test_poll_complete() == -1);
+    assert(strcmp(start_test_app.status_message,
+                  "No playable files in the drop (see the log)") == 0);
+    assert(start_test_app.settings.playback_file_a[0] == '\0');
+    start_test_assert_clean();
+
+    // A VALID kept file is retained untouched (a B-zone drop keeps loaded A).
+    snprintf(start_test_app.settings.playback_file_a,
+             sizeof(start_test_app.settings.playback_file_a), "%s", fixture);
+    start_test_app.settings.playback_file_b[0] = '\0';
+    atomic_store(&start_test_channel_mask, 3u);
+    paths[0] = other;
+    assert(gui_playback_handle_dropped_files(&start_test_app, paths, 1, 40, 130));
+    assert(start_test_poll_complete() == 1);
+    assert(strcmp(start_test_app.settings.playback_file_a, fixture) == 0);
+    assert(strcmp(s_playback->info_a.filepath, fixture) == 0);
+    assert(strcmp(s_playback->info_b.filepath, other) == 0);
+    start_test_stop_clean();
+
+    start_test_app.settings.playback_file_a[0] = '\0';
+    start_test_app.settings.playback_file_b[0] = '\0';
+    atomic_store(&start_test_channel_mask, 1u);
+    puts("Playback drop kept-slot self-heal: stale A cleared and B drop started, "
+         "junk drop healed, valid kept A retained passed");
+}
+
 static void start_test_wait_writes(unsigned previous) {
     uint64_t begin=start_test_clock_ms();
     while(atomic_load(&start_test_sink_writes)<=previous) {
@@ -2523,6 +2631,8 @@ int main(int argc,char **argv) {
     char sidecar[512];
     snprintf(sidecar, sizeof(sidecar), "%s/start-monitor.flac", directory);
     start_test_drop_zones_and_audio(normal, other_normal, sidecar);
+    start_test_linked_seek();
+    start_test_drop_stale_kept(normal, other_normal);
     start_test_index_publish(NULL,unknown,START_TEST_SAMPLES);
     start_test_index_publish(normal,other_unknown,START_TEST_OTHER_SAMPLES);
     start_test_index_stop_reopen(unknown,other_normal);

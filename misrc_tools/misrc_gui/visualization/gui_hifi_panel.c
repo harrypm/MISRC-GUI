@@ -111,13 +111,19 @@ static void hp_clear(void *state) { (void)state; }
 //-----------------------------------------------------------------------------
 
 static void hp_button_label(const hifi_panel_t *s, const gui_app_t *app, const gui_hifi34_status_t *st,
-                            int b, char *out, size_t n) {
+                            int channel, int b, char *out, size_t n) {
     switch (b) {
         case HP_BTN_SOURCE:
-            if (app->settings.hifi34_source == 0 && st->running)
-                snprintf(out, n, "Source: Auto (%c)", st->channel ? 'B' : 'A');
-            else
+            if (app->settings.hifi34_source == 0 && st->running) {
+                // Auto: the CH3/4 monitor follows the better-scoring decode;
+                // show which one that currently is ('-' while none is).
+                char pick = '-';
+                if (st->monitored) pick = channel ? 'B' : 'A';
+                else if (st->owns_ch34) pick = channel ? 'A' : 'B';
+                snprintf(out, n, "Source: Auto (%c)", pick);
+            } else {
                 snprintf(out, n, "Source: %s", gui_hifi34_source_name(app->settings.hifi34_source));
+            }
             break;
         case HP_BTN_FORMAT:   // the Decoder: Off / Auto / VHS PAL / VHS NTSC / Beta
             if (!app->settings.hifi34_enabled)
@@ -189,13 +195,15 @@ static void hp_draw_lane(const float *buf, size_t frames, int ch, Rectangle r, C
 }
 
 static void hp_render(void *state, gui_app_t *app, int channel, Rectangle bounds, Color color) {
-    (void)channel;
     (void)color;
     hifi_panel_t *s = state;
     if (!s || !app) return;
+    // Per-channel decode (harrypm 2026-12-12: "the decoder is not channel
+    // isolated"): this panel renders the RF channel it is opened on.
+    if (channel < 0 || channel > 1) channel = 0;
     DrawRectangleRec(bounds, COLOR_METER_BG);
     gui_hifi34_status_t st;
-    gui_hifi34_get_status(&st);
+    gui_hifi34_get_status_channel(channel, &st);
 
     gui_text_draw("Hi-Fi Audio", bounds.x + 8, bounds.y + 4, FONT_SIZE_OSC_LABEL, COLOR_TEXT);
     char line[160];
@@ -203,7 +211,7 @@ static void hp_render(void *state, gui_app_t *app, int channel, Rectangle bounds
     // Status line room: left of the button stack (widest label + margins).
     const float line_room = bounds.width - 16.0f - 150.0f;
     if (st.running) {
-        const char *where = st.owns_ch34 ? (st.monitored ? "  CH3/4 monitored" : "  on CH3/4") :
+        const char *where = st.owns_ch34 ? (st.monitored ? "  CH3/4 monitored" : "") :
                             st.real_ch34 ? "  (CH3/4 = device audio)" : "";
         // Longest form first; drop the trailing parts while it does not fit.
         for (int form = 0; form < 3; form++) {
@@ -250,7 +258,7 @@ static void hp_render(void *state, gui_app_t *app, int channel, Rectangle bounds
     const Vector2 mouse = gui_ui_get_mouse_position();
     for (int b = 0; b < HP_BTN_COUNT; b++) {
         char label[48];
-        hp_button_label(s, app, &st, b, label, sizeof(label));
+        hp_button_label(s, app, &st, channel, b, label, sizeof(label));
         const float tw = (float)gui_text_measure(label, FONT_SIZE_DROPDOWN_OPT);
         const float w = fmaxf(130.0f, tw + 16.0f);
         Rectangle r = { bounds.x + bounds.width - 8.0f - w, by, w, btn_h };
@@ -273,7 +281,7 @@ static void hp_render(void *state, gui_app_t *app, int channel, Rectangle bounds
     }
     if (plot.height < 40.0f || plot.width < 60.0f) return;
     const size_t want = (size_t)s_span_ms[s->span_idx] * HP_RATE / 1000u;
-    const size_t frames = st.running ? gui_hifi34_copy_recent(s->buf, want) : 0;
+    const size_t frames = st.running ? gui_hifi34_copy_recent_channel(channel, s->buf, want) : 0;
     const float lane_gap = 6.0f, lane_h = (plot.height - lane_gap) * 0.5f;
     hp_draw_lane(s->buf, frames, 0, (Rectangle){ plot.x, plot.y, plot.width, lane_h },
                  (Color){ 90, 200, 255, 255 }, "L");

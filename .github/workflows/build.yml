@@ -350,6 +350,22 @@ jobs:
           grep -qi "Usage" /tmp/misrc_capture_help.txt
           grep -qi "Usage" /tmp/misrc_extract_help.txt
 
+      - name: Run regression test suite (loading/playback, watchdog, drop pipeline)
+        # 2026-12-12: CI built binaries but never ran the tests, so three
+        # regressions sat latent from 2026-11-17 (gui_capture_watchdog_test
+        # duplicate-symbol link break, the threading.h sysfs unregistered
+        # fclose abort in gui_rf_playback_start_test, and the stale-file drop
+        # veto) until a local `meson test` run found them all. Run the full
+        # suite in the SAME configured build that packages the artifact, so
+        # a red test blocks the packaging. x86_64 only: one arch covers the
+        # logic regressions; the arm64 leg still compiles and links it all.
+        # Timeout multiplier: CI runners are slower than the desktop the
+        # per-test budgets were measured on.
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -eux
+          meson test -C "$BUILD_DIR" --print-errorlogs --timeout-multiplier 2
+
       - name: Post-build CI guard tests (vendored deps + FX3 enabled)
         run: |
           set -eux

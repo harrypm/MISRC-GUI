@@ -162,6 +162,12 @@
 #else
 #define MISRC_THRD_RTKIT 0
 #endif
+/* The sysfs readers below open through file_open_read_utf8 (the repo's open
+ * convention) so every FILE is paired with the same close path: a plain
+ * fopen here broke the gui_playback harnesses, whose fclose override
+ * tracks the opens (2026-12-12: the first thrd_create_with_priority on the
+ * UI thread aborted the loading regression with an unregistered fclose). */
+#include "file_utils.h"
 
   typedef pthread_t thrd_t;
 
@@ -395,7 +401,7 @@ static inline void thrd_core_policy_pick(const thrd_cpu_info_t *cpus, int n, int
 
 static inline long thrd_read_sysfs_long(const char *path) {
   long value = -1;
-  FILE *f = fopen(path, "r");
+  FILE *f = file_open_read_utf8(path);
   if (!f) return -1;
   if (fscanf(f, "%ld", &value) != 1) value = -1;
   fclose(f);
@@ -449,13 +455,13 @@ static inline int thrd_system_has_battery(void) {
     FILE *f;
     if (entry->d_name[0] == '.') continue;
     snprintf(path, sizeof(path), "/sys/class/power_supply/%s/type", entry->d_name);
-    f = fopen(path, "r");
+    f = file_open_read_utf8(path);
     if (!f) continue;
     if (fscanf(f, "%31s", word) != 1) word[0] = '\0';
     fclose(f);
     if (strcmp(word, "Battery") != 0) continue;
     snprintf(path, sizeof(path), "/sys/class/power_supply/%s/scope", entry->d_name);
-    f = fopen(path, "r");
+    f = file_open_read_utf8(path);
     word[0] = '\0';
     if (f) {
       if (fscanf(f, "%31s", word) != 1) word[0] = '\0';

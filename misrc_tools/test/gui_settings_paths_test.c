@@ -58,6 +58,12 @@ int main(void) {
     before.rtlsdr_gain_tenths_db = 170;
     before.rtlsdr_agc = true;
     before.rtlsdr_vga_index = 0;
+    // CXADC gain picks: -1 (leave the driver's value) by default.
+    CHECK(before.cxadc_level_card[0] == -1 && before.cxadc_level_card[1] == -1);
+    CHECK(before.cxadc_sixdb_card[0] == -1 && before.cxadc_sixdb_card[1] == -1);
+    before.cxadc_level_card[0] = 0;
+    before.cxadc_level_card[1] = 31;
+    before.cxadc_sixdb_card[0] = 1;
 #ifdef ENABLE_DDD
     CHECK(!before.ddd_use_winusb);
     CHECK(!before.ddd_libusb_raw_io);
@@ -84,6 +90,8 @@ int main(void) {
     CHECK(after.rtlsdr_agc);
     CHECK(after.rtlsdr_vga_index == 0);
     CHECK(!strcmp(before.rtlsdr_hifi_rf_tag, after.rtlsdr_hifi_rf_tag));
+    CHECK(after.cxadc_level_card[0] == 0 && after.cxadc_level_card[1] == 31);
+    CHECK(after.cxadc_sixdb_card[0] == 1 && after.cxadc_sixdb_card[1] == -1);
 #ifdef ENABLE_DDD
     CHECK(after.ddd_use_winusb);
     CHECK(after.ddd_libusb_raw_io);
@@ -98,6 +106,7 @@ int main(void) {
     CHECK(!after.rtlsdr_agc);
     CHECK(after.rtlsdr_vga_index == 8);
     CHECK(!after.rtlsdr_hifi_rf_tag[0]);
+    CHECK(after.cxadc_level_card[0] == -1 && after.cxadc_sixdb_card[0] == -1);
 #ifdef ENABLE_DDD
     CHECK(!after.ddd_use_winusb);
     CHECK(!after.ddd_libusb_raw_io);
@@ -107,6 +116,11 @@ int main(void) {
     gui_settings_load(&after);
     CHECK(!strcmp(after.output_path, "\xe4\xb8\xad\xe6\x96\x87\xf0\x9f\x93\xbc"));
     CHECK(!strcmp(after.playback_file_a, "C:\\tapes\\new.flac"));
+    // Hand-edited CXADC gain keys: out of range -> -1, JSON booleans accepted for sixdb.
+    CHECK(write_config(config, "{\n\"cxadc_level_a\": 99,\n\"cxadc_level_b\": 16,\n\"cxadc_sixdb_a\": 2,\n\"cxadc_sixdb_b\": true\n}"));
+    gui_settings_load(&after);
+    CHECK(after.cxadc_level_card[0] == -1 && after.cxadc_level_card[1] == 16);
+    CHECK(after.cxadc_sixdb_card[0] == -1 && after.cxadc_sixdb_card[1] == 1);
     CHECK(find_value("{\"settings_format_version\": 2,\"output_path\": \"\\uD800\"}", "output_path") == NULL);
     CHECK(find_value("{\"settings_format_version\": 2,\"output_path\": \"\\u0000bad\"}", "output_path") == NULL);
     CHECK(find_value("{\"settings_format_version\": 2,\"output_path\": \"\\u", "output_path") == NULL);

@@ -162,6 +162,30 @@ int flac_writer_process_int16(
 // After this call, the writer is destroyed and should not be used
 flac_writer_error_t flac_writer_finish(flac_writer_t *writer);
 
+// Finish like flac_writer_finish, then let the caller edit the file's
+// metadata blocks and write them back IN PLACE through the writer's own
+// output handle (stream mode only; the caller still closes the FILE).
+//
+// Why: the usual post-close edit reopens the finished file read-write,
+// which FUSE network mounts refuse (GVfs SMB: ENOTSUP on O_RDWR, and any
+// second open of the file, even read-only, also stops the still-open write
+// handle from seeking back). The writer keeps an in-memory copy of every
+// byte it wrote before the first audio frame (including libFLAC's own
+// metadata update at finish), parses the metadata chain from that copy,
+// calls edit(block, user) for each block in file order, then edit(NULL,
+// user) once (returning false there, or for any block, cancels the write),
+// and rewrites the chain through the output handle with seek + write only.
+// Padding absorbs size changes; when it cannot, nothing is written.
+// *metadata_written reports whether the edited metadata reached the file:
+// false means the caller should use its own fallback. The return value is
+// the encode result, as flac_writer_finish returns it.
+struct FLAC__StreamMetadata;
+typedef bool (*flac_writer_metadata_edit_t)(struct FLAC__StreamMetadata *block, void *user);
+flac_writer_error_t flac_writer_finish_with_metadata(flac_writer_t *writer,
+                                                     flac_writer_metadata_edit_t edit,
+                                                     void *user,
+                                                     bool *metadata_written);
+
 // Abort without finalizing (useful for error paths)
 // Does not write final frames or fix seektable
 void flac_writer_abort(flac_writer_t *writer);

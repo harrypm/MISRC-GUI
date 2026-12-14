@@ -2200,6 +2200,11 @@ def check_playback_drag_drop_contract(repo_root: Path) -> int:
         ("PLAYBACK_AUDIO_FEED_LOOKAHEAD_MS", "the feed lookahead contract"),
         ("gui_playback_drop_zone(", "the panel-zone mapping"),
         ("gui_playback_classify_drop(", "the content classifier"),
+        # Kept-slot self-heal (2026-12-12): a stale saved channel file must
+        # never veto a fresh drop; the worker re-validates kept slots with the
+        # same classifier and apply clears the unreadable ones.
+        ("drop_stale_cleared", "the kept-slot stale clear"),
+        ("drop_remote", "the remote-mode kept-path exemption"),
     ]:
         if snippet not in pb_c:
             return fail(f"gui_playback.c drag-and-drop is missing {label}: {snippet}")
@@ -3023,6 +3028,58 @@ def check_cxadc_sync_start_contract(repo_root: Path) -> int:
     return 0
 
 
+def check_ci_regression_suite_contract(repo_root: Path) -> int:
+    """The regression test suite (meson test: the loading/playback harnesses,
+    the capture watchdog, the drag-and-drop pipeline, ...) must RUN in CI on
+    every push/PR. A green build with unexecuted tests let three regressions
+    sit latent from 2026-11-17 to 2026-12-12 (the gui_capture_watchdog_test
+    duplicate-symbol link break, the threading.h sysfs unregistered-fclose
+    abort in gui_rf_playback_start_test, and the stale-file drop veto):
+    CI built binaries + smoke-tested them, and the local gate runs static
+    guards + the main binary only - nothing ever executed the suite."""
+    workflow = read_text(repo_root / ".github/workflows/build.yml")
+    for snippet, label in [
+        (
+            'meson test -C "$BUILD_DIR" --print-errorlogs --timeout-multiplier',
+            "the full regression suite run",
+        ),
+        ("if: matrix.arch == 'x86_64'", "the suite's single-arch gating"),
+    ]:
+        if snippet not in workflow:
+            return fail(f"build.yml regression suite is missing {label}: {snippet}")
+    return 0
+
+
+def check_hifi34_per_channel_contract(repo_root: Path) -> int:
+    """Hi-Fi decode on CH3/4 (gui_hifi34.c): PER-CHANNEL decoders
+    (harrypm 2026-12-12: "the decoder is not channel isolated" - the panel
+    decodes the channel it is opened on), and the monitor-cycle invariant:
+    while a hifi34 worker exists its audio decode stays enabled (a CH1/2 <->
+    CH3/4 or Audio Mon cycle used to disable the outgoing monitor source and
+    nothing re-enabled it, killing the whole decode - the HiFi panel shares
+    the audio path)."""
+    h34_c = read_text(repo_root / "misrc_tools/misrc_gui/processing/gui_hifi34.c")
+    for snippet, label in [
+        ("gui_hifi34_get_status_channel", "the per-channel status"),
+        ("gui_hifi34_copy_recent_channel", "the per-channel history ring"),
+        ("panel_has_view(&app->panel_config_a, PANEL_VIEW_HIFI)", "the panel-driven decode candidates"),
+        ("gui_rf_preview_worker_set_audio_enabled(w, true)", "the audio-enable invariant re-assert"),
+    ]:
+        if snippet not in h34_c:
+            return fail(f"gui_hifi34.c per-channel decode is missing {label}: {snippet}")
+    cvbs_c = read_text(repo_root / "misrc_tools/misrc_gui/signal/gui_cvbs.c")
+    if "rf_routes_own_worker(s_rf_audio_source)" not in cvbs_c:
+        return fail(
+            "gui_cvbs.c must not audio-disable the gui_hifi34 override worker on a monitor "
+            "source change (rf_routes_own_worker guard: only route-owned workers are "
+            "re-enabled by the routes loop)"
+        )
+    panel_c = read_text(repo_root / "misrc_tools/misrc_gui/visualization/gui_hifi_panel.c")
+    if "gui_hifi34_copy_recent_channel(channel," not in panel_c:
+        return fail("gui_hifi_panel.c must render the channel it is opened on (per-channel ring)")
+    return 0
+
+
 def check_docs_layout_contract(repo_root: Path) -> int:
     """HARD rule (misrc_tools/misrc_gui/dev/docs_folder_rules.md):
     user-facing sub-docs live in docs/.
@@ -3138,7 +3195,9 @@ def main() -> int:
         ("local build bootstrap contract", lambda: check_local_build_bootstrap_contract(repo_root, dev_notes_path, installation_md_path)),
         ("local deps cache contract", lambda: check_local_deps_cache_contract(repo_root, workflow_path, dev_notes_path, installation_md_path)),
         ("local CI guard gate contract", lambda: check_local_guard_gate_contract(repo_root)),
+        ("CI regression suite contract", lambda: check_ci_regression_suite_contract(repo_root)),
         ("playback drag-and-drop contract", lambda: check_playback_drag_drop_contract(repo_root)),
+        ("Hi-Fi CH3/4 per-channel decode contract", lambda: check_hifi34_per_channel_contract(repo_root)),
         ("Windows modal move/size render contract", lambda: check_windows_modal_resize_contract(repo_root)),
         ("SECAM FM-chroma mode contract", lambda: check_secam_mode_contract(repo_root)),
         ("raw direct passthrough contract", lambda: check_raw_direct_passthrough_contract(repo_root)),

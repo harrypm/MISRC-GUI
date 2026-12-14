@@ -29,6 +29,14 @@ void gui_settings_save(const gui_settings_t *settings) {
     (void)settings;
 }
 
+/* The capture-start/stop shims exist for harness TUs that compile ONLY
+ * gui_playback.c (its poll_start/stop paths reference them). The capture
+ * watchdog harness compiles gui_capture.c itself - the REAL definitions -
+ * so that target defines GUI_PLAYBACK_AUDIO_STUB_OMIT_CAPTURE_START to
+ * omit these two and avoid duplicate definitions at link time (broken
+ * since 14ab280 added them, unnoticed because the local build gate runs
+ * only the static guards + main binary, not the test suite). */
+#ifndef GUI_PLAYBACK_AUDIO_STUB_OMIT_CAPTURE_START
 int gui_app_start_capture(gui_app_t *app) {
     const char *file_a = app->settings.playback_file_a;
     const char *file_b = app->settings.playback_file_b;
@@ -38,3 +46,4 @@ int gui_app_start_capture(gui_app_t *app) {
 void gui_app_stop_capture(gui_app_t *app) {
     gui_playback_stop(app);
 }
+#endif /* GUI_PLAYBACK_AUDIO_STUB_OMIT_CAPTURE_START */

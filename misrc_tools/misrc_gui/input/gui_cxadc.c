@@ -561,6 +561,102 @@ static int cxadc_win_set_center_offset(int card_idx, int value)
     cxadc_win_wmi_close(&w);
     return rc;
 }
+
+// Generic CxadcWin_Config property read/write for the gain controls
+// (Level = sint32 0..31, EnableSixDB = boolean). Same open / find /
+// PutInstance / fresh-GetObject readback shape as CenterOffset above. The
+// driver applies both to the card's AGC gain register immediately
+// (cx_ctrl_set_level / cx_ctrl_set_sixdb -> cx_set_level), so a write
+// during capture takes effect live, and stores them in the registry.
+static int cxadc_win_get_config_value(int card_idx, const wchar_t *prop,
+                                      bool is_bool, long *value_out)
+{
+    if (!value_out) return -1;
+    cxadc_win_wmi_t w;
+    if (cxadc_win_wmi_open(&w) != 0) return -1;
+
+    int rc = -1;
+    wchar_t instance[256];
+    wchar_t obj_path[512];
+    do {
+        if (cxadc_win_wmi_find_card_instance(&w, card_idx, instance,
+                                             sizeof(instance) / sizeof(instance[0])) != 0) break;
+        if (cxadc_win_wmi_config_object_path(instance, obj_path,
+                                             sizeof(obj_path) / sizeof(obj_path[0])) != 0) {
+            errno = EIO;
+            break;
+        }
+        IWbemClassObject *cfg = NULL;
+        if (cxadc_win_wmi_get_config(&w, obj_path, &cfg) != 0) break;
+        if (is_bool) {
+            bool b = false;
+            rc = cxadc_win_wmi_read_bool(cfg, prop, &b);
+            if (rc == 0) *value_out = b ? 1 : 0;
+        } else {
+            rc = cxadc_win_wmi_read_long(cfg, prop, value_out);
+        }
+        cfg->lpVtbl->Release(cfg);
+    } while (0);
+
+    cxadc_win_wmi_close(&w);
+    return rc;
+}
+
+static int cxadc_win_set_config_value(int card_idx, const wchar_t *prop,
+                                      bool is_bool, long value)
+{
+    cxadc_win_wmi_t w;
+    if (cxadc_win_wmi_open(&w) != 0) return -1;
+
+    int rc = -1;
+    wchar_t instance[256];
+    wchar_t obj_path[512];
+    do {
+        if (cxadc_win_wmi_find_card_instance(&w, card_idx, instance,
+                                             sizeof(instance) / sizeof(instance[0])) != 0) break;
+        if (cxadc_win_wmi_config_object_path(instance, obj_path,
+                                             sizeof(obj_path) / sizeof(obj_path[0])) != 0) {
+            errno = EIO;
+            break;
+        }
+        IWbemClassObject *cfg = NULL;
+        if (cxadc_win_wmi_get_config(&w, obj_path, &cfg) != 0) break;
+        int put_rc = is_bool ? cxadc_win_wmi_put_bool(cfg, prop, value != 0)
+                             : cxadc_win_wmi_put_long(cfg, prop, value);
+        if (put_rc != 0 ||
+            cxadc_win_wmi_put_instance(&w, cfg, "PutInstance(CxadcWin_Config)") != 0) {
+            cfg->lpVtbl->Release(cfg);
+            break;
+        }
+        cfg->lpVtbl->Release(cfg);
+
+        // Readback via a fresh GetObject to confirm the applied value.
+        IWbemClassObject *chk = NULL;
+        if (cxadc_win_wmi_get_config(&w, obj_path, &chk) != 0) break;
+        long readback = 0;
+        if (is_bool) {
+            bool b = false;
+            rc = cxadc_win_wmi_read_bool(chk, prop, &b);
+            readback = b ? 1 : 0;
+        } else {
+            rc = cxadc_win_wmi_read_long(chk, prop, &readback);
+        }
+        chk->lpVtbl->Release(chk);
+        if (rc != 0) break;
+        long expected = is_bool ? (value != 0 ? 1 : 0) : value;
+        if (readback != expected) {
+            fprintf(stderr,
+                    "[CXADC] WMI: %ls readback mismatch on card %d "
+                    "(expected %ld got %ld)\n",
+                    prop, card_idx, expected, readback);
+            errno = EIO;
+            rc = -1;
+        }
+    } while (0);
+
+    cxadc_win_wmi_close(&w);
+    return rc;
+}
 #endif
 
 extern volatile atomic_int do_exit;
@@ -809,6 +905,111 @@ int gui_cxadc_set_tenbit(int card_idx, bool enabled)
     #endif
     return cxadc_sysfs_write_int_param(card_idx, "tenbit", enabled ? 1 : 0);
 #endif
+}
+
+// --- Gain: ADC level (0..31) + 6 dB boost ---
+// All three drivers apply these to the CX2388x AGC gain register
+// (MO_AGC_GAIN_ADJ4) while the card streams: Linux re-writes the register
+// from the sysfs values on every read, cxadc-win writes it in the WMI set
+// handler. macOS refuses configure() while its capture runs (the caller
+// gets -1 with gui_cxadc_macos_error() set).
+int gui_cxadc_get_level(int card_idx, int *value_out)
+{
+    if (!value_out) return -1;
+#if defined(_WIN32)
+    long v = 0;
+    if (cxadc_win_get_config_value(card_idx, L"Level", false, &v) != 0) return -1;
+    *value_out = (int)v;
+    return 0;
+#elif defined(__APPLE__)
+    return gui_cxadc_macos_get_card(card_idx, "level", value_out);
+#else
+    return cxadc_sysfs_read_int_param(card_idx, "level", value_out);
+#endif
+}
+
+int gui_cxadc_set_level(int card_idx, int value)
+{
+    if (value < CXADC_LEVEL_MIN) value = CXADC_LEVEL_MIN;
+    if (value > CXADC_LEVEL_MAX) value = CXADC_LEVEL_MAX;
+#if defined(_WIN32)
+    return cxadc_win_set_config_value(card_idx, L"Level", false, value);
+#elif defined(__APPLE__)
+    return gui_cxadc_macos_set_card(card_idx, "level", value);
+#else
+    return cxadc_sysfs_write_int_param(card_idx, "level", value);
+#endif
+}
+
+int gui_cxadc_get_sixdb(int card_idx, bool *enabled_out)
+{
+    if (!enabled_out) return -1;
+    int raw = 0;
+#if defined(_WIN32)
+    long v = 0;
+    if (cxadc_win_get_config_value(card_idx, L"EnableSixDB", true, &v) != 0) return -1;
+    raw = (int)v;
+#elif defined(__APPLE__)
+    if (gui_cxadc_macos_get_card(card_idx, "sixdb", &raw) != 0) return -1;
+#else
+    if (cxadc_sysfs_read_int_param(card_idx, "sixdb", &raw) != 0) return -1;
+#endif
+    *enabled_out = (raw != 0);
+    return 0;
+}
+
+int gui_cxadc_set_sixdb(int card_idx, bool enabled)
+{
+#if defined(_WIN32)
+    return cxadc_win_set_config_value(card_idx, L"EnableSixDB", true, enabled ? 1 : 0);
+#elif defined(__APPLE__)
+    return gui_cxadc_macos_set_card(card_idx, "sixdb", enabled ? 1 : 0);
+#else
+    return cxadc_sysfs_write_int_param(card_idx, "sixdb", enabled ? 1 : 0);
+#endif
+}
+
+// Capture-start hook: write the user's saved gain picks (settings keys
+// cxadc_level_a/b, cxadc_sixdb_a/b; -1 = never picked, the driver's value
+// stays). Like the tenbit path, a card already at the saved value gets no
+// write, so a rig whose sysfs parameters are root-only still starts. A
+// failed write only warns: capture continues at the card's current gain.
+static void cxadc_apply_gain_settings(gui_app_t *app, int card_count)
+{
+    for (int i = 0; i < card_count && i < CXADC_MAX_CARDS; i++) {
+        int want_level = app->settings.cxadc_level_card[i];
+        int want_sixdb = app->settings.cxadc_sixdb_card[i];
+        if (want_level >= CXADC_LEVEL_MIN && want_level <= CXADC_LEVEL_MAX) {
+            int cur = -1;
+            if (gui_cxadc_get_level(i, &cur) != 0 || cur != want_level) {
+                if (gui_cxadc_set_level(i, want_level) == 0) {
+                    fprintf(stderr, "[CXADC] card %d: level %d applied (saved setting)\n", i, want_level);
+                } else {
+                    fprintf(stderr, "[CXADC] card %d: could not apply saved level %d: %s (errno %d)\n",
+                            i, want_level, strerror(errno), errno);
+                    gui_app_set_status(app, "CXADC: could not apply saved gain level (permission?)");
+                }
+            }
+        }
+        if (want_sixdb == 0 || want_sixdb == 1) {
+            bool cur = false;
+            if (gui_cxadc_get_sixdb(i, &cur) != 0 || (cur ? 1 : 0) != want_sixdb) {
+                if (gui_cxadc_set_sixdb(i, want_sixdb == 1) == 0) {
+                    fprintf(stderr, "[CXADC] card %d: 6 dB boost %s applied (saved setting)\n",
+                            i, want_sixdb ? "on" : "off");
+                } else {
+                    fprintf(stderr, "[CXADC] card %d: could not apply saved 6 dB boost: %s (errno %d)\n",
+                            i, strerror(errno), errno);
+                    gui_app_set_status(app, "CXADC: could not apply saved 6 dB setting (permission?)");
+                }
+            }
+        }
+        int level = -1;
+        bool sixdb = false;
+        if (gui_cxadc_get_level(i, &level) == 0 && gui_cxadc_get_sixdb(i, &sixdb) == 0) {
+            fprintf(stderr, "[CXADC] card %d gain: level=%d sixdb=%d\n", i, level, sixdb ? 1 : 0);
+        }
+    }
 }
 
 // --- Hardware sample-rate detection ---
@@ -2956,6 +3157,7 @@ int gui_cxadc_start(gui_app_t *app, int card_count, bool misrc_clockgen_mode)
 #endif
             return -1;
         }
+        cxadc_apply_gain_settings(app, card_count);
 
         if (cxadc_open_cards(&s_cxadc, card_count) != 0) {
 #if defined(__APPLE__)

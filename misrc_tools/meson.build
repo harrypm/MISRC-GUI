@@ -937,8 +937,11 @@ if raylib_dep.found()
     endforeach
     overlay_test_deps += meson.get_compiler('c').find_library('m', required: false)
     if rtlsdr_enabled
+      # common/file_utils.c: threading.h's core-policy sysfs readers open
+      # through file_open_read_utf8 (see threading.h; same for the other
+      # thrd_create_with_priority / core-policy targets below).
       rtl_settling_test = executable('gui_rtlsdr_settling_test',
-        'test/gui_rtlsdr_settling_test.c',
+        ['test/gui_rtlsdr_settling_test.c', 'common/file_utils.c'],
         dependencies: overlay_test_deps + [dependency('threads')],
         include_directories: gui_includes, c_args: cflags,
         override_options: ['b_ndebug=false'])
@@ -1159,7 +1162,8 @@ if raylib_dep.found()
       link_args: ldflags,
       override_options: ['b_lto=true', 'optimization=2'],
     )
-        test('gui_cvbs_baseband', cvbs_baseband_test, timeout: 120)
+        # Measured ~142 s on an 18-core desktop (over the old 120 s budget).
+        test('gui_cvbs_baseband', cvbs_baseband_test, timeout: 300)
     cvbs_field_order_test = executable('gui_cvbs_field_order_test',
       ['test/gui_cvbs_field_order_test.c', 'common/rb_event.c', 'misrc_gui/signal/gui_trigger.c', 'misrc_gui/signal/gui_hs_trigger.c',
        'misrc_gui/signal/gui_vectorscope.c', 'misrc_gui/signal/gui_wfm.c',
@@ -1222,10 +1226,12 @@ if raylib_dep.found()
       'test/gui_audio_hifi_monitor_test.c',
       dependencies: overlay_test_deps + [dependency('threads')],
       include_directories: gui_includes, c_args: gui_cflags, link_args: ldflags)
-    test('gui_audio_hifi_monitor', audio_hifi_monitor_test)
+    # Real-time paced audio work: ~32 s measured on an 18-core desktop (the
+    # default 30 s budget timed it out); keep headroom for slower CI runners.
+    test('gui_audio_hifi_monitor', audio_hifi_monitor_test, timeout: 90)
     if soxr_dep.found()
       audio_soxr_lifecycle_test = executable('gui_audio_soxr_lifecycle_test',
-        'test/gui_audio_soxr_lifecycle_test.c',
+        ['test/gui_audio_soxr_lifecycle_test.c', 'common/file_utils.c'],
         dependencies: overlay_test_deps + [dependency('threads')],
         include_directories: gui_includes, c_args: gui_cflags, link_args: ldflags)
       test('gui_audio_soxr_lifecycle', audio_soxr_lifecycle_test)
@@ -1237,7 +1243,9 @@ if raylib_dep.found()
        'test/gui_playback_audio_stub.c'],
       dependencies: overlay_test_deps + [dependency('threads')],
       include_directories: gui_includes,
-      c_args: gui_cflags,
+      # This TU compiles gui_capture.c itself (the real gui_app_start/stop_
+      # capture); the audio stub must omit its shims or the link sees both.
+      c_args: gui_cflags + ['-DGUI_PLAYBACK_AUDIO_STUB_OMIT_CAPTURE_START'],
       link_args: ldflags,
       override_options: ['b_lto=true', 'optimization=2'],
     )
@@ -1460,7 +1468,7 @@ if host_system == 'linux'
   # least 4, no cap) on desktops, every core on low-power systems, turbo
   # bins are not a big.LITTLE cluster, user affinity limits kept.
   thread_core_set_test = executable('thread_core_set_test',
-    ['test/thread_core_set_test.c'],
+    ['test/thread_core_set_test.c', 'common/file_utils.c'],
     dependencies: [dependency('threads')],
     c_args: cflags,
     link_args: ldflags)
@@ -1468,7 +1476,7 @@ if host_system == 'linux'
   # rtkit priority fallback (common/thread_rtkit.c): skipped (77) where
   # rtkit or an active session is missing (CI runners, SSH).
   thread_rtkit_test = executable('thread_rtkit_test',
-    ['test/thread_rtkit_test.c', 'common/thread_rtkit.c'],
+    ['test/thread_rtkit_test.c', 'common/thread_rtkit.c', 'common/file_utils.c'],
     dependencies: [dependency('threads')],
     c_args: cflags,
     link_args: ldflags + ['-ldl'])
@@ -1477,7 +1485,7 @@ if host_system == 'linux'
     # Low-power core policy: libFLAC's encoder workers spread over every
     # core while the writer keeps to the fast cluster (synthetic policy).
     flac_writer_spread_test = executable('flac_writer_spread_test',
-      ['test/flac_writer_spread_test.c', 'common/flac_writer.c'],
+      ['test/flac_writer_spread_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
       dependencies: [flac_dep, dependency('threads')],
       c_args: cflags,
       link_args: ldflags)
@@ -1490,16 +1498,24 @@ if flac_dep.found()
   # identical to direct writes, the encoder waits only when the queue is
   # full, a failed write fails the encode.
   flac_writer_async_test = executable('flac_writer_async_test',
-    ['test/flac_writer_async_test.c', 'common/flac_writer.c'],
+    ['test/flac_writer_async_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
     dependencies: [flac_dep, dependency('threads')],
     c_args: cflags,
     link_args: ldflags)
   test('flac_writer_async', flac_writer_async_test, timeout: 120)
+  # In-place metadata finalize through the writer's own handle (GVfs SMB
+  # shares refuse the read-write reopen; 2026-12-14).
+  flac_writer_metadata_test = executable('flac_writer_metadata_test',
+    ['test/flac_writer_metadata_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
+    dependencies: [flac_dep, dependency('threads')],
+    c_args: cflags,
+    link_args: ldflags)
+  test('flac_writer_metadata', flac_writer_metadata_test, timeout: 120)
 endif
 
 if windows_flac_affinity_deps.length() > 0
   flac_writer_affinity_test = executable('flac_writer_affinity_test',
-    ['test/flac_writer_affinity_test.c', 'common/flac_writer.c'],
+    ['test/flac_writer_affinity_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
     dependencies: [flac_dep] + windows_flac_affinity_deps,
     c_args: cflags,
     link_args: ldflags)
@@ -1518,7 +1534,9 @@ if flac_dep.found()
      'misrc_gui/signal/gui_rf_resampler.c',
      'misrc_gui/processing/gui_rf_preview_worker.c', 'misrc_gui/signal/gui_beta_hifi.c',
      'misrc_gui/processing/gui_rf_preview_policy.c',
-     'misrc_gui/processing/gui_rf_preview_pressure.c'],
+     'misrc_gui/processing/gui_rf_preview_pressure.c',
+     # threading.h's core-policy sysfs readers open via file_open_read_utf8.
+     'common/file_utils.c'],
     dependencies: rf_record_deps, c_args: rf_test_cflags, link_args: ldflags)
 endif
 
@@ -1605,7 +1623,8 @@ gui_record_direct_test = executable('gui_record_direct_test',
    'misrc_gui/output/gui_record_direct.c',
    'common/buffer_manager.c',
    'common/ringbuffer.c',
-   'common/rb_event.c'],
+   'common/rb_event.c',
+   'common/file_utils.c'],
   dependencies: record_direct_test_deps,
   c_args: cflags,
 )

@@ -112,6 +112,12 @@ static Clay_ElementData Clay_GetElementData(int channel) { return tracks[channel
 void gui_playback_seek_sample_channel(gui_app_t *app, int channel, uint64_t sample) {
     (void)app; ++seek_calls; sought_channel = channel; sought_sample = sample;
 }
+/* The timeline's user seeks go through the link-aware entry point (Synced
+   also moves the peer channel; that mapping lives in gui_playback.c). The
+   timeline contract checked here is the seek on the scrubbed channel. */
+void gui_playback_seek_linked_channel(gui_app_t *app, int channel, uint64_t sample) {
+    gui_playback_seek_sample_channel(app, channel, sample);
+}
 '''
 
 CHECKS = r'''

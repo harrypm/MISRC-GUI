@@ -8,6 +8,7 @@
 #include "gui_playback.h"
 #include "gui_playback_length_cache.h"
 #include "../core/gui_app.h"
+#include "../net/gui_net.h"  // GUI_NET_MODE_CLIENT / MONITOR_CLIENT: remote drops never open kept files locally
 #include "../visualization/gui_fft.h"
 #if LIBFLAC_ENABLED == 1
 #if LIBFFTW_ENABLED
@@ -284,6 +285,18 @@ typedef struct {
     size_t drop_count;
     int drop_zone;
     bool drop_picked[3];
+    /* Kept slot (not replaced by this drop) whose saved file failed the same
+     * content classifier on the worker: apply clears it from the settings so
+     * a stale path cannot veto the drop or survive to the next start
+     * (2026-12-12 Linux player regression: a saved channel A whose file had
+     * been moved aborted every fresh drop with "Playback A failed: open
+     * failed" before the dropped file ever opened). */
+    bool drop_stale[3];
+    size_t drop_stale_cleared;
+    /* Client / Monitor & Remote dispatch the start to the server and never
+     * open the kept files locally: their saved paths are NOT locally
+     * validated (a client without the volume mounted still dispatches). */
+    bool drop_remote;
     size_t drop_rejected;
     size_t drop_extras;
 } playback_load_job_t;
@@ -4700,6 +4713,30 @@ static void gui_playback_classify_job(playback_load_job_t *job) {
         snprintf(job->files[slot], sizeof(job->files[slot]), "%s", path);
         job->drop_picked[slot] = true;
     }
+
+    /* A kept slot's saved file must not veto the drop: re-run the SAME
+     * content classifier on every kept path (header-level I/O only, already
+     * off the UI thread). One that no longer reads - moved/renamed file,
+     * unmounted volume, overwritten content - is marked stale, cleared at
+     * apply time and named on stderr, so the drop starts with the files
+     * that are real on disk right now instead of aborting on the saved
+     * paths. Remote modes dispatch the start to the server and never open
+     * these paths locally, so their kept paths stay untouched. */
+    if (job->drop_remote) return;
+    static const char slot_names[3][16] = {"channel A", "channel B", "monitor audio"};
+    for (int slot = 0; slot < 3; slot++) {
+        if (job->drop_picked[slot] || !job->files[slot][0]) continue;
+        if (atomic_load(&job->cancel)) break;
+        char keep_err[192] = {0};
+        if (gui_playback_classify_drop(job->files[slot], keep_err, sizeof(keep_err)) ==
+            PLAYBACK_DROP_REJECT) {
+            job->drop_stale[slot] = true;
+            job->drop_stale_cleared++;
+            fprintf(stderr, "[PLAYBACK] Drop: kept %s is unreadable - clearing it (%s)\n",
+                    slot_names[slot], keep_err);
+            job->files[slot][0] = '\0';
+        }
+    }
 }
 #endif
 
@@ -6673,6 +6710,8 @@ bool gui_playback_handle_dropped_files(gui_app_t *app, const char *const *paths,
     }
     job->drop_count = count;
     job->drop_zone = gui_playback_drop_zone(app, (Vector2){point_x, point_y});
+    job->drop_remote = app->settings.net_mode == GUI_NET_MODE_CLIENT ||
+                       app->settings.net_mode == GUI_NET_MODE_MONITOR_CLIENT;
     for (size_t i = 0; i < count; i++) {
         if (paths[i] && strlen(paths[i]) < sizeof(*job->drop_paths)) {
             snprintf(job->drop_paths[i], sizeof(*job->drop_paths), "%s", paths[i]);
@@ -6687,7 +6726,20 @@ bool gui_playback_handle_dropped_files(gui_app_t *app, const char *const *paths,
 }
 
 static bool gui_playback_apply_drop(gui_app_t *app, const playback_load_job_t *job) {
+    /* Kept-slot self-heal FIRST (drop_stale is only ever set by the classify
+     * worker - no UI-thread I/O): a saved file this drop did not replace but
+     * that no longer opens/classifies is cleared from the settings. Runs
+     * before the no-playable-files gate so a rejected-only drop still heals
+     * the stale path out. */
+    for (int slot = 0; slot < 3; slot++) {
+        if (!job->drop_stale[slot]) continue;
+        char *dst = slot == 0 ? app->settings.playback_file_a
+                  : slot == 1 ? app->settings.playback_file_b
+                              : app->settings.playback_audio_file;
+        dst[0] = '\0';
+    }
     if (!job->drop_picked[0] && !job->drop_picked[1] && !job->drop_picked[2]) {
+        if (job->drop_stale_cleared) gui_settings_save(&app->settings);
         gui_app_set_status(app, "No playable files in the drop (see the log)");
         return false;
     }
@@ -6701,12 +6753,15 @@ static bool gui_playback_apply_drop(gui_app_t *app, const playback_load_job_t *j
         snprintf(app->settings.playback_audio_file, sizeof(app->settings.playback_audio_file), "%s", job->files[2]);
     }
     gui_settings_save(&app->settings);
-    fprintf(stderr, "[PLAYBACK] Drop: zone=%c A=%s B=%s audio=%s (%zu rejected, %zu extra)\n",
+    fprintf(stderr, "[PLAYBACK] Drop: zone=%c A=%s B=%s audio=%s (%zu rejected, %zu extra, %zu stale cleared)\n",
             job->drop_zone == 0 ? 'A' : 'B',
-            app->settings.playback_file_a[0] ? app->settings.playback_file_a : "(keep)",
-            app->settings.playback_file_b[0] ? app->settings.playback_file_b : "(keep)",
-            app->settings.playback_audio_file[0] ? app->settings.playback_audio_file : "(none)",
-            job->drop_rejected, job->drop_extras);
+            job->drop_stale[0] ? "(cleared: unreadable)"
+                : app->settings.playback_file_a[0] ? app->settings.playback_file_a : "(keep)",
+            job->drop_stale[1] ? "(cleared: unreadable)"
+                : app->settings.playback_file_b[0] ? app->settings.playback_file_b : "(keep)",
+            job->drop_stale[2] ? "(cleared: unreadable)"
+                : app->settings.playback_audio_file[0] ? app->settings.playback_audio_file : "(none)",
+            job->drop_rejected, job->drop_extras, job->drop_stale_cleared);
 
     for (int i = 0; i < app->device_count; i++) {
         if (app->devices[i].type == DEVICE_TYPE_PLAYBACK) {
@@ -6760,7 +6815,17 @@ int gui_playback_poll_start(gui_app_t *app) {
             return -1;
         }
         // Keep normal capture dispatch, including forwarding remote starts.
-        return gui_app_start_capture(app) == 0 && gui_playback_is_starting(app) ? 0 : -1;
+        int drop_started = gui_app_start_capture(app) == 0 && gui_playback_is_starting(app) ? 0 : -1;
+        if (drop_started == 0 && job->drop_stale_cleared) {
+            // The worker healed out kept file(s) that no longer read; say so
+            // in the status bar (paths + reasons are on stderr) so a
+            // self-healed drop is never silent.
+            gui_app_set_status(app,
+                job->drop_stale_cleared == 1
+                    ? "Loading playback - cleared 1 unreadable saved file (see the log)"
+                    : "Loading playback - cleared unreadable saved files (see the log)");
+        }
+        return drop_started;
     }
 
     playback_ctx_t *prepared = job->prepared;
@@ -6918,6 +6983,30 @@ void gui_playback_seek_sample_channel(gui_app_t *app, int channel, uint64_t samp
         sample = total_samples - 1;
     }
     atomic_store(&s_playback->pending_seek[channel_b], sample);
+}
+
+void gui_playback_seek_linked_channel(gui_app_t *app, int channel, uint64_t sample) {
+    if (!app || (channel != 0 && channel != 1)) return;
+    gui_playback_seek_sample_channel(app, channel, sample);
+    if (atomic_load(&app->playback_link_separate)) return;   // Separate: per-channel
+    // Link: Synced locks the player position of BOTH channels (harrypm
+    // 2026-12-12: "link synced does not lock the player pos of both
+    // channels"): map the clamped target through stream TIME onto the peer
+    // file - the pair can carry different RF rates (20 MSPS video +
+    // 10 MSPS Hi-Fi), so samples do not map 1:1, seconds do.
+    const int peer = channel == 0 ? 1 : 0;
+    const uint64_t total = channel == 1 ? s_playback->info_b.total_samples
+                                        : s_playback->info_a.total_samples;
+    const uint64_t peer_total = peer == 1 ? s_playback->info_b.total_samples
+                                          : s_playback->info_a.total_samples;
+    const double rate = s_playback->channel_rate_hz[channel];
+    const double peer_rate = s_playback->channel_rate_hz[peer];
+    if (total == 0 || peer_total == 0 || !(rate > 0.0) || !(peer_rate > 0.0)) return;
+    if (sample >= total) sample = total - 1;   // same clamp the primitive applied
+    const double seconds = (double)sample / rate;
+    uint64_t peer_sample = (uint64_t)(seconds * peer_rate + 0.5);
+    if (peer_sample >= peer_total) peer_sample = peer_total - 1;
+    gui_playback_seek_sample_channel(app, peer, peer_sample);
 }
 
 bool gui_playback_display_hold_channel(gui_app_t *app, int channel) {

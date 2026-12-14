@@ -158,6 +158,12 @@ void gui_playback_toggle_pause(gui_app_t *app);
 void gui_playback_seek_normalized(gui_app_t *app, double position);
 void gui_playback_seek_sample(gui_app_t *app, uint64_t sample);
 void gui_playback_seek_sample_channel(gui_app_t *app, int channel, uint64_t sample); // channel: 0=A, 1=B
+/* User-facing seek (timeline scrub / wheel / cut-marker goto). Link: Synced
+ * LOCKS the player position of both channels: the target sample (in
+ * `channel`'s resolved rate domain) is mapped through stream time onto the
+ * peer file (mixed-rate pairs map correctly) and both channels seek. Link:
+ * Separate keeps it per-channel. */
+void gui_playback_seek_linked_channel(gui_app_t *app, int channel, uint64_t sample);
 // Field / frame step to sample: while paused, a short hop forward runs the
 // preview on to it (no rewind); otherwise a seek with a 0.2 s lead-in
 // instead of the scrub's 3 s / 256-batch one.

@@ -36,6 +36,8 @@ Use lowercase with underscores:
 | `prompt_raw_readout_cxadc_single_flacwarn_bug.md` | RAW readout fix + CXADC single-card mode + FLAC-off startup warning prompt log |
 | `prompt_appimage_taskbar_desktop_icon_readme.md` | AppImage Desktop-icon cleanup + stable WM_CLASS / taskbar identity prompt log |
 | `prompt_cxadc_direct_native_raw_stream_readme.md` | CXADC direct native RAW stream (byte-exact `.u8`/`.u16`, converted `.s8`/`.s16`) prompt log |
+| [`prompt_cxadc_gain_sixdb_readme.md`](prompt_cxadc_gain_sixdb_readme.md) | CXADC gain level + 6 dB boost sidebar rows (Linux/Windows/macOS), UX sign-off record |
+| [`prompt_smb_share_write_read_bug.md`](prompt_smb_share_write_read_bug.md) | SMB share recording/playback: in-place FLAC metadata finalize (GVfs refuses the reopen), write/read throughput findings |
 | `cxadc_win_lockstep_notes.md` | CXADC-Win (Windows driver) lock-step dev notes |
 | `gui_automation_flags_rules.md` | HARD rule: every GUI element carries a CLI flag / config key for automated testing (inventory + gaps) |
 | `gui_output_verification_rules.md` | HARD rule: headless verification must read what the GUI displays (render-path conversion contracts) |
@@ -54,7 +56,9 @@ Use lowercase with underscores:
 | [`prompt_capture_cpu_readme.md`](prompt_capture_cpu_readme.md) | Capture path CPU optimisation (branch `perf/capture-cpu`): perf recipe, line CRC by PCLMULQDQ / PMULL, vectorised clip / peak statistics, before / after profile, next candidates |
 | [`prompt_capture_core_set_bug.md`](prompt_capture_core_set_bug.md) | Missed frames beside vrecord: ntfs-3g output drive and 4 KB writes (glibc ignores setvbuf's size with a NULL buffer), the FLAC output queue, Turbo Boost Max 3.0 favoured cores taken for a big cluster (v1.2.8), the core policy (desktops half the fast cluster, low-power systems every core; `MISRC_CPU_CORES`), rtkit nice fallback, FLAC verify throughput |
 | [`output_stdio_buffer_and_rf_rate_provisions.md`](output_stdio_buffer_and_rf_rate_provisions.md) | HARD note: capture output buffering for every device and target (8 MB stdio buffer, FLAC output queue and its size rule, core rule), RF rate provisions, byte-rate table for qualifying an output target |
-| `docs_folder_rules.md` | HARD rule: user-facing sub-docs live in `docs/` (root keeps only README/CONTRIBUTING/INSTALLATION/TECHNICAL/UPDATE/LICENSE*); enforced by the docs layout CI guard |
+| `docs_folder_rules.md` | HARD rule: user-facing sub-docs live in docs/ (root keeps only README/CONTRIBUTING/INSTALLATION/TECHNICAL/UPDATE/LICENSE*); enforced by the docs layout CI guard |
+| `prompt_linux_player_dragdrop_bug.md` | Linux player drag-and-drop: stale saved channel file vetoed every drop (kept-slot self-heal), threading.h sysfs open convention, suite/CI repairs, 77/77 |
+| `prompt_hifi_monitor_cycle_isolation_bug.md` | HiFi decode: monitor-cycle kill (audio-enable invariant + route-ownership guard) and per-channel decoders (panel decodes its own channel); live-verified |
 
 ### When starting a new prompt
 

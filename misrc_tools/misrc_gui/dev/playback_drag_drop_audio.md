@@ -53,6 +53,23 @@ silently removed.
    five gui_playback harness targets (resolve / watchdog / seek / start /
    reconnect). A new gui_audio dependency from gui_playback.c must extend
    the stub, not leak raylib into the harnesses.
+7. A KEPT SLOT'S SAVED FILE NEVER VETOES A DROP (2026-12-12, Linux player
+   regression: a saved channel A whose file had been moved away aborted
+   every fresh drop with "Playback A failed: open failed" — the dropped
+   file never even opened, so drops looked broken "from all volumes").
+   After classifying the dropped files, the SAME worker re-runs the content
+   classifier on every KEPT slot (header-level I/O only); a path that no
+   longer reads (moved/renamed file, unmounted volume, overwritten
+   content) is marked `drop_stale`, `gui_playback_apply_drop` clears it
+   from the settings (self-heal, persisted) and names it on stderr, and
+   the drop starts with what is real on disk. Only REJECT clears — a
+   domain drift (audio-rate header on an RF slot) keeps the file. Remote
+   modes (Client / Monitor & Remote, `drop_remote`) dispatch the start to
+   the server and never open these paths locally, so their kept paths are
+   left untouched. Guarded by the ci_guard `playback drag-and-drop
+   contract` (`drop_stale_cleared` + `drop_remote` snippets) and the
+   `start_test_drop_stale_kept` regression (stale A + B drop starts; junk
+   drop still heals; valid kept A retained).
 
 ## Known limitations (accepted, recorded)
 
