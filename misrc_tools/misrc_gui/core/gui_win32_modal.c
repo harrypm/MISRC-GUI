@@ -296,7 +296,10 @@ void gui_win32_caption_command(int cmd)
     if (!s_hwnd) return;
     WPARAM sc = cmd == 0 ? SC_MINIMIZE : cmd == 2 ? SC_CLOSE
               : (IsZoomed(s_hwnd) ? SC_RESTORE : SC_MAXIMIZE);
-    PostMessageW(s_hwnd, WM_SYSCOMMAND, sc, 0);
+    // SC_CLOSE through DefWindowProc did not always produce WM_CLOSE (the drawn close
+    // button did nothing): post WM_CLOSE itself, as the system close does.
+    if (cmd == 2) PostMessageW(s_hwnd, WM_CLOSE, 0, 0);
+    else PostMessageW(s_hwnd, WM_SYSCOMMAND, sc, 0);
 }
 
 // Returns true (and *out) when the app caption handles the message.

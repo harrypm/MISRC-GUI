@@ -19,6 +19,7 @@ A universal cross platform GUI tool for interfacing with and visualising monitor
 - FX3 (Generic tinkering firmware support)
 - DdD (Domesday Duplicator)
 - FX3ADC (100mhz MUSE capture device)
+- [MWADC](https://github.com/JonasCz/mwadc) (Magewell Pro Capture PCIe cards as ADC), currently Windows only
 
 
 ## Downloads
@@ -105,6 +106,17 @@ ls -l /sys/class/cxadc/cxadc*/device/parameters/center_offset
 ```
 
 Expected group is `video` (e.g. `root video`).
+
+</details>
+
+<details closed>
+<summary>Magewell PCIe capture card (mwadc) setup</summary>
+<br>
+
+* Install Magewell's driver if you don't have it already. Tested against 1.3.0.4076 but should also work on later versions.
+* Install MWCaptureRT.exe from [the mwadc releases page](https://github.com/JonasCz/mwadc/releases) - this is Magewell's "SDK runtime" that we use to talk to the driver.
+* Select your device in the list, "Magewell settings..." to see options.
+See [mwadc repo](https://github.com/JonasCz/mwadc) for more info.
 
 </details>
 

@@ -2929,7 +2929,11 @@ def check_audio_record_alignment_contract(repo_root: Path) -> int:
         (audio_c, "s_audio_record_start_tail = atomic_load_explicit(", "latched Start cursor"),
         (audio_c, "s_audio_record_stop_tail = atomic_load_explicit(", "latched Stop cursor"),
         (audio_c, "static void audio_write_recorded_block(", "shared block-write helper"),
-        (audio_c, "bufmgr_read_begin(a->bufmgr, BUF_CAPTURE_AUDIO, take, 0)", "no-wait reads at the recorded boundaries"),
+        # Boundary reads wait (bounded) only when a cut cursor lies ahead of the
+        # producer: the Magewell line-in (PR #34) trails its RF by up to a
+        # frame. Every other source has the data in the ring already, so the
+        # read returns at once, as the timeout-0 reads before it did.
+        (audio_c, "bufmgr_read_begin(a->bufmgr, BUF_CAPTURE_AUDIO, take, AUDIO_RECORD_CURSOR_WAIT_MS)", "bounded waits at the recorded boundaries"),
         (audio_c, "[AUDIO] Record start aligned", "start-alignment log line"),
         (audio_c, "[AUDIO] Record stop aligned", "stop-alignment log line"),
         (audio_c, "file_open_utf8(s_audio_record_paths[i]", "recording opens latched WAV output paths"),
@@ -2939,6 +2943,10 @@ def check_audio_record_alignment_contract(repo_root: Path) -> int:
     for text, snippet, label in required_snippets:
         if snippet not in text:
             return fail(f"Audio record alignment contract missing {label}: {snippet}")
+    wait_match = re.search(r"#define AUDIO_RECORD_CURSOR_WAIT_MS (\d+)", audio_c)
+    if not wait_match or int(wait_match.group(1)) > 1000:
+        return fail("AUDIO_RECORD_CURSOR_WAIT_MS must be defined and at most 1000 ms "
+                    "(the audio thread holds the meters and monitor while it waits)")
 
     # The transition handler must sit at the TOP of the audio loop, before
     # the main full-block read, so transitions are observed within the
