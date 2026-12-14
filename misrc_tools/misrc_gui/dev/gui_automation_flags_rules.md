@@ -47,6 +47,10 @@ GUI autoload trigger flag.**
 - Test Gen tape format (waveform Fmt button, FM RF panels): `--gen-format
   <vhs|svhs|betamax|video8|hi8|0-4>`; config key `gen_tape_format` (0-4). [2026-11-03]
 - Device selection: `--select-device <index-or-name>` (+ persisted pick).
+- Devices that are not attached: `--simulate-device <kind>[+drops][+armfail]` (repeatable;
+  Linux/macOS builds; input/gui_device_sim.h). Kinds `magewell` (= `magewell-hdmi`), `magewell-dvi`,
+  `magewell-aio`, `magewell-dual-dvi`, `magewell-nosdk`. Logs `[SIM] simulated device: <kind>`;
+  combine with `--select-device Magewell` (Dual DVI channels: `00-0` / `00-1`).
 - Capture start: `--auto-capture`; record cycle: `--auto-record <seconds>`.
 - Whole settings panel: `--config <file>` — every `gui_settings_t` key
   (capture A/B, FLAC, resample, audio outputs, UI scale, net mode, ...).
@@ -61,7 +65,7 @@ GUI autoload trigger flag.**
 - Playback position: `--seek [a:|b:]<hh:mm:ss[.fff]|mm:ss|seconds>` (the playback
   row's timecode; once playback runs; `[AUTO] --seek:` log lines). With
   `--auto-pause 0` it opens paused there. [2026-12-04]
-- Magewell raw ADC (Windows, `mwadc_ffi.dll` present), settings-panel rows: CH A / CH B input
+- Magewell raw ADC (Windows with `mwadc_ffi.dll`, or `--simulate-device magewell` on Linux/macOS), settings-panel rows: CH A / CH B input
   `mwadc_input_a|b` (index into `gui_mwadc_inputs[]`, B `-1` = off), anti-alias `mwadc_aa_mhz` (0 = off), analog input offset `mwadc_input_offset` (120 default, 60, 0, -60 ADC codes), rate `mwadc_rate_hz`; level
   sliders (no calibration; applied live while capturing): analog gain `mwadc_afe_gain` (0-31,
   31 = normal and the maximum), digital gain per ADC `mwadc_gain0..2` (2.8 fixed point, 256 = 1.0;

@@ -2751,7 +2751,11 @@ void gui_app_poll_capture_start(gui_app_t *app) {
             {
                 time_t t = time(NULL);
                 struct tm tmv;
+#ifdef _WIN32
                 localtime_s(&tmv, &t);
+#else
+                localtime_r(&t, &tmv); // --simulate-device magewell on Linux / macOS
+#endif
                 snprintf(app->capture_timestamp, sizeof(app->capture_timestamp), "%04d.%02d.%02d_%02d.%02d.%02d",
                          (tmv.tm_year + 1900), (tmv.tm_mon + 1), (tmv.tm_mday),
                          (tmv.tm_hour), (tmv.tm_min), (tmv.tm_sec));

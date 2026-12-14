@@ -351,8 +351,16 @@ if host_system == 'windows' and not get_option('mwadc').disabled()
   else
     message('Building the Magewell raw-ADC backend; cargo not found, so mwadc_ffi.dll is not built')
   endif
+elif host_system != 'android' and not get_option('mwadc').disabled()
+  # Linux / macOS desktop: no mwadc_ffi yet, so the backend is built for the
+  # device simulator only (--simulate-device magewell, gui_device_sim.c), to
+  # check the Magewell UX without a card. gui_mwadc.c is compiled unmodified
+  # through gui_mwadc_posix.c; without the flag no Magewell device is listed.
+  cflags += ['-DENABLE_MWADC=1']
+  mwadc_enabled = true
+  message('Building the Magewell raw-ADC backend for --simulate-device only (no card support on this OS)')
 elif get_option('mwadc').enabled()
-  error('The Magewell raw-ADC backend (mwadc) is Windows-only for now')
+  error('The Magewell raw-ADC backend (mwadc) is not available on Android')
 endif
 
 # RTL-SDR support (optional, librtlsdr + libusb-1.0 on all platforms).
@@ -673,8 +681,14 @@ if raylib_dep.found()
 
   # Magewell raw-ADC backend (run-time loaded mwadc_ffi.dll)
   if mwadc_enabled
-    sources_gui += ['misrc_gui/input/gui_mwadc.c', 'misrc_gui/ui/gui_ui_mwadc.c']
+    if host_system == 'windows'
+      sources_gui += ['misrc_gui/input/gui_mwadc.c', 'misrc_gui/ui/gui_ui_mwadc.c']
+    else
+      sources_gui += ['misrc_gui/input/gui_mwadc_posix.c', 'misrc_gui/ui/gui_ui_mwadc.c']
+    endif
   endif
+  # --simulate-device: lists devices that are not attached (UX checks).
+  sources_gui += 'misrc_gui/input/gui_device_sim.c'
 
   # Add RTL-SDR support to GUI if available
   if rtlsdr_enabled
@@ -1524,7 +1538,7 @@ if host_system == 'linux'
     # core while the writer keeps to the fast cluster (synthetic policy).
     flac_writer_spread_test = executable('flac_writer_spread_test',
       ['test/flac_writer_spread_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
-      dependencies: [flac_dep, dependency('threads')],
+      dependencies: [flac_dep, dependency('threads'), meson.get_compiler('c').find_library('m', required: false)],
       c_args: cflags,
       link_args: ldflags)
     test('flac_writer_spread', flac_writer_spread_test)
@@ -1532,12 +1546,15 @@ if host_system == 'linux'
 endif
 
 if flac_dep.found()
+  # libm: CI links the vendored static libFLAC.a, whose lpc/window code needs
+  # it (the shared libFLAC brings it in, so local builds never showed it).
+  # First seen 2026-12-14 when CI began running meson test.
   # FLAC writer output queue (common/flac_writer.c, async_output_bytes): files
   # identical to direct writes, the encoder waits only when the queue is
   # full, a failed write fails the encode.
   flac_writer_async_test = executable('flac_writer_async_test',
     ['test/flac_writer_async_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
-    dependencies: [flac_dep, dependency('threads')],
+    dependencies: [flac_dep, dependency('threads'), meson.get_compiler('c').find_library('m', required: false)],
     c_args: cflags,
     link_args: ldflags)
   test('flac_writer_async', flac_writer_async_test, timeout: 120)
@@ -1545,7 +1562,7 @@ if flac_dep.found()
   # shares refuse the read-write reopen; 2026-12-14).
   flac_writer_metadata_test = executable('flac_writer_metadata_test',
     ['test/flac_writer_metadata_test.c', 'common/flac_writer.c', 'common/file_utils.c'],
-    dependencies: [flac_dep, dependency('threads')],
+    dependencies: [flac_dep, dependency('threads'), meson.get_compiler('c').find_library('m', required: false)],
     c_args: cflags,
     link_args: ldflags)
   test('flac_writer_metadata', flac_writer_metadata_test, timeout: 120)

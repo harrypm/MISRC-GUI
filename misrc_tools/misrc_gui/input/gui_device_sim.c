@@ -1,0 +1,877 @@
+/*
+ * MISRC GUI - simulated capture devices (--simulate-device), see gui_device_sim.h.
+ *
+ * Magewell: an implementation of the mwadc C API (third_party/mwadc/ffi/include/mwadc.h)
+ * that generates frames and line-in audio in software, plus the Win32 calls gui_mwadc.c
+ * makes, for non-Windows builds. The real backend code runs on top of it: settings to
+ * config keys, arming, the hsdaoh packing into BUF_CAPTURE_RF, the RF-locked line-in,
+ * live level updates, frame-loss reporting.
+ *
+ * What the simulated card does, so a capture looks like one:
+ *  - list / open / arm / start / stop / restore with the real call order and rules (a live
+ *    re-arm may change only the front end; re-locking takes ~1.5 s, opening ~0.3 s);
+ *  - stream geometry, field layout and formats as mwadc reports them (Y16, RG10, RGB24);
+ *  - frames paced in real time; a frame thread that falls behind skips frames and reports
+ *    gap_frames, as the card does;
+ *  - each ADC sees two tones plus noise; the analog gain, input offset, centre and CP gain
+ *    act on it with the formulas in gui_mwadc.h, so the level controls move the trace;
+ *  - line-in: 1 kHz left / 440 Hz right, RF-locked positions, never ahead of the RF.
+ */
+
+#include "gui_device_sim.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#if defined(ENABLE_MWADC) && !defined(_WIN32)
+#define GUI_DEVICE_SIM_MWADC 1
+#endif
+
+//-----------------------------------------------------------------------------
+// Device list (all platforms)
+//-----------------------------------------------------------------------------
+
+typedef enum {
+    SIM_MW_HDMI,
+    SIM_MW_DVI,
+    SIM_MW_AIO,
+    SIM_MW_DUAL_DVI,
+    SIM_MW_NOSDK,
+} sim_mw_kind_t;
+
+typedef struct {
+    sim_mw_kind_t kind;
+    bool drops;
+    bool armfail;
+    int board; // rotary switch
+} sim_mw_card_t;
+
+#define SIM_MW_MAX 8
+static sim_mw_card_t s_mw_cards[SIM_MW_MAX];
+static int s_mw_count;
+static bool s_mw_nosdk; // a magewell-nosdk card: the SDK runtime is "missing" for all of them
+
+static const struct {
+    const char *name;
+    sim_mw_kind_t kind;
+} s_kinds[] = {
+    { "magewell", SIM_MW_HDMI },
+    { "magewell-hdmi", SIM_MW_HDMI },
+    { "magewell-dvi", SIM_MW_DVI },
+    { "magewell-aio", SIM_MW_AIO },
+    { "magewell-dual-dvi", SIM_MW_DUAL_DVI },
+    { "magewell-nosdk", SIM_MW_NOSDK },
+};
+
+const char *gui_device_sim_kinds_help(void) {
+    return "  magewell, magewell-hdmi  Magewell Pro Capture HDMI (component/CVBS/S-video, line-in)\n"
+           "  magewell-dvi             Pro Capture DVI (VGA jacks, line-in)\n"
+           "  magewell-aio             Pro Capture AIO (every jack, line-in)\n"
+           "  magewell-dual-dvi        Pro Capture Dual DVI (two channels, no line-in)\n"
+           "  magewell-nosdk           card present, Magewell runtime not installed\n"
+           "  modifiers: +drops (a lost frame about every 10 s), +armfail (arming fails)\n";
+}
+
+bool gui_device_sim_any(void) {
+    return s_mw_count > 0;
+}
+
+bool gui_device_sim_add(const char *spec, char *err, size_t err_len) {
+    char buf[96];
+    if (!spec || !*spec || strlen(spec) >= sizeof(buf)) {
+        snprintf(err, err_len, "--simulate-device needs a kind:\n%s", gui_device_sim_kinds_help());
+        return false;
+    }
+    snprintf(buf, sizeof(buf), "%s", spec);
+    for (char *p = buf; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    char *mods = strchr(buf, '+');
+    if (mods) *mods++ = 0;
+    int k = -1;
+    for (size_t i = 0; i < sizeof(s_kinds) / sizeof(s_kinds[0]); i++)
+        if (strcmp(buf, s_kinds[i].name) == 0) k = (int)i;
+    if (k < 0) {
+        snprintf(err, err_len, "unknown --simulate-device kind '%s'; kinds:\n%s", buf, gui_device_sim_kinds_help());
+        return false;
+    }
+    sim_mw_card_t card = { .kind = s_kinds[k].kind };
+    while (mods && *mods) {
+        char *next = strchr(mods, '+');
+        if (next) *next++ = 0;
+        if (strcmp(mods, "drops") == 0) card.drops = true;
+        else if (strcmp(mods, "armfail") == 0) card.armfail = true;
+        else {
+            snprintf(err, err_len, "unknown --simulate-device modifier '+%s' (+drops, +armfail)", mods);
+            return false;
+        }
+        mods = next;
+    }
+#ifndef GUI_DEVICE_SIM_MWADC
+    (void)card;
+    snprintf(err, err_len,
+             "--simulate-device %s: the Magewell simulation is built into Linux and macOS desktop "
+             "builds only (Windows loads the real mwadc_ffi.dll)", spec);
+    return false;
+#else
+    if (s_mw_count >= SIM_MW_MAX) {
+        snprintf(err, err_len, "at most %d simulated Magewell cards", SIM_MW_MAX);
+        return false;
+    }
+    card.board = s_mw_count;
+    if (card.kind == SIM_MW_NOSDK) s_mw_nosdk = true;
+    s_mw_cards[s_mw_count++] = card;
+    if (err_len) err[0] = 0;
+    return true;
+#endif
+}
+
+#ifdef GUI_DEVICE_SIM_MWADC
+
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <wchar.h>
+
+#include "../../../third_party/mwadc/ffi/include/mwadc.h"
+#include "gui_mwadc.h"
+
+//-----------------------------------------------------------------------------
+// Helpers
+//-----------------------------------------------------------------------------
+
+static _Thread_local char s_err[256];
+static mwadc_log_fn s_log_fn;
+static void *s_log_user;
+static int s_log_min = MWADC_LOG_INFO;
+
+static int set_err(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_err, sizeof(s_err), fmt, ap);
+    va_end(ap);
+    return -1;
+}
+
+static void sim_log(int level, const char *fmt, ...) {
+    if (level < s_log_min) return;
+    char line[256] = "simulated card: ";
+    const size_t n = strlen(line);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line + n, sizeof(line) - n, fmt, ap);
+    va_end(ap);
+    if (s_log_fn) s_log_fn(s_log_user, level, line);
+    else fprintf(stderr, "[mwadc-sim] %s\n", line);
+}
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void sleep_ns(uint64_t ns) {
+    struct timespec ts = { (time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull) };
+    while (nanosleep(&ts, &ts) != 0) {}
+}
+
+static const sim_mw_card_t *card_at(int board) {
+    for (int i = 0; i < s_mw_count; i++)
+        if (s_mw_cards[i].board == board) return &s_mw_cards[i];
+    return NULL;
+}
+
+static const char *product_of(sim_mw_kind_t k) {
+    switch (k) {
+    case SIM_MW_DVI: return "Pro Capture DVI";
+    case SIM_MW_AIO: return "Pro Capture AIO";
+    case SIM_MW_DUAL_DVI: return "Pro Capture Dual DVI";
+    default: return "Pro Capture HDMI";
+    }
+}
+
+static uint16_t product_id_of(sim_mw_kind_t k) {
+    switch (k) {
+    case SIM_MW_DVI: return 0x103;
+    case SIM_MW_AIO: return 0x102;
+    case SIM_MW_DUAL_DVI: return 0x107;
+    default: return 0x104;
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Configuration
+//-----------------------------------------------------------------------------
+
+static const char *const s_pins[] = { "composite", "component-y", "component-pb", "component-pr",
+                                      "svideo-y", "svideo-c", "vga-g", "vga-r", "vga-b" };
+#define SIM_PIN_COUNT (int)(sizeof(s_pins) / sizeof(s_pins[0]))
+
+struct mwadc_config {
+    int pin[3];          // index into s_pins + 1, 0 = off
+    double rate_hz;
+    int format;          // MWADC_FORMAT_*
+    int lines;
+    bool aa_on;
+    int aa_bw;
+    int afe_gain;
+    int input_offset;
+    double gain[3];
+    double centre[3];    // ADC code at output code 512
+};
+
+static int pin_of(const char *v) {
+    if (strcmp(v, "off") == 0) return 0;
+    for (int i = 0; i < SIM_PIN_COUNT; i++)
+        if (strcmp(v, s_pins[i]) == 0) return i + 1;
+    return -1;
+}
+
+static bool parse_num(const char *v, double *out) {
+    char *end;
+    double d = strtod(v, &end);
+    if (end == v || *end) return false;
+    *out = d;
+    return true;
+}
+
+static mwadc_config *sim_config_new(void) {
+    mwadc_config *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->pin[0] = pin_of("component-y");
+    c->pin[1] = pin_of("component-pr");
+    c->pin[2] = pin_of("component-pb");
+    c->rate_hz = 40e6;
+    c->format = MWADC_FORMAT_RGB10;
+    c->lines = 512;
+    c->aa_bw = 145;
+    c->afe_gain = 31;
+    c->input_offset = 120;
+    c->gain[0] = 1.0;
+    c->gain[1] = c->gain[2] = 0.5;
+    c->centre[0] = c->centre[1] = c->centre[2] = 512.0;
+    return c;
+}
+
+static void sim_config_free(mwadc_config *c) {
+    free(c);
+}
+
+static int sim_config_set(mwadc_config *c, const char *key, const char *v) {
+    if (!c || !key || !v) return set_err("config, key or value is NULL");
+    double d;
+    if (strncmp(key, "adc", 3) == 0 && key[3] >= '0' && key[3] <= '2' && !key[4]) {
+        int p = pin_of(v);
+        if (p < 0) return set_err("unknown input '%s' for %s", v, key);
+        c->pin[key[3] - '0'] = p;
+    } else if (strcmp(key, "rate") == 0) {
+        if (!parse_num(v, &d) || d <= 0) return set_err("bad rate '%s'", v);
+        c->rate_hz = d;
+    } else if (strcmp(key, "format") == 0) {
+        if (strcmp(v, "y16") == 0) c->format = MWADC_FORMAT_Y16;
+        else if (strcmp(v, "rgb10") == 0) c->format = MWADC_FORMAT_RGB10;
+        else if (strcmp(v, "rgb24") == 0) c->format = MWADC_FORMAT_RGB24;
+        else return set_err("unknown format '%s'", v);
+    } else if (strcmp(key, "lines") == 0) {
+        if (!parse_num(v, &d) || d < 2 || d > 2048) return set_err("lines %s must be 2..2048", v);
+        c->lines = (int)d;
+    } else if (strcmp(key, "aa") == 0) {
+        if (strcmp(v, "on") == 0) c->aa_on = true;
+        else if (strcmp(v, "off") == 0) c->aa_on = false;
+        else return set_err("aa must be on or off");
+    } else if (strcmp(key, "aa_bw") == 0) {
+        if (!parse_num(v, &d) || d < 10 || d > 145) return set_err("aa_bw %s must be 10..145", v);
+        c->aa_bw = (int)d;
+    } else if (strcmp(key, "afe_gain") == 0) {
+        if (!parse_num(v, &d) || d < 0 || d > 31) return set_err("afe_gain %s must be 0..31", v);
+        c->afe_gain = (int)d;
+    } else if (strcmp(key, "input_offset") == 0) {
+        if (!parse_num(v, &d)) return set_err("bad input_offset '%s'", v);
+        c->input_offset = (int)d;
+    } else if (strncmp(key, "gain", 4) == 0 && key[4] >= '0' && key[4] <= '2' && !key[5]) {
+        if (!parse_num(v, &d) || d < 0 || d > 3.997) return set_err("%s %s must be 0..3.996", key, v);
+        c->gain[key[4] - '0'] = d;
+    } else if (strncmp(key, "centre", 6) == 0 && key[6] >= '0' && key[6] <= '2' && !key[7]) {
+        if (strcmp(v, "auto") == 0) d = 512.0;
+        else if (!parse_num(v, &d) || d < 0 || d > 1023.75) return set_err("%s %s must be 0..1023.75 or auto", key, v);
+        c->centre[key[6] - '0'] = d;
+    } else {
+        return set_err("unknown option '%s'", key);
+    }
+    return 0;
+}
+
+static const uint32_t s_aa_steps[] = { 10, 16, 27, 41, 59, 91, 145 };
+
+// What arming `c` sets up (mwadc fill_info): geometry, field layout, front end.
+static int describe(const mwadc_config *c, mwadc_stream_info *info) {
+    static const struct { uint32_t lsb, bits; } y16[3] = { { 6, 10 }, { 0, 0 }, { 0, 0 } },
+                                                rg10[3] = { { 10, 10 }, { 0, 10 }, { 20, 10 } },
+                                                rgb24[3] = { { 8, 8 }, { 0, 8 }, { 16, 8 } };
+    const double max = c->format == MWADC_FORMAT_Y16 ? 160e6 : c->format == MWADC_FORMAT_RGB24 ? 120e6 : 100e6;
+    if (c->rate_hz < 12.825e6 || c->rate_hz > max)
+        return set_err("%.3f MSPS is outside 12.825..%.0f MSPS for this format", c->rate_hz / 1e6, max / 1e6);
+    if (!c->pin[0] && !c->pin[1] && !c->pin[2]) return set_err("every ADC is off");
+    if (c->format == MWADC_FORMAT_Y16 && (!c->pin[0] || c->pin[1] || c->pin[2]))
+        return set_err("y16 carries ADC0 only: set adc1 and adc2 off");
+    memset(info, 0, sizeof(*info));
+    uint32_t cx = 2048; // widest line within the CP's 10..110 kHz line rate
+    while (cx > 64 && c->rate_hz / cx < 10e3) cx /= 2;
+    const uint32_t bps = c->format == MWADC_FORMAT_Y16 ? 2 : c->format == MWADC_FORMAT_RGB24 ? 3 : 4;
+    info->format = (uint32_t)c->format;
+    info->bytes_per_sample = bps;
+    info->cx = cx;
+    info->cy = (uint32_t)c->lines;
+    info->stride = (cx * bps + 3) & ~3u;
+    info->frame_bytes = info->stride * info->cy;
+    info->sample_rate_hz = c->rate_hz;
+    uint32_t aa = s_aa_steps[6];
+    for (int i = 0; i < 7; i++)
+        if ((int)s_aa_steps[i] >= c->aa_bw) { aa = s_aa_steps[i]; break; }
+    info->aa_mhz = aa;
+    for (int adc = 0; adc < 3; adc++) {
+        const uint32_t lsb = c->format == MWADC_FORMAT_Y16 ? y16[adc].lsb : c->format == MWADC_FORMAT_RGB24 ? rgb24[adc].lsb : rg10[adc].lsb;
+        const uint32_t bits = c->format == MWADC_FORMAT_Y16 ? y16[adc].bits : c->format == MWADC_FORMAT_RGB24 ? rgb24[adc].bits : rg10[adc].bits;
+        if (!c->pin[adc] || !bits) continue;
+        mwadc_field *f = &info->field[adc];
+        f->pin = (uint32_t)c->pin[adc];
+        f->lsb = lsb;
+        f->bits = bits;
+        f->step = bits < 10 ? 1u << (10 - bits) : adc == 0 ? 1 : 2;
+        f->gain = (uint16_t)lround(c->gain[adc] * 256.0);
+        f->centre = (uint16_t)lround(c->centre[adc] * 4.0);
+        if (c->aa_on) info->aa_enable |= 1u << adc;
+    }
+    return 0;
+}
+
+//-----------------------------------------------------------------------------
+// Device
+//-----------------------------------------------------------------------------
+
+struct mwadc_device {
+    sim_mw_card_t card;
+    int channel;
+    pthread_mutex_t mu;      // cfg / info / armed
+    bool armed;
+    mwadc_config cfg;
+    mwadc_stream_info info;
+    // Frame stream
+    pthread_t thr;
+    bool thr_live;
+    atomic_bool stop_req;
+    atomic_bool streaming;
+    mwadc_frame_fn fn;
+    void *user;
+    uint32_t pool;                    // frame buffers (mwadc_start)
+    atomic_uint_fast64_t rf_timeline; // RF samples of this stream, skipped frames included
+    atomic_uint stream_gen;           // bumped per stream: line-in segments restart at 0
+    double stream_rate_hz;
+    // Line-in
+    pthread_t athr;
+    bool athr_live;
+    atomic_bool audio_on;
+    mwadc_audio_fn afn;
+    void *auser;
+    uint32_t aflags;
+    uint64_t t_open_ns;
+};
+
+static mwadc_device *sim_open(const char *sdk, int board, int channel, int sdk_index) {
+    (void)sdk;
+    if (s_mw_nosdk) {
+        set_err("LibMWCapture.dll not found (simulated: magewell-nosdk)");
+        return NULL;
+    }
+    const sim_mw_card_t *card = board >= 0 ? card_at(board) : (sdk_index >= 0 ? card_at(sdk_index) : (s_mw_count == 1 ? &s_mw_cards[0] : NULL));
+    if (!card || channel < 0 || channel > (card->kind == SIM_MW_DUAL_DVI ? 1 : 0)) {
+        set_err("no simulated card on board %d channel %d", board, channel);
+        return NULL;
+    }
+    mwadc_device *d = calloc(1, sizeof(*d));
+    if (!d) {
+        set_err("out of memory");
+        return NULL;
+    }
+    d->card = *card;
+    d->channel = channel;
+    pthread_mutex_init(&d->mu, NULL);
+    d->t_open_ns = now_ns();
+    sleep_ns(300000000ull); // the SDK takes a moment to open a card
+    sim_log(MWADC_LOG_INFO, "opened %s (board %d channel %d)", product_of(card->kind), card->board, channel);
+    return d;
+}
+
+static int sim_arm(mwadc_device *d, const mwadc_config *c, mwadc_stream_info *out) {
+    if (!d || !c) return set_err("device or config is NULL");
+    mwadc_stream_info info;
+    if (describe(c, &info) < 0) return -1;
+    if (d->card.armfail) {
+        sleep_ns(1000000000ull);
+        return set_err("simulated arm failure: the ADV7842 did not lock (+armfail)");
+    }
+    pthread_mutex_lock(&d->mu);
+    const bool same = d->armed && memcmp(d->cfg.pin, c->pin, sizeof(c->pin)) == 0 && d->cfg.rate_hz == c->rate_hz &&
+                      d->cfg.format == c->format && d->cfg.lines == c->lines;
+    if (!same && atomic_load(&d->streaming)) {
+        pthread_mutex_unlock(&d->mu);
+        return set_err("stop the stream before changing the clock, geometry or inputs");
+    }
+    pthread_mutex_unlock(&d->mu);
+    if (!same) {
+        sim_log(MWADC_LOG_INFO, "locking %.3f MSPS, %ux%u", info.sample_rate_hz / 1e6, info.cx, info.cy);
+        sleep_ns(1500000000ull); // re-locking the card takes seconds
+    }
+    pthread_mutex_lock(&d->mu);
+    d->cfg = *c;
+    d->info = info;
+    d->armed = true;
+    pthread_mutex_unlock(&d->mu);
+    if (out) *out = info;
+    if (same) sim_log(MWADC_LOG_DEBUG, "front end updated");
+    return 0;
+}
+
+// Each ADC's input over one frame, in 1/32 ADC codes at the nominal level (AFE gain 31, swell 1):
+// two tones with whole cycles per frame (so frames join without a step) plus noise. Built once per
+// stream; each frame maps it through a per-frame table (front end, swell), so a frame costs a table
+// lookup per sample and the simulation keeps up at 160 MSPS.
+#define TAPE_SCALE 32.0
+static int16_t *build_tape(int adc, uint64_t spf) {
+    int16_t *t = malloc(spf * sizeof(int16_t));
+    if (!t) return NULL;
+    // ADC0 about rate/40 (1 MHz at 40 MSPS), ADC1 1.5x, ADC2 2.5x; a small tone near rate/7.3.
+    const double c1 = round(spf / 40.0 * (adc == 0 ? 1.0 : adc == 1 ? 1.5 : 2.5));
+    const double c2 = round(spf / 7.3);
+    uint32_t noise = 0x9E3779B9u ^ (uint32_t)(adc * 0x85EBCA6Bu);
+    for (uint64_t i = 0; i < spf; i++) {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        const double x = (double)i / (double)spf;
+        const double v = 330.0 * sin(2.0 * M_PI * c1 * x) + 45.0 * sin(2.0 * M_PI * c2 * x) +
+                         (double)(noise & 3) - 1.5;
+        t[i] = (int16_t)lrint(v * TAPE_SCALE);
+    }
+    return t;
+}
+
+static void *frame_thread(void *arg) {
+    mwadc_device *d = arg;
+    pthread_mutex_lock(&d->mu);
+    const mwadc_stream_info geo = d->info;
+    pthread_mutex_unlock(&d->mu);
+    const uint64_t spf = (uint64_t)geo.cx * geo.cy;
+    const uint64_t frame_ns = (uint64_t)(spf / geo.sample_rate_hz * 1e9);
+    uint8_t *buf = malloc(geo.frame_bytes);
+    int16_t *tape[3] = { NULL, NULL, NULL };
+    int16_t *lut[3] = { NULL, NULL, NULL }; // tape value + 32768 -> output code
+    bool ok = buf != NULL;
+    for (int a = 0; a < 3 && ok; a++) {
+        if (!geo.field[a].bits) continue;
+        tape[a] = build_tape(a, spf);
+        lut[a] = malloc(65536 * sizeof(int16_t));
+        ok = tape[a] && lut[a];
+    }
+    if (!ok) {
+        sim_log(MWADC_LOG_ERROR, "no memory for a frame");
+        goto done;
+    }
+    // The card fills a pool of frame buffers: it skips frames only once the reader is a whole pool
+    // behind (gap_frames), not when one callback runs late.
+    const uint64_t pool = d->pool ? d->pool : 6;
+    const uint64_t drop_every = d->card.drops ? (uint64_t)(10e9 / (double)frame_ns) + 1 : 0;
+    uint64_t seq = 0;
+    const uint64_t t0 = now_ns();
+    uint64_t deadline = t0 + frame_ns;
+    while (!atomic_load(&d->stop_req)) {
+        // The frame is complete once its period has passed.
+        for (uint64_t t = now_ns(); t < deadline && !atomic_load(&d->stop_req); t = now_ns()) {
+            const uint64_t left = deadline - t;
+            sleep_ns(left > 20000000ull ? 20000000ull : left);
+        }
+        if (atomic_load(&d->stop_req)) break;
+        uint32_t gap = 0;
+        const uint64_t t = now_ns();
+        if (t > deadline + pool * frame_ns) gap = (uint32_t)((t - deadline) / frame_ns - pool + 1);
+        if (drop_every && seq && (seq + gap) % drop_every == 0) gap++;
+        if (gap) {
+            atomic_fetch_add(&d->rf_timeline, spf * gap);
+            seq += gap;
+            deadline += frame_ns * gap;
+        }
+        // Front end as armed now (live re-arms change it between frames).
+        pthread_mutex_lock(&d->mu);
+        const mwadc_stream_info fe = d->info;
+        const int afe = d->cfg.afe_gain, in_off = d->cfg.input_offset;
+        pthread_mutex_unlock(&d->mu);
+        // Slow swell so the meters move: 4 s period.
+        const double k = gui_mwadc_afe_sensitivity(afe) *
+                         (0.8 + 0.2 * sin(2.0 * M_PI * (double)(deadline - t0) / 4e9)) / TAPE_SCALE;
+        const double dc = 512.0 + (in_off - 120);
+        for (int a = 0; a < 3; a++) {
+            if (!lut[a]) continue;
+            // CP: out = clamp(512 + slope * (adc - C/4)); ADC1/ADC2 even codes up to 1022.
+            const double slope = (a == 0 ? 1.0 : 2.0) * fe.field[a].gain / 256.0;
+            const double c4 = fe.field[a].centre / 4.0;
+            const long top = a == 0 ? 1023 : 1022;
+            for (int v = 0; v < 65536; v++) {
+                long code = lround(dc + k * (v - 32768));
+                if (code < 2) code = 2; // ADC rails at ~2 and ~1023
+                if (code > 1023) code = 1023;
+                long o = lround(512.0 + slope * ((double)code - c4));
+                if (o < 0) o = 0;
+                if (o > top) o = top;
+                if (a) o &= ~1L;
+                lut[a][v] = (int16_t)o;
+            }
+        }
+        uint64_t i = 0;
+        for (uint32_t y = 0; y < geo.cy; y++) {
+            uint8_t *row = buf + (size_t)y * geo.stride;
+            if (geo.format == MWADC_FORMAT_Y16) {
+                for (uint32_t x = 0; x < geo.cx; x++, i++) {
+                    const uint16_t w = (uint16_t)(lut[0][tape[0][i] + 32768] << 6);
+                    memcpy(row + x * 2, &w, 2);
+                }
+                continue;
+            }
+            for (uint32_t x = 0; x < geo.cx; x++, i++) {
+                const int o0 = lut[0] ? lut[0][tape[0][i] + 32768] : 0;
+                const int o1 = lut[1] ? lut[1][tape[1][i] + 32768] : 0;
+                const int o2 = lut[2] ? lut[2][tape[2][i] + 32768] : 0;
+                if (geo.format == MWADC_FORMAT_RGB24) {
+                    row[x * 3 + 0] = (uint8_t)(o1 >> 2);
+                    row[x * 3 + 1] = (uint8_t)(o0 >> 2);
+                    row[x * 3 + 2] = (uint8_t)(o2 >> 2);
+                } else {
+                    const uint32_t w = (uint32_t)o0 << 10 | (uint32_t)o1 | (uint32_t)o2 << 20;
+                    memcpy(row + x * 4, &w, 4);
+                }
+            }
+        }
+        const uint64_t start = deadline - frame_ns - t0;
+        mwadc_frame f = {
+            .data = buf,
+            .bytes = geo.frame_bytes,
+            .gap_frames = gap,
+            .seq = seq,
+            .start_100ns = (int64_t)(start / 100),
+            .torn = 0,
+            .read_us = (uint32_t)((now_ns() - t) / 1000),
+        };
+        d->fn(d->user, &f);
+        atomic_fetch_add(&d->rf_timeline, spf);
+        seq++;
+        deadline += frame_ns;
+    }
+done:
+    for (int a = 0; a < 3; a++) {
+        free(tape[a]);
+        free(lut[a]);
+    }
+    free(buf);
+    return NULL;
+}
+
+static int sim_start(mwadc_device *d, uint32_t pool, mwadc_frame_fn fn, void *user) {
+    if (!d || !fn) return set_err("device or callback is NULL");
+    pthread_mutex_lock(&d->mu);
+    const bool armed = d->armed;
+    const double rate = d->info.sample_rate_hz;
+    pthread_mutex_unlock(&d->mu);
+    if (!armed) return set_err("the card is not armed");
+    if (d->thr_live) return set_err("already streaming");
+    d->fn = fn;
+    d->user = user;
+    d->pool = pool;
+    d->stream_rate_hz = rate;
+    atomic_store(&d->rf_timeline, 0);
+    atomic_fetch_add(&d->stream_gen, 1);
+    atomic_store(&d->stop_req, false);
+    atomic_store(&d->streaming, true);
+    if (pthread_create(&d->thr, NULL, frame_thread, d) != 0) {
+        atomic_store(&d->streaming, false);
+        return set_err("could not start the frame thread");
+    }
+    d->thr_live = true;
+    sim_log(MWADC_LOG_INFO, "streaming");
+    return 0;
+}
+
+static int sim_stop(mwadc_device *d) {
+    if (!d) return set_err("device is NULL");
+    if (!d->thr_live) return 0;
+    atomic_store(&d->stop_req, true);
+    pthread_join(d->thr, NULL);
+    d->thr_live = false;
+    atomic_store(&d->streaming, false);
+    sim_log(MWADC_LOG_INFO, "stream stopped");
+    return 0;
+}
+
+static int sim_restore(mwadc_device *d) {
+    if (!d) return set_err("device is NULL");
+    sim_stop(d);
+    pthread_mutex_lock(&d->mu);
+    d->armed = false;
+    pthread_mutex_unlock(&d->mu);
+    return 0;
+}
+
+// Line-in: 48 kHz stereo, 24 bits left-justified in int32. RF-locked: blocks follow the RF timeline
+// of the running stream and never run ahead of it; nothing arrives without a stream.
+static void *audio_thread(void *arg) {
+    mwadc_device *d = arg;
+    enum { BLOCK = 192 };
+    int32_t samples[BLOCK * 2];
+    unsigned gen = 0;
+    uint64_t pos = 0, seq = 0;
+    bool first = true;
+    double phl = 0, phr = 0;
+    const uint64_t t0 = now_ns();
+    while (atomic_load(&d->audio_on)) {
+        sleep_ns(4000000ull);
+        uint64_t target;
+        double rf_rate = 0;
+        if (d->aflags & MWADC_AUDIO_LOCK_RF) {
+            if (!atomic_load(&d->streaming)) continue;
+            const unsigned g = atomic_load(&d->stream_gen);
+            if (g != gen) { // a new stream: a new segment from RF sample 0
+                gen = g;
+                pos = 0;
+                first = true;
+            }
+            rf_rate = d->stream_rate_hz;
+            target = (uint64_t)((double)atomic_load(&d->rf_timeline) * 48000.0 / rf_rate);
+        } else {
+            target = (now_ns() - t0) * 48 / 1000000ull;
+        }
+        while (pos < target && atomic_load(&d->audio_on)) {
+            const uint32_t n = target - pos < BLOCK ? (uint32_t)(target - pos) : BLOCK;
+            for (uint32_t i = 0; i < n; i++) {
+                samples[i * 2] = (int32_t)lrint(sin(phl) * 0.25 * 8388607.0) * 256;     // -12 dBFS 1 kHz
+                samples[i * 2 + 1] = (int32_t)lrint(sin(phr) * 0.125 * 8388607.0) * 256; // -18 dBFS 440 Hz
+                phl += 2.0 * M_PI * 1000.0 / 48000.0;
+                phr += 2.0 * M_PI * 440.0 / 48000.0;
+                if (phl > 2.0 * M_PI) phl -= 2.0 * M_PI;
+                if (phr > 2.0 * M_PI) phr -= 2.0 * M_PI;
+            }
+            mwadc_audio_block b = {
+                .samples = samples,
+                .frames = n,
+                .seq = seq++,
+                .timestamp_100ns = (int64_t)(pos * 10000000ull / 48000ull),
+                .locked = (d->aflags & MWADC_AUDIO_LOCK_RF) ? 1u : 0u,
+                .segment = first ? MWADC_AUDIO_SEGMENT_FIRST : 0u,
+                .position = pos,
+                .rf_rate_hz = rf_rate,
+            };
+            first = false;
+            d->afn(d->auser, &b);
+            pos += n;
+        }
+    }
+    return NULL;
+}
+
+static int sim_audio_start(mwadc_device *d, uint32_t flags, mwadc_audio_fn fn, void *user, mwadc_audio_info *info) {
+    if (!d || !fn) return set_err("device or callback is NULL");
+    if (d->card.kind == SIM_MW_DUAL_DVI) return set_err("this card has no line-in");
+    if (d->athr_live) return set_err("the line-in is already running");
+    d->afn = fn;
+    d->auser = user;
+    d->aflags = flags;
+    atomic_store(&d->audio_on, true);
+    if (pthread_create(&d->athr, NULL, audio_thread, d) != 0) {
+        atomic_store(&d->audio_on, false);
+        return set_err("could not start the audio thread");
+    }
+    d->athr_live = true;
+    if (info) *info = (mwadc_audio_info){ 48000, 24, 2, 1, 0x400 };
+    return 0;
+}
+
+static int sim_audio_stop(mwadc_device *d) {
+    if (!d) return set_err("device is NULL");
+    if (!d->athr_live) return 0;
+    atomic_store(&d->audio_on, false);
+    pthread_join(d->athr, NULL);
+    d->athr_live = false;
+    return 0;
+}
+
+static void sim_close(mwadc_device *d) {
+    if (!d) return;
+    sim_stop(d);
+    sim_audio_stop(d);
+    pthread_mutex_destroy(&d->mu);
+    sim_log(MWADC_LOG_INFO, "closed (back to normal video use)");
+    free(d);
+}
+
+static int sim_temperature(mwadc_device *d, double *celsius) {
+    if (!d || !celsius) return set_err("device or output is NULL");
+    const double t = (double)(now_ns() - d->t_open_ns) / 1e9;
+    *celsius = round((80.0 + 1.5 * sin(t / 20.0)) * 10.0) / 10.0;
+    return 0;
+}
+
+static int sim_list(const char *sdk, mwadc_device_info *out, int max) {
+    (void)sdk;
+    if (s_mw_nosdk) return set_err("LibMWCapture.dll not found (simulated: magewell-nosdk)");
+    int n = 0;
+    for (int i = 0; i < s_mw_count; i++) {
+        const sim_mw_card_t *c = &s_mw_cards[i];
+        const int channels = c->kind == SIM_MW_DUAL_DVI ? 2 : 1;
+        for (int ch = 0; ch < channels && n < max; ch++, n++) {
+            mwadc_device_info *o = &out[n];
+            memset(o, 0, sizeof(*o));
+            o->index = n;
+            o->board = (uint8_t)c->board;
+            o->channel = (uint8_t)ch;
+            o->product_id = product_id_of(c->kind);
+            snprintf(o->serial, sizeof(o->serial), "SIM%04d", c->board);
+            snprintf(o->product, sizeof(o->product), "%s", product_of(c->kind));
+            snprintf(o->name, sizeof(o->name), "%s (simulated)%s", product_of(c->kind), ch ? " Ch 1" : "");
+            o->line_in = c->kind != SIM_MW_DUAL_DVI;
+        }
+    }
+    return n;
+}
+
+static double sim_link_load(uint32_t format, double rate_hz) {
+    const double bps = format == MWADC_FORMAT_Y16 ? 2 : format == MWADC_FORMAT_RGB24 ? 3 : format == MWADC_FORMAT_RGB10 ? 4 : 0;
+    if (!bps) return -1.0;
+    const double per_byte = bps / 411e6, per_sample = 1.0 / 186e6;
+    return rate_hz * (per_byte > per_sample ? per_byte : per_sample);
+}
+
+static uint32_t sim_api_version(void) { return MWADC_API_VERSION; }
+static const char *sim_version(void) { return "simulated (MISRC --simulate-device)"; }
+static const char *sim_last_error(void) { return s_err; }
+static void sim_set_log(mwadc_log_fn fn, void *user, int min_level) {
+    s_log_fn = fn;
+    s_log_user = user;
+    s_log_min = min_level;
+}
+
+//-----------------------------------------------------------------------------
+// cfgmgr32 (pci_find_card in gui_mwadc.c): the magewell-nosdk card on the PCI bus
+//-----------------------------------------------------------------------------
+
+static size_t nosdk_ids(char *out, size_t n) {
+    size_t used = 0;
+    for (int i = 0; i < s_mw_count; i++) {
+        if (s_mw_cards[i].kind != SIM_MW_NOSDK) continue;
+        char id[96];
+        const int len = snprintf(id, sizeof(id), "PCI\\VEN_1CD7&DEV_0004&SUBSYS_00000000&REV_00\\SIM%04d", s_mw_cards[i].board);
+        if (out && used + (size_t)len + 1 < n) memcpy(out + used, id, (size_t)len + 1);
+        used += (size_t)len + 1;
+    }
+    if (out && used < n) out[used] = 0;
+    return used + 1;
+}
+
+static unsigned long sim_cm_list_size(unsigned long *len, const char *filter, unsigned long flags) {
+    (void)filter;
+    (void)flags;
+    *len = (unsigned long)nosdk_ids(NULL, 0);
+    return 0;
+}
+
+static unsigned long sim_cm_list(const char *filter, char *buf, unsigned long len, unsigned long flags) {
+    (void)filter;
+    (void)flags;
+    nosdk_ids(buf, len);
+    return 0;
+}
+
+//-----------------------------------------------------------------------------
+// Win32 calls declared by gui_mwadc.c (compiled through gui_mwadc_posix.c)
+//-----------------------------------------------------------------------------
+
+static int s_ffi_handle, s_cfgmgr_handle;
+
+void *LoadLibraryW(const wchar_t *name);
+void *GetProcAddress(void *module, const char *name);
+void AcquireSRWLockExclusive(void *lock);
+void ReleaseSRWLockExclusive(void *lock);
+unsigned char TryAcquireSRWLockExclusive(void *lock);
+
+void *LoadLibraryW(const wchar_t *name) {
+    if (!name || !gui_device_sim_any()) return NULL; // no simulated card: nothing to load
+    if (wcscmp(name, L"mwadc_ffi.dll") == 0) return &s_ffi_handle;
+    if (wcscmp(name, L"cfgmgr32.dll") == 0) return &s_cfgmgr_handle;
+    return NULL;
+}
+
+#define SIM_FN(sym, fn) { sym, (void (*)(void))(fn) }
+static const struct {
+    const char *name;
+    void (*fn)(void);
+} s_ffi_syms[] = {
+    SIM_FN("mwadc_api_version", sim_api_version),
+    SIM_FN("mwadc_version", sim_version),
+    SIM_FN("mwadc_last_error", sim_last_error),
+    SIM_FN("mwadc_set_log", sim_set_log),
+    SIM_FN("mwadc_list", sim_list),
+    SIM_FN("mwadc_config_new", sim_config_new),
+    SIM_FN("mwadc_config_free", sim_config_free),
+    SIM_FN("mwadc_config_set", sim_config_set),
+    SIM_FN("mwadc_open", sim_open),
+    SIM_FN("mwadc_close", sim_close),
+    SIM_FN("mwadc_arm", sim_arm),
+    SIM_FN("mwadc_start", sim_start),
+    SIM_FN("mwadc_stop", sim_stop),
+    SIM_FN("mwadc_restore", sim_restore),
+    SIM_FN("mwadc_audio_start", sim_audio_start),
+    SIM_FN("mwadc_audio_stop", sim_audio_stop),
+    SIM_FN("mwadc_link_load", sim_link_load),
+    SIM_FN("mwadc_temperature", sim_temperature),
+}, s_cfgmgr_syms[] = {
+    SIM_FN("CM_Get_Device_ID_List_SizeA", sim_cm_list_size),
+    SIM_FN("CM_Get_Device_ID_ListA", sim_cm_list),
+};
+#undef SIM_FN
+
+void *GetProcAddress(void *module, const char *name) {
+    void (*fn)(void) = NULL;
+    if (module == &s_ffi_handle) {
+        for (size_t i = 0; i < sizeof(s_ffi_syms) / sizeof(s_ffi_syms[0]); i++)
+            if (strcmp(name, s_ffi_syms[i].name) == 0) fn = s_ffi_syms[i].fn;
+    } else if (module == &s_cfgmgr_handle) {
+        for (size_t i = 0; i < sizeof(s_cfgmgr_syms) / sizeof(s_cfgmgr_syms[0]); i++)
+            if (strcmp(name, s_cfgmgr_syms[i].name) == 0) fn = s_cfgmgr_syms[i].fn;
+    }
+    void *p = NULL;
+    memcpy(&p, &fn, sizeof(p)); // the caller memcpy's it back into a typed pointer
+    return p;
+}
+
+// SRW locks: a pointer-sized, zero-initialised word (gui_mwadc.c's `static void *s_lock`).
+void AcquireSRWLockExclusive(void *lock) {
+    _Atomic(uintptr_t) *w = lock;
+    for (unsigned spin = 0;; spin++) {
+        uintptr_t expected = 0;
+        if (atomic_compare_exchange_weak(w, &expected, 1)) return;
+        if (spin > 64) sleep_ns(50000ull);
+    }
+}
+
+void ReleaseSRWLockExclusive(void *lock) {
+    _Atomic(uintptr_t) *w = lock;
+    atomic_store(w, 0);
+}
+
+unsigned char TryAcquireSRWLockExclusive(void *lock) {
+    _Atomic(uintptr_t) *w = lock;
+    uintptr_t expected = 0;
+    return atomic_compare_exchange_strong(w, &expected, 1) ? 1 : 0;
+}
+
+#endif /* GUI_DEVICE_SIM_MWADC */

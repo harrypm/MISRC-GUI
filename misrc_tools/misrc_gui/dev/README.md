@@ -38,6 +38,7 @@ Use lowercase with underscores:
 | `prompt_cxadc_direct_native_raw_stream_readme.md` | CXADC direct native RAW stream (byte-exact `.u8`/`.u16`, converted `.s8`/`.s16`) prompt log |
 | [`prompt_cxadc_gain_sixdb_readme.md`](prompt_cxadc_gain_sixdb_readme.md) | CXADC gain level + 6 dB boost sidebar rows (Linux/Windows/macOS), UX sign-off record |
 | [`prompt_smb_share_write_read_bug.md`](prompt_smb_share_write_read_bug.md) | SMB share recording/playback: in-place FLAC metadata finalize (GVfs refuses the reopen), write/read throughput findings |
+| [`prompt_magewell_merge_device_sim_readme.md`](prompt_magewell_merge_device_sim_readme.md) | Magewell (mwadc, PR #34) merge review, `--simulate-device` (Magewell on Linux/macOS through the unmodified backend), reconnect-match fix, items for the mwadc upstream |
 | `cxadc_win_lockstep_notes.md` | CXADC-Win (Windows driver) lock-step dev notes |
 | `gui_automation_flags_rules.md` | HARD rule: every GUI element carries a CLI flag / config key for automated testing (inventory + gaps) |
 | `gui_output_verification_rules.md` | HARD rule: headless verification must read what the GUI displays (render-path conversion contracts) |

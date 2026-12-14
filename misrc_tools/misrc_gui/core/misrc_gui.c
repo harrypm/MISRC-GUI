@@ -56,6 +56,7 @@
 #include "../input/gui_cut_markers.h"   // --markers preset
 #include "../visualization/gui_oscilloscope.h"   // --wave
 #include "../input/gui_capture.h"
+#include "../input/gui_device_sim.h"   // --simulate-device
 #ifdef ENABLE_MWADC
 #include "../input/gui_mwadc.h"
 #include "../ui/gui_ui_mwadc.h"
@@ -128,7 +129,8 @@ static void print_usage(const char *program_name) {
             "MISRC GUI %s\n"
             "Usage:\n"
             "  %s [--help] [--version] [--smoke-test] [--debug-view] [--config <path>] [--auto-connect]\n"
-            "     [--select-device <index-or-name>] [--auto-capture] [--auto-record <seconds>]\n"
+            "     [--select-device <index-or-name>] [--simulate-device <kind>]\n"
+            "     [--auto-capture] [--auto-record <seconds>]\n"
             "     [--check-update] [--update-dry-run] [--install-update [--yes]]\n"
             "     [--update-manifest <url-or-path>]\n"
             "\n"
@@ -156,6 +158,12 @@ static void print_usage(const char *program_name) {
             "           (first match). Exits 1 if nothing matches. Needed for\n"
             "           automated runs: startup otherwise prefers hsdaoh > MISRC\n"
             "           Clockgen > CXADC.\n"
+            "--simulate-device <kind>[+drops][+armfail] list a device that is not\n"
+            "           attached, to check its UX without the hardware. It runs the\n"
+            "           device's real backend on synthetic samples. Repeatable.\n"
+            "           Linux and macOS builds. Kinds: magewell (= magewell-hdmi),\n"
+            "           magewell-dvi, magewell-aio, magewell-dual-dvi, magewell-nosdk.\n"
+            "           +drops loses a frame about every 10 s; +armfail fails arming.\n"
             "--gen-system <system> preload the Test Gen system: pal|ntsc|secam|\n"
             "           mesecam (or 0-3). Mirrors the waveform Gen button; the\n"
             "           decoders follow at startup (MESECAM: composite decodes\n"
@@ -628,6 +636,17 @@ static int gui_find_reconnect_device(const gui_app_t *app, const gui_reconnect_t
             }
         }
 #endif
+#ifdef ENABLE_MWADC
+        else if (target->type == DEVICE_TYPE_MWADC) {
+            // Magewell entries are distinct cards (and a Dual DVI's two
+            // channels are two entries): gui_mwadc_enumerate gives each a
+            // unique serial (MWADC_<serial>, _CH1 for channel 1). The generic
+            // first-of-type fallback below switched channel 1 to channel 0.
+            if (target->serial[0] && strcmp(dev->serial, target->serial) == 0) {
+                return i;
+            }
+        }
+#endif
         else {
             return i;
         }
@@ -640,6 +659,10 @@ static int gui_find_reconnect_device(const gui_app_t *app, const gui_reconnect_t
 #if defined(__APPLE__)
     if (target->type == DEVICE_TYPE_CXADC &&
         strncmp(target->serial, "CXADC_MACOS_", 12) == 0) return -1;
+#endif
+#ifdef ENABLE_MWADC
+    // Never capture from a different Magewell card than the one selected.
+    if (target->type == DEVICE_TYPE_MWADC) return -1;
 #endif
     return fallback_same_type;
 }
@@ -1599,6 +1622,23 @@ int main(int argc, char **argv) {
             if (i + 1 < argc) {
                 select_device_arg = argv[++i];
             }
+            continue;
+        }
+        if (strcmp(a, "--simulate-device") == 0) {
+            // --simulate-device <kind>[+mod...]: list a device that is not
+            // attached, to check its UX without the hardware
+            // (input/gui_device_sim.h). Repeatable. Must run before the first
+            // device enumeration, which this loop does. Fail fast on a bad kind.
+            char sim_err[640];
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--simulate-device needs a kind:\n%s", gui_device_sim_kinds_help());
+                return 1;
+            }
+            if (!gui_device_sim_add(argv[++i], sim_err, sizeof(sim_err))) {
+                fprintf(stderr, "%s\n", sim_err);
+                return 1;
+            }
+            fprintf(stderr, "[SIM] simulated device: %s\n", argv[i]);
             continue;
         }
         if (strcmp(a, "--gen-system") == 0) {
