@@ -30,6 +30,7 @@ Use lowercase with underscores:
 | `prompt_statusbar_readme.md` | Status bar compaction / toolbar scaling prompt log |
 | `prompt_waveform_readout_bug.md` | Waveform readout bug prompt log |
 | [`prompt_windows_flac_affinity_readme.md`](prompt_windows_flac_affinity_readme.md) | Windows FLAC writer and compression worker affinity |
+| [`prompt_rf_vhs_level_acquire_bug.md`](prompt_rf_vhs_level_acquire_bug.md) | RF Preview never locked on a VHS tape whose FM carrier sits ~0.5 MHz above nominal: VHS / S-VHS join the Beta / SECAM sync-level acquisition; real-tape measurements and the synthetic regression |
 | [`prompt_rf_pal_ntsc_lock_readme.md`](prompt_rf_pal_ntsc_lock_readme.md) | RF Preview PAL / NTSC sync and colour lock made SECAM-robust (guarded H edge, colour flywheel, tape-speed cadence), measured on real tapes; meter + debug patch in `rf_lock_meter/` |
 | [`prompt_settings_overlay_input_bug.md`](prompt_settings_overlay_input_bug.md) | Settings overlay click, scroll, and drag isolation |
 | [`prompt_playback_startup_file_io_bug.md`](prompt_playback_startup_file_io_bug.md) | Playback startup file I/O, background loading, and cancellation |

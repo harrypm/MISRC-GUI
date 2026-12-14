@@ -2292,9 +2292,14 @@ static void rf_commit_pulse(gui_rf_decoder_t *d, double start, double end,
 
 /* Beta's two video modulations need different nominal FM levels. A mismatched
  * profile can put the initial slicer below every sync tip, before ordinary
- * H-based level tracking has any chance to run. This bounded acquisition path
- * only reads the existing working-rate rings after field progress stops. It
- * never changes RF filters, profile, pulse classes or field acceptance rules. */
+ * H-based level tracking has any chance to run. A VHS / S-VHS recording whose
+ * FM carrier sits off the format's nominal levels has the same failure: an
+ * NTSC VHS SP tape with a 3.89 MHz sync tip and 4.20 MHz porch (nominal 3.40 /
+ * 3.69 MHz) never crosses the 3.54 MHz initial slicer, so the decoder showed
+ * no H pulse at all while vhs-decode decoded the same RF. This bounded
+ * acquisition path only reads the existing working-rate rings after field
+ * progress stops. It never changes RF filters, profile, pulse classes or field
+ * acceptance rules. */
 static bool rf_level_finite(float value) {
     uint32_t bits;
     memcpy(&bits,&value,sizeof(bits));
@@ -2417,8 +2422,9 @@ static void rf_prepare_display_levels(gui_rf_decoder_t *d) {
     d->display_level_search_after=0;
 }
 
-static void rf_acquire_beta_levels(gui_rf_decoder_t *d) {
-    if((!d->p.beta_rotation && !rf_secam_fm(d)) || !d->have_low || d->low_last<d->level_search_after) return;
+static void rf_acquire_levels(gui_rf_decoder_t *d) {
+    if(rf_laserdisc(d) || !d->have_low || d->low_last<d->level_search_after) return;
+    const bool vhs=!d->p.beta_rotation && !rf_secam_fm(d);
     /* Healthy fields take the original path, including its exact level updates.
      * A stale H lock alone is insufficient: H-only input has no field progress. */
     if(d->status.fields_decoded && d->low_last>=d->last_level_field
@@ -2427,6 +2433,14 @@ static void rf_acquire_beta_levels(gui_rf_decoder_t *d) {
     if(d->low_last-d->low_first<window) return;
     d->level_search_after=d->low_last+RF_LEVEL_GRACE;
     uint64_t first=d->low_last-window;
+    /* VHS / S-VHS keep fixed profile levels whenever the current slicer still
+     * yields a dense, regular H grid: stalled fields then have another cause,
+     * and their H state must not be discarded every grace interval. */
+    if(vhs) {
+        double sync_level,blank_level;
+        if(rf_level_measure(d,first,d->low_last,(d->sync_est+d->blank_est)*.5,
+                            &sync_level,&blank_level)) return;
+    }
     float samples[RF_LEVEL_POINTS];
     for(int n=0;n<RF_LEVEL_POINTS;++n) {
         uint64_t at=first+window*(uint64_t)n/RF_LEVEL_POINTS;
@@ -2452,7 +2466,7 @@ static void rf_acquire_beta_levels(gui_rf_decoder_t *d) {
         d->blank_est=d->blank_anchor=blank_level;
         d->previous_sync=d->sync_y;
         snprintf(d->status.reason,sizeof(d->status.reason),"%s RF levels acquired; waiting for field sync",
-                 rf_secam_fm(d) ? "SECAM" : "Beta");
+                 rf_secam_fm(d) ? "SECAM" : vhs ? "VHS" : "Beta");
         return;
     }
 }
@@ -3038,7 +3052,7 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
                 }
                 if (i<chunks && threaded) d->lane_runner.wait(d->lane_runner.context);
             }
-            rf_acquire_beta_levels(d);
+            rf_acquire_levels(d);
             return;
         }
     }
@@ -3158,5 +3172,5 @@ void gui_rf_decoder_process(gui_rf_decoder_t *d, const float *samples, size_t co
         d->y_cos=cs[0];d->c_cos=cs[1];d->y_sin=sn[0];d->c_sin=sn[1];
     }
 #endif
-    rf_acquire_beta_levels(d);
+    rf_acquire_levels(d);
 }
