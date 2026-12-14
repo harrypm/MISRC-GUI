@@ -1122,24 +1122,22 @@ jobs:
           # install, relink brew's python@3.x kegs over those files and retry
           # once. The "files were overwritten during the brew link step"
           # warning that follows is expected.
-          brew_install() {
-            if ! brew install "$1"; then
-              for keg in $(brew list --formula | grep '^python@3\.'); do
-                brew link --overwrite "$keg" || true
-              done
-              brew install "$1"
-            fi
+          relink_python_and_retry() {
+            for keg in $(brew list --formula | grep '^python@3\.'); do
+              brew link --overwrite "$keg" || true
+            done
+            brew install "$1"
           }
           for formula in cmake fftw flac libusb libuvc meson nasm ninja pkgconf libsoxr opus; do
             if ! brew list --versions "$formula" >/dev/null 2>&1; then
-              brew_install "$formula"
+              brew install "$formula" || relink_python_and_retry "$formula"
             fi
           done
           if ! brew list --versions openh264 >/dev/null 2>&1; then
-            brew_install openh264
+            brew install openh264 || relink_python_and_retry openh264
           fi
           if ! brew list --versions ffmpeg >/dev/null 2>&1; then
-            brew_install ffmpeg
+            brew install ffmpeg || relink_python_and_retry ffmpeg
           fi
 
       - name: Build and stage architecture app bundle
