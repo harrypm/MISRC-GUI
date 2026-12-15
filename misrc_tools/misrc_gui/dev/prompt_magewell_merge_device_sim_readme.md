@@ -139,6 +139,59 @@ to the right side". Approved and done (ui/gui_ui.c, CXADC rows of the channel st
   GLFW window on this X session (the unchanged 6dB button ignored them too); the layout was
   checked by screenshot, the code paths by review, tests and guards pass.
 
+## `--simulate-device` for every Mode (2026-12-15)
+
+Prompt (harrypm): "Add CXADC Clockgen simulation and simulation for outher hardware modes".
+Asked how deep: "1 but tab 2 for later evolution development". Option 1 (done): stand-ins,
+listed under the real type and Mode with the real settings rows, fed by the Test Gen
+generator, USB protocol not exercised. Option 2 (later, see below): fakes of the real backends.
+
+- `cxadc-clockgen` (Linux): adds cxadc cards until there are two (cxadc modifiers apply) and a
+  simulated CXADC ADC ClockGen. Mode CXADC Clockgen runs the real two-card path: rate probe,
+  sync-start, the ALSA audio code in gui_cxadc.c.
+- Stand-ins (input/gui_device_sim_standin.c, `device_info_t.sim_standin`):
+  `misrc` / `hsdaoh` "MISRC (simulated)" (HSDAOH, CVBS + RF, 40 MSPS); `fx3` "[FX3] FX3ADC
+  (simulated)" and `ddd` "[DdD] Domesday Duplicator (simulated)" (10-bit tape RF on A);
+  `rtlsdr` "[RTL-SDR] Generic RTL2832U (simulated)" (an FM station 300 kHz above the tuned
+  frequency, 1 kHz tone, at `rtlsdr_sample_rate_hz`). gui_capture.c routes a stand-in to
+  `gui_device_sim_standin_start()` (gui_simulated.c feeds, paced to the wall clock) before
+  the real backends; MISRC Clockgen prefers a stand-in HSDAOH over an attached one.
+- Clockgen audio (Linux): `misrc-clockgen`, `ddd-clockgen` and `cxadc-clockgen` open ALSA's
+  "null" PCM and the backend's own read loop takes paced frames from
+  `gui_device_sim_audio_read()` instead of `snd_pcm_readi()`: CH1 1 kHz, CH2 440 Hz at
+  -12 dBFS, CXADC CH3 a head-switch square at half the field rate. Formats and rates are the
+  real cards' (S24_3LE; 46875 Hz 3 ch CXADC/MISRC, 78125 Hz 2 ch Clockgen Lite).
+- Two-card start took about 15 s: a FIFO streams smoothly, so the rate probe's drain (3 s cap)
+  and the sync-start (4 s cap) never saw the driver's 2 MiB release steps and ran to their
+  caps. The FIFO writer now releases whole 2 MiB steps on the wall clock (backlog drops are
+  whole steps too), and with a simulated root `cxadc_read_card()` fills a read up to the next
+  2 MiB boundary of that fd, as the driver hands over released pages. Now: rate probe reaches
+  the live stream, sync-start measures both crossings within about 0.45 s.
+
+Verified (Linux, build-local, screenshots): every Mode starts and shows data. MISRC (CVBS+RF,
+40 MSPS), FX3ADC (Hi8 decode on A), DdD Clockgen (PAL VHS decode, CH1/CH2 meters), RTL-SDR
+(station at 99.7 MHz, WFM 1 kHz), MISRC Clockgen (stand-in RF + sim audio), CXADC Clockgen
+(two cards, Video8 decode, CH1-CH3 meters, sync-start exact). Single-card cxadc unchanged.
+
+### Later: real-backend simulation (option 2, not started)
+
+Fake the transport under each backend so its own code runs end to end: a libusb fake for FX3
+and DdD (endpoints, firmware/bcd checks, transfer callbacks, drops and stalls), an hsdaoh fake
+(MS2130 frames with the MISRC packing, CRC and sync errors), a librtlsdr fake (tuner, gain
+table, async read). Stand-ins stay for the UX checks; the fakes would cover the protocol and
+error paths the stand-ins skip.
+
+### Playback "Verifying dur" status (UX, harrypm sign-off 2026-12-15)
+
+Prompt (harrypm): "the 'verifying duration' mode on reading older files it makes too small
+yellow text above the playback bar this should be moved to the right side 'verifying dur XX%'".
+Done (ui/gui_ui.c `render_playback_timeline_row`): the length status ("Verifying dur 42%",
+"Verify waiting", "Verify queued", red "Length unavailable") is drawn at status-bar size in
+the row's fixed right pad, so the scrub track and the info line never move and the row keeps
+its normal height. Rows without a right pad (window under 900 px) show it in the fileinfo
+slot (else the readout slot) while it is up. Verified by screenshot with a 2025 Hi8 capture
+(PROVISIONAL_TAIL_ENDPOINT); the narrow-window fallback was not checked on screen.
+
 ## mwadc_ffi.dll in the Windows release (2026-12-14)
 
 Request (harrypm): "just pre-compile and cache and bundle the dll"; "MISRC-Cache repo

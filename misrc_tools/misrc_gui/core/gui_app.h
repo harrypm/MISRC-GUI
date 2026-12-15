@@ -240,6 +240,7 @@ typedef struct {
     bool ddd_capture_supported;
     bool ddd_clockgen;
 #endif
+    bool sim_standin;   // --simulate-device stand-in (gui_device_sim_standin.c), not a real device
 } device_info_t;
 
 // GUI settings (bound to UI controls) - mirrors all CLI options

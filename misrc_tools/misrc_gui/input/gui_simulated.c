@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <stdatomic.h>
 
 //-----------------------------------------------------------------------------
@@ -67,8 +68,28 @@ static inline uint32_t encode_raw_sample(int16_t sample_a, int16_t sample_b) {
 // Simulated Capture Thread
 //-----------------------------------------------------------------------------
 
+// Feed and rate of the running generator (gui_simulated_start_feed); the
+// Test Gen device runs TESTGEN at SIM_SAMPLE_RATE with the fixed batch sleep.
+static gui_sim_feed_t s_feed = GUI_SIM_FEED_TESTGEN;
+static uint32_t s_rate = SIM_SAMPLE_RATE;
+static bool s_paced = false;
+
+static uint64_t sim_now_ns(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static int simulated_capture_thread(void *ctx) {
     gui_app_t *app = (gui_app_t *)ctx;
+    const gui_sim_feed_t feed = s_feed;
+    const uint32_t rate = s_rate;
+    const bool paced = s_paced;
+    // IQ feed: FM station (75 kHz deviation, 1 kHz tone) at +300 kHz, the
+    // Radio panel's tuned line; a little noise under it.
+    double iq_phase = 0.0, iq_tone = 0.0;
+    uint32_t iq_noise = 0x2545F491u;
+    uint64_t t0_ns = sim_now_ns(), produced = 0;
 
     int16_t *buf_a = (int16_t *)malloc(SIM_BUFFER_SIZE * sizeof(int16_t));
     int16_t *buf_b = (int16_t *)malloc(SIM_BUFFER_SIZE * sizeof(int16_t));
@@ -101,12 +122,18 @@ static int simulated_capture_thread(void *ctx) {
     uint64_t cvbs_stream_pos = 0;  /* composite position within its pair */
     uint64_t rf_stream_pos = 0;    /* RF position within its pair */
 
-    fprintf(stderr, "[SIM] Simulated capture thread started at %d MSPS (writing to BUF_CAPTURE_RF)\n", SIM_SAMPLE_RATE / 1000000);
-    fprintf(stderr, "[SIM] Channel A: hacktv-accurate CVBS (video_system setting)\n");
-    fprintf(stderr, "[SIM] Channel B: VHS-family tape RF, FM luma + chroma (video_system setting)\n");
+    fprintf(stderr, "[SIM] Simulated capture thread started at %.3f MSPS (writing to BUF_CAPTURE_RF)\n", rate / 1e6);
+    if (feed == GUI_SIM_FEED_IQ) {
+        fprintf(stderr, "[SIM] I/Q: FM station (1 kHz tone, 75 kHz deviation) at +300 kHz\n");
+    } else if (feed == GUI_SIM_FEED_RF_A10) {
+        fprintf(stderr, "[SIM] Channel A: VHS-family tape RF, 10-bit (video_system / gen_tape_format)\n");
+    } else {
+        fprintf(stderr, "[SIM] Channel A: hacktv-accurate CVBS (video_system setting)\n");
+        fprintf(stderr, "[SIM] Channel B: VHS-family tape RF, FM luma + chroma (video_system setting)\n");
+    }
 
     atomic_store(&app->stream_synced, true);
-    atomic_store(&app->sample_rate, SIM_SAMPLE_RATE);
+    atomic_store(&app->sample_rate, rate);
 
     uint64_t batch_count = 0;
 
@@ -129,14 +156,16 @@ static int simulated_capture_thread(void *ctx) {
             swap_ab = false;
         }
 
-        if (want_system != sim_system) {
+        if (feed == GUI_SIM_FEED_IQ) {
+            /* no tape frames: the I/Q station is generated per sample */
+        } else if (want_system != sim_system) {
             /* System change (or first batch): BOTH channels' signals
              * change - composite scan geometry and RF modulation alike -
              * so regenerate both pairs and restart both streams in step. */
             sim_system = want_system;
             sim_format = want_format;
             size_t need = gui_testgen_frame_samples(
-                (gui_testgen_system_t)sim_system, SIM_SAMPLE_RATE);
+                (gui_testgen_system_t)sim_system, rate);
             const int cvbs_frames = gui_testgen_loop_frames(
                 (gui_testgen_system_t)sim_system);
             if (need > 0) {
@@ -157,23 +186,23 @@ static int simulated_capture_thread(void *ctx) {
                         gui_testgen_frame(
                             (gui_testgen_system_t)sim_system,
                             cvbs_frame + (size_t)f * need, need,
-                            SIM_SAMPLE_RATE, (uint32_t)f);
+                            rate, (uint32_t)f);
                     }
                     gui_testgen_rf_frame(
                         (gui_testgen_system_t)sim_system,
                         (gui_testgen_format_t)sim_format, rf_frame, need,
-                        SIM_SAMPLE_RATE, 0);
+                        rate, 0);
                     gui_testgen_rf_frame(
                         (gui_testgen_system_t)sim_system,
                         (gui_testgen_format_t)sim_format, rf_frame + need,
-                        need, SIM_SAMPLE_RATE, 1);
+                        need, rate, 1);
                     cvbs_stream_pos = 0;
                     rf_stream_pos = 0;
                     fprintf(stderr, "[SIM] Regenerated %s %s frames "
                             "(CVBS %dx / RF 2x %zu samples at %u MSPS): CH1 CVBS + CH2 RF\n",
                             gui_testgen_system_name((gui_testgen_system_t)sim_system),
                             gui_testgen_format_name((gui_testgen_format_t)sim_format),
-                            cvbs_frames, need, SIM_SAMPLE_RATE / 1000000);
+                            cvbs_frames, need, rate / 1000000);
                 } else {
                     /* Out of memory: the buffers now hold a size that no
                      * longer matches either stream's content - stop
@@ -194,22 +223,47 @@ static int simulated_capture_thread(void *ctx) {
                 gui_testgen_rf_frame(
                     (gui_testgen_system_t)sim_system,
                     (gui_testgen_format_t)sim_format, rf_frame,
-                    frame_samples, SIM_SAMPLE_RATE, 0);
+                    frame_samples, rate, 0);
                 gui_testgen_rf_frame(
                     (gui_testgen_system_t)sim_system,
                     (gui_testgen_format_t)sim_format, rf_frame + frame_samples,
-                    frame_samples, SIM_SAMPLE_RATE, 1);
+                    frame_samples, rate, 1);
                 rf_stream_pos = 0;
                 fprintf(stderr, "[SIM] Regenerated %s %s RF frames "
                         "(2x %zu samples at %u MSPS): CH2 RF only, "
                         "CH1 CVBS continuous\n",
                         gui_testgen_system_name((gui_testgen_system_t)sim_system),
                         gui_testgen_format_name((gui_testgen_format_t)sim_format),
-                        frame_samples, SIM_SAMPLE_RATE / 1000000);
+                        frame_samples, rate / 1000000);
             }
         }
 
-        for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
+        if (feed == GUI_SIM_FEED_IQ) {
+            const double two_pi = 6.283185307179586;
+            for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
+                iq_tone += two_pi * 1000.0 / (double)rate;
+                if (iq_tone > two_pi) iq_tone -= two_pi;
+                iq_phase += two_pi * (300000.0 + 75000.0 * sin(iq_tone)) / (double)rate;
+                if (iq_phase > two_pi) iq_phase -= two_pi;
+                iq_noise ^= iq_noise << 13; iq_noise ^= iq_noise >> 17; iq_noise ^= iq_noise << 5;
+                buf_a[i] = (int16_t)(900.0 * cos(iq_phase) + (double)((int)(iq_noise & 63) - 32));
+                buf_b[i] = (int16_t)(900.0 * sin(iq_phase) + (double)((int)((iq_noise >> 8) & 63) - 32));
+            }
+        } else if (feed == GUI_SIM_FEED_RF_A10) {
+            /* A 10-bit ADC on A only (DdD / FX3ADC): tape RF at about 3/4
+             * of its range, the two low bits of the 12-bit container clear. */
+            for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
+                if (stream_samples > 0) {
+                    size_t at_rf = (size_t)(rf_stream_pos % (uint64_t)stream_samples);
+                    int v = (int)(((double)rf_frame[at_rf] / 32767.0) * 1700.0);
+                    buf_a[i] = (int16_t)(v & ~3);
+                    rf_stream_pos++;
+                } else {
+                    buf_a[i] = 0;
+                }
+                buf_b[i] = 0;
+            }
+        } else for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
             /* Channel A (CVBS): 2170 scale - measured from the real EBU
              * HackDAC reference FLAC (per-bar plateau analysis of the
              * decoded s16 data, converted to the 12-bit tool domain):
@@ -262,7 +316,21 @@ static int simulated_capture_thread(void *ctx) {
         atomic_store(&app->last_callback_time_ms, get_time_ms());
 
         batch_count++;
-        thrd_sleep_ms(SIM_UPDATE_INTERVAL_MS);
+        if (paced) {
+            // Wall-clock pacing at the stand-in's rate; more than half a
+            // second off (a stall) restarts the clock instead of bursting.
+            produced += SIM_BUFFER_SIZE;
+            uint64_t due = t0_ns + (uint64_t)((double)produced * 1e9 / (double)rate);
+            uint64_t now = sim_now_ns();
+            if (now > due + 500000000ull) {
+                t0_ns = now;
+                produced = 0;
+            } else if (due > now) {
+                thrd_sleep_ms((uint32_t)((due - now) / 1000000ull));
+            }
+        } else {
+            thrd_sleep_ms(SIM_UPDATE_INTERVAL_MS);
+        }
     }
 
     fprintf(stderr, "[SIM] Simulated capture thread exiting after %llu batches\n",
@@ -280,7 +348,23 @@ static int simulated_capture_thread(void *ctx) {
 // Public API
 //-----------------------------------------------------------------------------
 
+static int simulated_start(gui_app_t *app);
+
 int gui_simulated_start(gui_app_t *app) {
+    s_feed = GUI_SIM_FEED_TESTGEN;
+    s_rate = SIM_SAMPLE_RATE;
+    s_paced = false;
+    return simulated_start(app);
+}
+
+int gui_simulated_start_feed(gui_app_t *app, gui_sim_feed_t feed, uint32_t rate_hz) {
+    s_feed = feed;
+    s_rate = rate_hz ? rate_hz : SIM_SAMPLE_RATE;
+    s_paced = true;
+    return simulated_start(app);
+}
+
+static int simulated_start(gui_app_t *app) {
     fprintf(stderr, "[SIM] Starting simulated capture\n");
     bufmgr_reset_stats(&app->buffers, BUF_COUNT);
 
@@ -302,7 +386,7 @@ int gui_simulated_start(gui_app_t *app) {
     atomic_store(&app->rb_wait_count, 0);
     atomic_store(&app->rb_drop_count, 0);
     atomic_store(&app->stream_synced, false);
-    atomic_store(&app->sample_rate, SIM_SAMPLE_RATE);
+    atomic_store(&app->sample_rate, s_rate);
     atomic_store(&app->last_callback_time_ms, get_time_ms());
 
     // Reset display buffers

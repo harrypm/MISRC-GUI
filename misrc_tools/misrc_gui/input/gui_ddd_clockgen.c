@@ -13,6 +13,7 @@
 #ifdef ENABLE_DDD
 
 #include "gui_ddd_clockgen.h"
+#include "gui_device_sim.h"
 
 #include "../core/gui_app.h"
 #include "../net/gui_monitor_audio.h"
@@ -69,6 +70,7 @@ typedef struct {
     thrd_t audio_thread;
     bool audio_thread_started;
     snd_pcm_t *pcm;
+    gui_sim_audio_t *sim;         // --simulate-device ddd-clockgen: reads come from here (pcm is ALSA's null PCM)
     ddd_cg_format_t format;
     size_t sample_bytes;          // bytes per channel sample
     uint32_t sample_rate_hz;      // actual configured rate (~78125)
@@ -149,6 +151,7 @@ bool gui_ddd_clockgen_detect(void)
     if (env_device && env_device[0]) {
         return true;
     }
+    if (gui_device_sim_clockgen_present(GUI_SIM_CLOCKGEN_DDD)) return true; // --simulate-device ddd-clockgen
 
     int card = -1;
     if (snd_card_next(&card) < 0) {
@@ -254,6 +257,25 @@ static int ddd_cg_open_audio_capture(ddd_cg_ctx_t *ctx)
 {
     if (!ctx) return -1;
 
+    // --simulate-device ddd-clockgen: a simulated Clockgen Lite. ALSA's null PCM
+    // stands in for the device (drop/close as usual); reads come from the stream.
+    if (gui_device_sim_clockgen_present(GUI_SIM_CLOCKGEN_DDD)) {
+        snd_pcm_t *pcm = NULL;
+        if (snd_pcm_open(&pcm, "null", SND_PCM_STREAM_CAPTURE, 0) < 0) return -1;
+        ctx->sim = gui_device_sim_audio_open(GUI_SIM_CLOCKGEN_DDD, DDD_CLOCKGEN_SAMPLE_RATE_HZ,
+                                             DDD_CLOCKGEN_CHANNELS, 3);
+        if (!ctx->sim) {
+            snd_pcm_close(pcm);
+            return -1;
+        }
+        ctx->pcm = pcm;
+        ctx->format = DDD_CG_FMT_S24_3LE;
+        ctx->sample_bytes = 3;
+        ctx->sample_rate_hz = DDD_CLOCKGEN_SAMPLE_RATE_HZ;
+        snprintf(ctx->device_name, sizeof(ctx->device_name), "sim:Clockgen Lite");
+        return 0;
+    }
+
     const char *env_device = getenv("MISRC_DDD_CLOCKGEN_ALSA_DEVICE");
     if (env_device && env_device[0]) {
         if (ddd_cg_try_open_device(ctx, env_device) == 0) {
@@ -345,7 +367,9 @@ static int ddd_cg_audio_capture_thread(void *ctx_ptr)
     }
 
     while (atomic_load(&ctx->running) && app->is_capturing && !atomic_load(&do_exit)) {
-        snd_pcm_sframes_t frames = snd_pcm_readi(ctx->pcm, input_buf, DDD_CLOCKGEN_READ_FRAMES);
+        snd_pcm_sframes_t frames = ctx->sim
+            ? (snd_pcm_sframes_t)gui_device_sim_audio_read(ctx->sim, input_buf, DDD_CLOCKGEN_READ_FRAMES)
+            : snd_pcm_readi(ctx->pcm, input_buf, DDD_CLOCKGEN_READ_FRAMES);
         if (frames == -EAGAIN || frames == 0) {
             thrd_sleep_ms(1);
             continue;
@@ -451,6 +475,8 @@ int gui_ddd_clockgen_start(gui_app_t *app)
             snd_pcm_close(s_ddd_cg.pcm);
             s_ddd_cg.pcm = NULL;
         }
+        gui_device_sim_audio_close(s_ddd_cg.sim);
+        s_ddd_cg.sim = NULL;
         atomic_store(&s_ddd_cg.running, false);
         return -1;
     }
@@ -479,6 +505,8 @@ void gui_ddd_clockgen_stop(gui_app_t *app)
         snd_pcm_close(s_ddd_cg.pcm);
         s_ddd_cg.pcm = NULL;
     }
+    gui_device_sim_audio_close(s_ddd_cg.sim);
+    s_ddd_cg.sim = NULL;
     s_ddd_cg.format = DDD_CG_FMT_NONE;
     s_ddd_cg.sample_bytes = 0;
     s_ddd_cg.sample_rate_hz = 0;

@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
+#include <time.h>
 
 #if defined(ENABLE_MWADC) && !defined(_WIN32)
 #define GUI_DEVICE_SIM_MWADC 1
@@ -35,6 +37,171 @@
 // CXADC: implemented at the end of this file (Linux only).
 static int s_cx_count;
 static bool sim_cxadc_add(char *mods, char *err, size_t err_len);
+
+// Stand-ins and clockgen audio (all platforms; the clockgen audio is consulted by
+// the Linux ALSA code only, so the clockgen kinds are Linux-only).
+#define SIM_STANDIN_MAX 8
+static gui_sim_standin_t s_standins[SIM_STANDIN_MAX];
+static int s_standin_count;
+static bool s_clockgen[GUI_SIM_CLOCKGEN_COUNT];
+
+static bool standin_add(gui_sim_standin_t k, char *err, size_t err_len) {
+    for (int i = 0; i < s_standin_count; i++)
+        if (s_standins[i] == k) return true; // one of each
+    if (s_standin_count >= SIM_STANDIN_MAX) {
+        snprintf(err, err_len, "too many simulated devices");
+        return false;
+    }
+    s_standins[s_standin_count++] = k;
+    return true;
+}
+
+int gui_device_sim_standins(gui_sim_standin_t *out, int max) {
+    int n = 0;
+    for (int i = 0; i < s_standin_count && n < max; i++) out[n++] = s_standins[i];
+    return n;
+}
+
+bool gui_device_sim_clockgen_present(gui_sim_clockgen_t kind) {
+    return kind >= 0 && kind < GUI_SIM_CLOCKGEN_COUNT && s_clockgen[kind];
+}
+
+// The stand-in and clockgen kinds; *handled false when kind is not one of them.
+static bool sim_standin_kind(const char *kind, char *mods, char *err, size_t err_len, bool *handled) {
+    static const struct { const char *name; int standin; int clockgen; } k[] = {
+        { "misrc", GUI_SIM_STANDIN_MISRC, -1 },  { "hsdaoh", GUI_SIM_STANDIN_MISRC, -1 },
+        { "fx3", GUI_SIM_STANDIN_FX3, -1 },      { "ddd", GUI_SIM_STANDIN_DDD, -1 },
+        { "rtlsdr", GUI_SIM_STANDIN_RTLSDR, -1 },
+        { "misrc-clockgen", GUI_SIM_STANDIN_MISRC, GUI_SIM_CLOCKGEN_MISRC },
+        { "ddd-clockgen", GUI_SIM_STANDIN_DDD, GUI_SIM_CLOCKGEN_DDD },
+        { "cxadc-clockgen", -1, GUI_SIM_CLOCKGEN_CXADC },
+    };
+    *handled = false;
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        if (strcmp(kind, k[i].name) != 0) continue;
+        *handled = true;
+#if !defined(__linux__) || defined(__ANDROID__)
+        if (k[i].clockgen >= 0) {
+            snprintf(err, err_len, "--simulate-device %s: the clockgen audio simulation is built into "
+                     "Linux desktop builds only", kind);
+            return false;
+        }
+#endif
+#if !defined(ENABLE_FX3)
+        if (k[i].standin == GUI_SIM_STANDIN_FX3) {
+            snprintf(err, err_len, "--simulate-device fx3: this build has no FX3ADC support");
+            return false;
+        }
+#endif
+#if !defined(ENABLE_DDD)
+        if (k[i].standin == GUI_SIM_STANDIN_DDD) {
+            snprintf(err, err_len, "--simulate-device %s: this build has no DdD support", kind);
+            return false;
+        }
+#endif
+#if !defined(ENABLE_RTLSDR)
+        if (k[i].standin == GUI_SIM_STANDIN_RTLSDR) {
+            snprintf(err, err_len, "--simulate-device rtlsdr: this build has no RTL-SDR support");
+            return false;
+        }
+#endif
+        if (k[i].clockgen == GUI_SIM_CLOCKGEN_CXADC) {
+            // two cards (the CXADC Clockgen entry needs both), each with the modifiers
+            char m2[96];
+            snprintf(m2, sizeof(m2), "%s", mods ? mods : "");
+            while (s_cx_count < 2) {
+                char m[96];
+                snprintf(m, sizeof(m), "%s", m2);
+                if (!sim_cxadc_add(m[0] ? m : NULL, err, err_len)) return false;
+            }
+        } else if (mods && *mods) {
+            snprintf(err, err_len, "--simulate-device %s takes no modifiers (the tape and system follow "
+                     "--gen-system / --gen-format)", kind);
+            return false;
+        }
+        if (k[i].standin >= 0 && !standin_add((gui_sim_standin_t)k[i].standin, err, err_len)) return false;
+        if (k[i].clockgen >= 0) s_clockgen[k[i].clockgen] = true;
+        if (err_len) err[0] = 0;
+        return true;
+    }
+    return false;
+}
+
+// Clockgen audio stream ------------------------------------------------------
+
+struct gui_sim_audio {
+    unsigned rate, channels, bytes;
+    uint64_t t0_ns, delivered;
+    double ph_l, ph_r, ph_hs, fields;
+};
+static double s_audio_fields = 59.94;
+
+void gui_device_sim_audio_set_field_rate(double fields_per_s) {
+    if (fields_per_s > 1.0) s_audio_fields = fields_per_s;
+}
+
+static uint64_t audio_now_ns(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+gui_sim_audio_t *gui_device_sim_audio_open(gui_sim_clockgen_t kind, unsigned rate_hz,
+                                           unsigned channels, unsigned sample_bytes) {
+    if (!gui_device_sim_clockgen_present(kind) || rate_hz == 0 || channels == 0 ||
+        sample_bytes < 2 || sample_bytes > 4)
+        return NULL;
+    gui_sim_audio_t *a = calloc(1, sizeof(*a));
+    if (!a) return NULL;
+    a->rate = rate_hz;
+    a->channels = channels;
+    a->bytes = sample_bytes;
+    a->fields = s_audio_fields;
+    a->t0_ns = audio_now_ns();
+    return a;
+}
+
+long gui_device_sim_audio_read(gui_sim_audio_t *a, void *buf, unsigned long max_frames) {
+    if (!a || !buf) return -1;
+    const uint64_t due = (uint64_t)((double)(audio_now_ns() - a->t0_ns) * 1e-9 * a->rate);
+    if (due > a->delivered + a->rate / 2) a->delivered = due - a->rate / 20; // a stalled reader loses the backlog
+    if (due <= a->delivered) return 0;
+    unsigned long n = (unsigned long)(due - a->delivered);
+    if (n > max_frames) n = max_frames;
+    const double two_pi = 6.283185307179586, amp = 0.25; // -12 dBFS
+    uint8_t *p = buf;
+    for (unsigned long f = 0; f < n; f++) {
+        a->ph_l += two_pi * 1000.0 / a->rate;
+        a->ph_r += two_pi * 440.0 / a->rate;
+        a->ph_hs += a->fields / 2.0 / a->rate; // one cycle per two fields
+        if (a->ph_l > two_pi) a->ph_l -= two_pi;
+        if (a->ph_r > two_pi) a->ph_r -= two_pi;
+        if (a->ph_hs >= 1.0) a->ph_hs -= 1.0;
+        for (unsigned c = 0; c < a->channels; c++) {
+            double v = c == 0 ? amp * sin(a->ph_l) : c == 1 ? amp * sin(a->ph_r)
+                     : c == 2 ? (a->ph_hs < 0.5 ? 0.5 : -0.5) : 0.0;
+            int32_t s32 = (int32_t)lrint(v * 2147483647.0);
+            if (a->bytes == 4) {
+                memcpy(p, &s32, 4); // little-endian hosts
+            } else if (a->bytes == 3) {
+                int32_t s24 = s32 >> 8;
+                p[0] = (uint8_t)(s24 & 0xFF);
+                p[1] = (uint8_t)((s24 >> 8) & 0xFF);
+                p[2] = (uint8_t)((s24 >> 16) & 0xFF);
+            } else {
+                int16_t s16 = (int16_t)(s32 >> 16);
+                memcpy(p, &s16, 2);
+            }
+            p += a->bytes;
+        }
+    }
+    a->delivered += n;
+    return (long)n;
+}
+
+void gui_device_sim_audio_close(gui_sim_audio_t *a) {
+    free(a);
+}
 static void sim_cxadc_start(void);
 
 void gui_device_sim_start(void) {
@@ -86,11 +253,19 @@ const char *gui_device_sim_kinds_help(void) {
            "  modifiers: +drops (a lost frame about every 10 s), +armfail (arming fails)\n"
            "  cxadc                    CX2388x card on /dev/cxadcN carrying Test Gen tape RF (Linux)\n"
            "  cxadc modifiers: +pal|+ntsc, +vhs|+svhs|+betamax|+video8|+hi8, +40m (40 MHz\n"
-           "                   crystal mod); default NTSC VHS on a stock 28.6 MHz crystal\n";
+           "                   crystal mod); default NTSC VHS on a stock 28.6 MHz crystal\n"
+           "  cxadc-clockgen           two cxadc cards + CXADC ADC ClockGen audio (Linux; cxadc modifiers)\n"
+           "  misrc, hsdaoh            MISRC on hsdaoh, Mode MISRC / HSDAOH (stand-in)\n"
+           "  misrc-clockgen           misrc + MISRC Clockgen audio (Linux)\n"
+           "  fx3                      FX3ADC (stand-in)\n"
+           "  ddd                      Domesday Duplicator (stand-in)\n"
+           "  ddd-clockgen             ddd + Clockgen Lite audio (Linux)\n"
+           "  rtlsdr                   RTL-SDR, an FM station at the tuned frequency (stand-in)\n"
+           "  stand-ins feed Test Gen tape RF (--gen-system / --gen-format), not the USB backend\n";
 }
 
 bool gui_device_sim_any(void) {
-    return s_mw_count > 0 || s_cx_count > 0;
+    return s_mw_count > 0 || s_cx_count > 0 || s_standin_count > 0;
 }
 
 bool gui_device_sim_add(const char *spec, char *err, size_t err_len) {
@@ -105,6 +280,9 @@ bool gui_device_sim_add(const char *spec, char *err, size_t err_len) {
     char *mods = strchr(buf, '+');
     if (mods) *mods++ = 0;
     if (strcmp(buf, "cxadc") == 0) return sim_cxadc_add(mods, err, err_len);
+    bool standin_handled = false;
+    bool standin_ok = sim_standin_kind(buf, mods, err, err_len, &standin_handled);
+    if (standin_handled) return standin_ok;
     int k = -1;
     for (size_t i = 0; i < sizeof(s_kinds) / sizeof(s_kinds[0]); i++)
         if (strcmp(buf, s_kinds[i].name) == 0) k = (int)i;
@@ -1041,8 +1219,15 @@ static void *cx_writer(void *arg) {
             loop_rate = rate;
             pos = 0;
         }
+#ifdef F_SETPIPE_SZ
+        (void)fcntl(fd, F_SETPIPE_SZ, 1024 * 1024); // fewer wakeups; best effort
+#endif
         const size_t bps = tenbit ? 2 : 1;
         const double byte_rate = (double)rate * (double)bps;
+        // The driver releases DMA pages to readers in 512-page (2 MiB) steps;
+        // release the stream the same way so the rate probe and the two-card
+        // sync-start (gui_cxadc.c) find real boundary crossings.
+        const uint64_t release = 2u * 1024u * 1024u;
         const uint64_t t0 = cx_now_ns();
         uint64_t sent = 0, next_param_ns = 0;
         double gain = 1.0;
@@ -1057,8 +1242,13 @@ static void *cx_writer(void *arg) {
                 offset = cx_param(card->idx, "center_offset", 0);
                 next_param_ns = now + 200000000ull;
             }
-            const uint64_t due = (uint64_t)((double)(now - t0) * 1e-9 * byte_rate);
-            if (due > sent + (uint64_t)(byte_rate * 0.25)) sent = due; // the ring overwrote the backlog
+            uint64_t due = (uint64_t)((double)(now - t0) * 1e-9 * byte_rate);
+            due -= due % release;
+            if (due > sent + (uint64_t)(byte_rate * 0.25) + release) {
+                // the ring overwrote the backlog: drop whole releases so the
+                // reader's position stays on the 2 MiB grid
+                sent += ((due - sent) / release - 1) * release;
+            }
             if (due <= sent) {
                 usleep(1000);
                 continue;

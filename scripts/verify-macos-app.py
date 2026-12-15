@@ -22,8 +22,12 @@ subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=T
 archs = lambda p: set(subprocess.check_output(['lipo', '-archs', str(p)], text=True).split())
 assert archs(exe) == archs(client), 'GUI/client architecture mismatch'
 for binary in [p for p in (contents / 'MacOS').iterdir() if p.is_file()] + list((contents / 'Frameworks').glob('*.dylib')):
-    dependencies = subprocess.check_output(['otool', '-L', str(binary)], text=True).splitlines()[1:]
+    # A universal binary lists its dependencies once per architecture, each
+    # block under a "<path> (architecture <arch>):" header line; skip every header.
+    dependencies = subprocess.check_output(['otool', '-L', str(binary)], text=True).splitlines()
     for line in dependencies:
+        if line.rstrip().endswith(':'):
+            continue
         dep = line.strip().split(' (', 1)[0]
         if dep.startswith(('/System/', '/usr/lib/')):
             continue

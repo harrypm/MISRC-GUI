@@ -37,9 +37,21 @@ typedef struct gui_app gui_app_t;
 // Simulated Device API
 //-----------------------------------------------------------------------------
 
+// What the generator writes into BUF_CAPTURE_RF.
+typedef enum {
+    GUI_SIM_FEED_TESTGEN = 0, // CH1 composite CVBS + CH2 tape RF, 12-bit (the Test Gen device, MISRC chain)
+    GUI_SIM_FEED_RF_A10,      // tape RF on A only, 10-bit (DdD / FX3ADC stand-ins)
+    GUI_SIM_FEED_IQ,          // I on A, Q on B: an FM station (1 kHz tone) at +300 kHz (RTL-SDR stand-in)
+} gui_sim_feed_t;
+
 // Start simulated capture
 // Returns 0 on success, -1 on error
 int gui_simulated_start(gui_app_t *app);
+
+// Start the generator as a stand-in for another device (--simulate-device):
+// the given feed at rate_hz, paced to wall-clock time. The Test Gen device
+// keeps gui_simulated_start().
+int gui_simulated_start_feed(gui_app_t *app, gui_sim_feed_t feed, uint32_t rate_hz);
 
 // Stop simulated capture
 void gui_simulated_stop(gui_app_t *app);

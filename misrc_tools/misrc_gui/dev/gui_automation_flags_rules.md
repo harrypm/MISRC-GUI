@@ -53,6 +53,12 @@ GUI autoload trigger flag.**
   combine with `--select-device Magewell` (Dual DVI channels: `00-0` / `00-1`).
   Kind `cxadc` (Linux; up to 2, cxadc0/cxadc1): a CX2388x card carrying Test Gen tape RF, modifiers
   `+pal|+ntsc`, `+vhs|+svhs|+betamax|+video8|+hi8`, `+40m`; combine with `--select-device CXADC`. [2026-12-15]
+  Kind `cxadc-clockgen` (Linux): two cxadc cards plus simulated CXADC ADC ClockGen audio
+  (cxadc modifiers apply); `--select-device "CXADC Clockgen"`. Stand-ins for every other Mode
+  (Test Gen samples, no USB): `misrc` (= `hsdaoh`, `--select-device "MISRC (simulated)"`),
+  `misrc-clockgen` (Linux, `--select-device "MISRC Clockgen"`), `fx3` (`FX3ADC`), `ddd`
+  (`Domesday`), `ddd-clockgen` (Linux, `--select-device "Clockgen (simulated)"`), `rtlsdr`
+  (`RTL-SDR`). Logs `[SIM] stand-in capture: ...`. [2026-12-15]
 - Capture start: `--auto-capture`; record cycle: `--auto-record <seconds>`.
 - Whole settings panel: `--config <file>` — every `gui_settings_t` key
   (capture A/B, FLAC, resample, audio outputs, UI scale, net mode, ...).

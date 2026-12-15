@@ -254,6 +254,8 @@ int main(void) {
     progress.queued = true;
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, false, true);
     assert(strcmp(scan_text, "Verification queued") == 0);
+    gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, true, true);
+    assert(strcmp(scan_text, "Verify queued") == 0);
     progress.queued = false;
     progress.total_bytes = 0;
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, false, true);
@@ -263,10 +265,10 @@ int main(void) {
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, false, true);
     assert(strcmp(scan_text, "Verifying length: 49% (35.7/71.5 GB)") == 0);
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, true, true);
-    assert(strcmp(scan_text, "Verifying: 49%") == 0);
+    assert(strcmp(scan_text, "Verifying dur 49%") == 0);
     progress.waiting = true;
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, true, true);
-    assert(strcmp(scan_text, "Verification waiting: 49%") == 0);
+    assert(strcmp(scan_text, "Verify waiting 49%") == 0);
     progress.active = false;
     gui_ui_format_playback_index_progress(scan_text, sizeof(scan_text), &progress, true, true);
     assert(scan_text[0] == '\0');

@@ -24,6 +24,7 @@
 #include "../visualization/gui_phosphor_rt.h"
 #include "../visualization/gui_fft.h"
 #include "gui_simulated.h"
+#include "gui_device_sim_standin.h"
 #include "gui_playback.h"
 #include "gui_cxadc.h"
 #include "gui_cxadc_macos.h"
@@ -1500,6 +1501,7 @@ void gui_app_enumerate_devices(gui_app_t *app) {
     atomic_fetch_add(&app->net_device_catalogue_generation, 1u);
 #endif
     app->device_count = 0;
+    for (int i = 0; i < MAX_DEVICES; i++) app->devices[i].sim_standin = false;
     // Use shared device enumeration (hsdaoh + simple_capture + optionally FX3)
     misrc_device_list_t devices;
     misrc_device_list_init(&devices);
@@ -1643,6 +1645,10 @@ void gui_app_enumerate_devices(gui_app_t *app) {
         app->device_count++;
     }
 #endif
+
+    // --simulate-device stand-ins (MISRC, FX3ADC, DdD + DdD Clockgen, RTL-SDR),
+    // before the clockgen entries: MISRC Clockgen finds its MISRC among them.
+    gui_device_sim_standin_enumerate(app);
 
     // Add CXADC / MISRC Clockgen mode options.
     // CXADC mode requires cxadcN RF card nodes. MISRC Clockgen is a first-class
@@ -2120,6 +2126,13 @@ int gui_app_start_capture(gui_app_t *app) {
                 break;
             }
         }
+        // --simulate-device misrc-clockgen: its simulated MISRC, even with a real one attached.
+        for (int i = 0; i < app->device_count; i++) {
+            if (app->devices[i].type == DEVICE_TYPE_HSDAOH && app->devices[i].sim_standin) {
+                hs_idx = i;
+                break;
+            }
+        }
         if (hs_idx < 0) {
             fprintf(stderr, "[GUI] MISRC Clockgen: no hsdaoh (MISRC v1.5a) device found for RF feed\n");
             gui_app_set_status(app, "MISRC Clockgen needs a connected MISRC v1.5a device");
@@ -2130,8 +2143,13 @@ int gui_app_start_capture(gui_app_t *app) {
         // RF A+B comes from the hsdaoh device (raw-parser); clockgen provides audio.
         app->capture_backend_upstream = false;
         app->capture_has_channel_b = true;
+        // --simulate-device misrc-clockgen: the MISRC is a stand-in.
+        if (app->devices[hs_idx].sim_standin) return gui_device_sim_standin_start(app, dev);
         // Do NOT return: fall through to the common init + hsdaoh open path.
     }
+
+    // --simulate-device stand-ins: the device's type, the Test Gen generator's samples.
+    if (dev->sim_standin) return gui_device_sim_standin_start(app, dev);
 
     // Handle simulated device separately
     if (dev->type == DEVICE_TYPE_SIMULATED) {
@@ -3187,6 +3205,11 @@ static void gui_app_stop_capture_impl(gui_app_t *app) {
 
     // Check if this is a simulated, playback, or FX3 capture
     device_info_t *dev = &app->devices[app->selected_device];
+    if (gui_device_sim_standin_active()) {   // --simulate-device stand-in
+        gui_device_sim_standin_stop(app);
+        gui_app_clear_display(app);
+        return;
+    }
     if (dev->type == DEVICE_TYPE_SIMULATED) {
         gui_simulated_stop(app);
         gui_app_clear_display(app);

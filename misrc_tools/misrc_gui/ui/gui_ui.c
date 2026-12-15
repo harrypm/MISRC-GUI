@@ -8640,20 +8640,25 @@ static void gui_ui_format_playback_index_progress(char *text, size_t size,
     text[0] = '\0';
     if (!progress || !progress->active) return;
     if (progress->queued) {
-        snprintf(text, size, "%s", verifying ? "Verification queued" : "Length scan queued");
+        snprintf(text, size, "%s", verifying ? (compact ? "Verify queued" : "Verification queued")
+                                             : "Length scan queued");
         return;
     }
     if (progress->total_bytes == 0) {
-        snprintf(text, size, "%s", verifying ? "Starting verification..." : "Starting length scan...");
+        snprintf(text, size, "%s", verifying ? (compact ? "Verifying dur..." : "Starting verification...")
+                                             : "Starting length scan...");
         return;
     }
     uint64_t scanned = progress->bytes_scanned;
     if (scanned > progress->total_bytes) scanned = progress->total_bytes;
     unsigned percent = (unsigned)((long double)scanned * 100.0L / progress->total_bytes);
     const char *state = verifying
-        ? (progress->waiting ? "Verification waiting" : (compact ? "Verifying" : "Verifying length"))
+        ? (progress->waiting ? (compact ? "Verify waiting" : "Verification waiting")
+                             : (compact ? "Verifying dur" : "Verifying length"))
         : (progress->waiting ? "Scan waiting" : "Scanning length");
-    if (compact) {
+    if (compact && verifying) {
+        snprintf(text, size, "%s %u%%", state, percent);   // right-side slot: "Verifying dur 42%"
+    } else if (compact) {
         snprintf(text, size, "%s: %u%%", state, percent);
     } else {
         snprintf(text, size, "%s: %u%% (%.1f/%.1f GB)", state, percent,
@@ -8698,17 +8703,34 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
             playback_index_progress_t progress = {0};
             gui_playback_get_index_progress(app, channel_index, &progress);
             gui_ui_format_playback_index_progress(index_text, sizeof(playback_index_display[0]),
-                                                  &progress, layout->track_width < 220, true);
+                                                  &progress, true, true);
             if (!index_text[0]) snprintf(index_text, sizeof(playback_index_display[0]), "Length unconfirmed");
         }
+    }
+    // Duration-verification status ("Verifying dur 42%") sits at the row's
+    // right side at status-bar size (user request 2026-12-15; it was 9px text
+    // squeezed above the scrub track). Wide rows put it in the fixed right
+    // pad, so the track never reflows; rows without a right pad borrow the
+    // fileinfo (else readout) slot while the status is up.
+    const int status_pad_w = layout->right_padding > 8 ? layout->right_padding - 8 : 0;
+    const bool status_in_pad = show_length_status && status_pad_w >= 96;
+    const bool status_in_fileinfo = show_length_status && !status_in_pad && layout->fileinfo_width > 0;
+    const bool status_in_readout = show_length_status && !status_in_pad && !status_in_fileinfo &&
+                                   layout->readout_width > 0;
+    const Color status_color = verification_failed ? COLOR_SYNC_RED : COLOR_METER_YELLOW;
+    if (status_in_pad) {
         gui_ui_ellipsize_text(app, index_text, sizeof(playback_index_display[0]),
-                              9, 1, layout->track_width);
+                              FONT_SIZE_STATUS, 1, status_pad_w);
+    } else if (status_in_fileinfo && fileinfo_text) {
+        snprintf(fileinfo_text, sizeof(playback_fileinfo_display_a), "%s", index_text);
+    } else if (status_in_readout && readout_text) {
+        snprintf(readout_text, sizeof(playback_readout_display_a), "%s", index_text);
     }
     gui_ui_ellipsize_text(app, timeline_text, sizeof(playback_timeline_display_a),
                           FONT_SIZE_STATUS, 1, layout->label_width);
     CLAY(CLAY_IDI("PlaybackTimelineRow", channel_index), {
         .layout = {
-            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED((layout->stacked ? 56 : 24) + (show_length_status ? 14 : 0)) },
+            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(layout->stacked ? 56 : 24) },
             .layoutDirection = CLAY_LEFT_TO_RIGHT,
             .childAlignment = { .y = CLAY_ALIGN_Y_CENTER },
             .childGap = spacing.horizontal_gap
@@ -8720,7 +8742,7 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
 
         CLAY(CLAY_IDI("PlaybackTimeline", channel_index), {
             .layout = {
-                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED((layout->stacked ? 54 : 22) + (show_length_status ? 14 : 0)) },
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(layout->stacked ? 54 : 22) },
                 .layoutDirection = layout->stacked ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT,
                 .childAlignment = { .y = CLAY_ALIGN_Y_CENTER },
                 .childGap = layout->stacked ? 4 : 8
@@ -8735,17 +8757,10 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
 
             CLAY(CLAY_IDI("PlaybackTimelineTrackColumn", channel_index), {
                 .layout = {
-                    .sizing = { CLAY_SIZING_FIXED(layout->track_width), CLAY_SIZING_FIXED(show_length_status ? 24 : 10) },
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                    .childGap = show_length_status ? 4 : 0
+                    .sizing = { CLAY_SIZING_FIXED(layout->track_width), CLAY_SIZING_FIXED(10) },
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM
                 }
             }) {
-                if (show_length_status) {
-                    CLAY_TEXT(make_string(index_text),
-                        CLAY_TEXT_CONFIG({ .fontSize = 9, .fontId = 1,
-                            .textColor = to_clay_color(verification_failed ? COLOR_SYNC_RED : COLOR_METER_YELLOW),
-                            .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
                 CLAY(CLAY_IDI("PlaybackTimelineTrack", channel_index), {
                     .layout = {
                         .sizing = { CLAY_SIZING_FIXED(layout->track_width), CLAY_SIZING_FIXED(10) },
@@ -8845,7 +8860,7 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
                             }
                         }) {
                             CLAY_TEXT(make_string(readout_text),
-                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATUS, .fontId = 1, .textColor = to_clay_color(readout_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATUS, .fontId = 1, .textColor = to_clay_color(status_in_readout ? status_color : readout_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                         }
                     }
 
@@ -8859,7 +8874,7 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
                             }
                         }) {
                             CLAY_TEXT(make_string(fileinfo_text),
-                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATUS, .fontId = 1, .textColor = to_clay_color(readout_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATUS, .fontId = 1, .textColor = to_clay_color(status_in_fileinfo ? status_color : readout_color), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                         }
                     }
                 }
@@ -8874,8 +8889,16 @@ static void render_playback_timeline_row(gui_app_t *app, int channel_index, char
         }
 
         CLAY(CLAY_IDI("PlaybackTimelineRightPad", channel_index), {
-            .layout = { .sizing = { CLAY_SIZING_FIXED(layout->right_padding), CLAY_SIZING_GROW(0) } }
-        }) {}
+            .layout = { .sizing = { CLAY_SIZING_FIXED(layout->right_padding), CLAY_SIZING_GROW(0) },
+                        .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+        }) {
+            if (status_in_pad) {
+                CLAY_TEXT(make_string(index_text),
+                    CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATUS, .fontId = 1,
+                        .textColor = to_clay_color(status_color),
+                        .wrapMode = CLAY_TEXT_WRAP_NONE }));
+            }
+        }
     }
 }
 

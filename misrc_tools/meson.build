@@ -689,7 +689,7 @@ if raylib_dep.found()
     endif
   endif
   # --simulate-device: lists devices that are not attached (UX checks).
-  sources_gui += 'misrc_gui/input/gui_device_sim.c'
+  sources_gui += ['misrc_gui/input/gui_device_sim.c', 'misrc_gui/input/gui_device_sim_standin.c']
 
   # Add RTL-SDR support to GUI if available
   if rtlsdr_enabled

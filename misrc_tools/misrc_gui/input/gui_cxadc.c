@@ -1,4 +1,5 @@
 #include "gui_cxadc.h"
+#include "gui_device_sim.h"
 #include "gui_cxadc_macos.h"
 
 #include "../core/gui_app.h"
@@ -716,6 +717,7 @@ typedef struct {
     int card_fds[CXADC_MAX_CARDS];
 #if LIBASOUND_ENABLED
     snd_pcm_t *audio_pcm;
+    gui_sim_audio_t *audio_sim;  // --simulate-device clockgen: reads come from here (audio_pcm is ALSA's null PCM)
 #endif
 #endif
 } cxadc_ctx_t;
@@ -727,6 +729,11 @@ static cxadc_ctx_t s_cxadc = {0};
 // dev/cxadcN (a FIFO fed by gui_device_sim.c) and the sysfs parameter files
 // under sys/class/cxadc/; empty means the real /dev and /sys.
 static char s_cxadc_path_root[256];
+#if !defined(_WIN32)
+// Per-fd stream position of simulated cards (see cxadc_sim_read_card).
+#define CXADC_SIM_READ_FD_MAX 1024
+static uint64_t s_cxadc_sim_read_pos[CXADC_SIM_READ_FD_MAX];
+#endif
 
 void gui_cxadc_set_path_root(const char *root)
 {
@@ -1273,7 +1280,38 @@ static int cxadc_open_card(int card_idx)
 #endif
     char path[320];
     snprintf(path, sizeof(path), "%s/dev/cxadc%d", s_cxadc_path_root, card_idx);
-    return open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0 && fd < CXADC_SIM_READ_FD_MAX) s_cxadc_sim_read_pos[fd] = 0;
+    return fd;
+}
+
+// --simulate-device cards are FIFOs fed in 2 MiB release bursts. A pipe
+// hands over at most its buffer per read(), while the driver hands over
+// everything released up to the next 512-page (2 MiB) boundary. Rebuild
+// that here so the rate probe and the two-card sync-start see the driver's
+// timing: fill the read up to the next boundary of this fd's stream.
+static int cxadc_sim_read_card(int fd, uint8_t *buf, size_t len)
+{
+    const uint64_t release = 2u * 1024u * 1024u;
+    uint64_t *pos = &s_cxadc_sim_read_pos[fd];
+    const uint64_t to_boundary = release - (*pos % release);
+    if ((uint64_t)len > to_boundary) len = (size_t)to_boundary;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t r = read(fd, buf + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN) {
+                if (got == 0) return 0;
+                continue;
+            }
+            if (got == 0) return -1;
+            break;
+        }
+        if (r == 0) break; // the simulator went away
+        got += (size_t)r;
+    }
+    *pos += got;
+    return (int)got;
 }
 
 static int cxadc_read_card(int fd, uint8_t *buf, size_t len)
@@ -1283,6 +1321,9 @@ static int cxadc_read_card(int fd, uint8_t *buf, size_t len)
 #endif
     if (!buf || len == 0 || fd < 0) {
         return -1;
+    }
+    if (s_cxadc_path_root[0] && fd < CXADC_SIM_READ_FD_MAX) {
+        return cxadc_sim_read_card(fd, buf, len);
     }
 
     ssize_t r = read(fd, buf, len);
@@ -1900,6 +1941,32 @@ static int cxadc_open_audio_capture(cxadc_ctx_t *ctx)
     //   alsamixer -D usbstream:CARD=CXADCADCClockGe
     // and make sure "USB Stream Output" is enabled/unmuted.
 
+    // --simulate-device cxadc-clockgen / misrc-clockgen: a simulated clockgen card.
+    // ALSA's null PCM stands in for the device so the drop/close paths are the
+    // usual ones; the read loop takes its frames from the simulated stream.
+    {
+        gui_sim_clockgen_t sk = ctx->misrc_clockgen_mode ? GUI_SIM_CLOCKGEN_MISRC : GUI_SIM_CLOCKGEN_CXADC;
+        if (!gui_device_sim_clockgen_present(sk) && ctx->misrc_clockgen_mode &&
+            gui_device_sim_clockgen_present(GUI_SIM_CLOCKGEN_CXADC))
+            sk = GUI_SIM_CLOCKGEN_CXADC; // MISRC mode accepts a CXADC clockgen, as below
+        if (gui_device_sim_clockgen_present(sk)) {
+            snd_pcm_t *pcm = NULL;
+            if (snd_pcm_open(&pcm, "null", SND_PCM_STREAM_CAPTURE, 0) < 0) return -1;
+            ctx->audio_sim = gui_device_sim_audio_open(sk, CXADC_AUDIO_SAMPLE_RATE_HZ, CXADC_AUDIO_CHANNEL_COUNT, 3);
+            if (!ctx->audio_sim) {
+                snd_pcm_close(pcm);
+                return -1;
+            }
+            ctx->audio_pcm = pcm;
+            ctx->audio_format = CXADC_AUDIO_FMT_S24_3LE;
+            ctx->audio_sample_bytes = 3;
+            ctx->audio_sample_rate_hz = CXADC_AUDIO_SAMPLE_RATE_HZ;
+            snprintf(ctx->audio_device_name, sizeof(ctx->audio_device_name), "%s",
+                     sk == GUI_SIM_CLOCKGEN_MISRC ? "sim:MISRC Clockgen" : "sim:CXADC ADC ClockGen");
+            return 0;
+        }
+    }
+
     const char *env_device = ctx->misrc_clockgen_mode
         ? getenv("MISRC_CLOCKGEN_ALSA_DEVICE")
         : getenv("MISRC_CXADC_ALSA_DEVICE");
@@ -1971,6 +2038,8 @@ static void cxadc_close_audio_capture(cxadc_ctx_t *ctx)
     (void)snd_pcm_drop(ctx->audio_pcm);
     snd_pcm_close(ctx->audio_pcm);
     ctx->audio_pcm = NULL;
+    gui_device_sim_audio_close(ctx->audio_sim);
+    ctx->audio_sim = NULL;
     ctx->audio_format = CXADC_AUDIO_FMT_NONE;
     ctx->audio_sample_bytes = 0;
     ctx->audio_sample_rate_hz = 0;
@@ -2528,7 +2597,9 @@ static int cxadc_run_audio_capture(cxadc_ctx_t *ctx)
     }
 
     while (atomic_load(&ctx->running) && app->is_capturing && !atomic_load(&do_exit)) {
-        snd_pcm_sframes_t frames = snd_pcm_readi(ctx->audio_pcm, input_buf, CXADC_AUDIO_READ_FRAMES);
+        snd_pcm_sframes_t frames = ctx->audio_sim
+            ? (snd_pcm_sframes_t)gui_device_sim_audio_read(ctx->audio_sim, input_buf, CXADC_AUDIO_READ_FRAMES)
+            : snd_pcm_readi(ctx->audio_pcm, input_buf, CXADC_AUDIO_READ_FRAMES);
         if (frames == -EAGAIN || frames == 0) {
             thrd_sleep_ms(1);
             continue;
@@ -2852,6 +2923,7 @@ bool gui_cxadc_detect_misrc_clockgen_audio(void)
     if (com_initialized) CoUninitialize();
     return found;
 #elif !defined(_WIN32) && LIBASOUND_ENABLED
+    if (gui_device_sim_clockgen_present(GUI_SIM_CLOCKGEN_MISRC)) return true; // --simulate-device misrc-clockgen
     int card = -1;
     if (snd_card_next(&card) < 0) return false;
     while (card >= 0) {
