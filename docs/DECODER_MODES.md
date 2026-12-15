@@ -126,6 +126,13 @@ See the [RTL-SDR recording and playback guide](RTL-SDR.md#record-a-single-hi-fi-
   `last_color_loss_reason`), not per-row grayscale.
 - After 40 lines without H sync the decoder discards acquisition history and
   reacquires automatically; counters and the capture session are preserved.
+- Cold-start level acquisition (every profile except LaserDisc): when the
+  nominal sync slicer finds no regular H grid — a tape whose FM scale sits
+  outside roughly ±0.14 MHz of nominal — the decoder searches for the tape's
+  real sync-tip and porch levels and reacquires. While it waits for field
+  sync the OSD shows `VHS RF levels acquired; waiting for field sync`
+  (`Beta …` / `SECAM …` on those profiles). Once locked, normal tracking
+  follows drift.
 
 ## CVBS decoder modes
 
