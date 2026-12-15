@@ -51,6 +51,8 @@ GUI autoload trigger flag.**
   Linux/macOS builds; input/gui_device_sim.h). Kinds `magewell` (= `magewell-hdmi`), `magewell-dvi`,
   `magewell-aio`, `magewell-dual-dvi`, `magewell-nosdk`. Logs `[SIM] simulated device: <kind>`;
   combine with `--select-device Magewell` (Dual DVI channels: `00-0` / `00-1`).
+  Kind `cxadc` (Linux; up to 2, cxadc0/cxadc1): a CX2388x card carrying Test Gen tape RF, modifiers
+  `+pal|+ntsc`, `+vhs|+svhs|+betamax|+video8|+hi8`, `+40m`; combine with `--select-device CXADC`. [2026-12-15]
 - Capture start: `--auto-capture`; record cycle: `--auto-record <seconds>`.
 - Whole settings panel: `--config <file>` — every `gui_settings_t` key
   (capture A/B, FLAC, resample, audio outputs, UI scale, net mode, ...).

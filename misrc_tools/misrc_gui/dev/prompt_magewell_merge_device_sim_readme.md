@@ -82,6 +82,47 @@ never ahead of the RF. Windows builds refuse the flag (they load the real DLL).
 Not checked here: the dialog by hand (level sliders, links, inputs per card) — that is what
 the flag is for; Windows with a real card.
 
+## `--simulate-device cxadc` (2026-12-15)
+
+Prompt (harrypm): "launch the GUI in sim mode for CXADC to look at the new buttons" (the
+Video8/Hi8 RF Preview controls). There was no CXADC kind, so one was added.
+
+- `cxadc[+pal|+ntsc][+vhs|+svhs|+betamax|+video8|+hi8][+40m]`, Linux only, up to two cards.
+- gui_device_sim.c builds `dev/cxadcN` (a FIFO) and `sys/class/cxadc/cxadcN/device/parameters/`
+  (tenbit, level, sixdb, center_offset, tenxfsc, crystal at the driver defaults) in
+  `$TMPDIR/misrc-sim-cxadc-XXXXXX`; `gui_cxadc_set_path_root()` points gui_cxadc.c at it. Detection,
+  the rate probe, 8/10-bit, gain and capture are the backend's own code.
+- A thread per card writes a seamless colour-frame loop of `gui_testgen_rf_frame` at the driver's
+  rate (crystal / tenxfsc / tenbit), 8-bit unsigned or 10-bit words; level, sixdb and
+  center_offset are re-read every 200 ms and act on the signal. A reader more than 250 ms behind
+  loses the backlog, like the driver's ring.
+- The threads start in `gui_device_sim_start()`, called in main() after the Linux GPU-rescue
+  fork: started at argument parsing they were lost in the forked child and the capture start
+  blocked opening the FIFO.
+
+Verified (Linux, build-local): `--simulate-device cxadc+ntsc+hi8 --select-device CXADC
+--auto-capture --panel-view a:video --video decoder=rf,system=ntsc,format=hi8` lists
+`[CXADC] CXADC`, the rate check measures 28.636 MHz (agrees with sysfs), capture runs with Sync
+OK at 28.6 MSPS, RF Preview decodes NTSC Hi8 bars, the auto gain moves `level` in the fake sysfs.
+Known: the capture-start rate probe cannot time its drain phase on a FIFO (reads return at most
+the pipe size at once) and keeps the sysfs rate, which is the right one here.
+
+### CXADC sidebar DC:/Gain: rows (UX, harrypm sign-off 2026-12-15)
+
+Prompt (harrypm, looking at the sim): "Cleanup the arrow icons, move DC value and Gain values
+to the right side". Approved and done (ui/gui_ui.c, CXADC rows of the channel stats sidebar):
+
+- The `\/` `/\` text on the four step buttons is replaced by drawn filled triangles
+  (`CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON`, clay_renderer_raylib.c), dimmed with the buttons when no card maps to the channel.
+- Follow-up (harrypm, same session): "center the buttons make them a bit bigger move the text
+  next to them I wanted right aligned to them not the window". Layout per row: label, then the
+  two step buttons (28x20, 11 px triangles) filling the 60 px column of the RST / 6dB buttons so
+  they sit centred over them, then the value directly to their right. Gain's value moved out
+  from between its buttons; DC: shows a value for the first time, the driver's
+  `center_offset` (read with the gain values once per selected device, updated on each step).
+- Element ids unchanged (DcOffsetDown/Up, GainDown/Up, GainValue; new DcOffsetValue), so the
+  click handling and its automation are untouched.
+
 ## mwadc_ffi.dll in the Windows release (2026-12-14)
 
 Request (harrypm): "just pre-compile and cache and bundle the dll"; "MISRC-Cache repo

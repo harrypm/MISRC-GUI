@@ -167,6 +167,9 @@ static void print_usage(const char *program_name) {
             "           Linux and macOS builds. Kinds: magewell (= magewell-hdmi),\n"
             "           magewell-dvi, magewell-aio, magewell-dual-dvi, magewell-nosdk.\n"
             "           +drops loses a frame about every 10 s; +armfail fails arming.\n"
+            "           cxadc (Linux): a CX2388x card on /dev/cxadcN carrying Test Gen\n"
+            "           tape RF; +pal|+ntsc, +vhs|+svhs|+betamax|+video8|+hi8, +40m\n"
+            "           (40 MHz crystal mod). Default NTSC VHS, 28.6 MHz crystal.\n"
             "--gen-system <system> preload the Test Gen system: pal|ntsc|secam|\n"
             "           mesecam (or 0-3). Mirrors the waveform Gen button; the\n"
             "           decoders follow at startup (MESECAM: composite decodes\n"
@@ -2111,6 +2114,9 @@ int main(int argc, char **argv) {
         /* Child (or failed fork) falls through to the real init below. */
     }
 #endif
+    // --simulate-device feeder threads: after the fork above, which keeps
+    // only the calling thread.
+    gui_device_sim_start();
 
     // Initialize raylib window
     unsigned int window_flags = FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT;

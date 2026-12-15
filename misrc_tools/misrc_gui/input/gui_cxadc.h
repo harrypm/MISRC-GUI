@@ -19,6 +19,13 @@ typedef struct gui_app gui_app_t;
 // reconnect/selection can match it by name/serial.
 #define MISRC_CLOCKGEN_MARKER_SERIAL "MISRC_CLOCKGEN"
 
+// Linux: read /dev/cxadcN and /sys/class/cxadc/... below root instead of /
+// (--simulate-device cxadc, gui_device_sim.c). NULL or "" restores the real
+// paths. Not built on Windows (no device paths) or macOS (its own driver).
+#if !defined(_WIN32) && !defined(__APPLE__)
+void gui_cxadc_set_path_root(const char *root);
+#endif
+
 // Detect available CXADC RF cards.
 // Returns number of cards detected (0..2).
 int gui_cxadc_detect_cards(void);

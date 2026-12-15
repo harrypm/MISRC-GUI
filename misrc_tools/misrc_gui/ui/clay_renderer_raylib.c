@@ -325,6 +325,26 @@ void Clay_Raylib_Render(Clay_RenderCommandArray renderCommands, Font* fonts)
                                      (Vector2){cx - hw, T}, COLOR_TEXT);
                         break;
                     }
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON: {
+                        // Filled up / down triangle for the CXADC DC: and
+                        // Gain: step buttons (harrypm 2026-12-15: replaces
+                        // the "\/" "/\" text). Counter-clockwise on screen,
+                        // as the play glyph: the other order is culled.
+                        CustomLayoutElement_StepArrowIcon *si = &customElement->customData.step_arrow_icon;
+                        float cx = boundingBox.x + boundingBox.width * 0.5f;
+                        float cy = boundingBox.y + boundingBox.height * 0.5f;
+                        float s = (boundingBox.width < boundingBox.height ? boundingBox.width : boundingBox.height);
+                        float hw = s * 0.50f, hh = s * 0.30f;
+                        Color col = si->color;
+                        if (si->up) {
+                            DrawTriangle((Vector2){cx, cy - hh}, (Vector2){cx - hw, cy + hh},
+                                         (Vector2){cx + hw, cy + hh}, col);
+                        } else {
+                            DrawTriangle((Vector2){cx, cy + hh}, (Vector2){cx + hw, cy - hh},
+                                         (Vector2){cx - hw, cy - hh}, col);
+                        }
+                        break;
+                    }
                     case CUSTOM_LAYOUT_ELEMENT_TYPE_PLAY_ICON: {
                         // Filled right-pointing triangle (transport play).
                         float cx = boundingBox.x + boundingBox.width * 0.5f;

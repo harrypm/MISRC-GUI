@@ -123,8 +123,10 @@ static int s_cxadc_dc_relative[2] = { 0, 0 };
 static int s_cxadc_gain_device_index = -1;
 static bool s_cxadc_gain_read[2] = { false, false };
 static int s_cxadc_gain_level[2] = { -1, -1 };   // -1 = unknown
+static int s_cxadc_dc_raw[2] = { -1, -1 };       // driver center_offset shown on DC:, -1 = unknown
 static int s_cxadc_gain_sixdb[2] = { -1, -1 };   // -1 = unknown
 static char s_cxadc_gain_text[2][8];
+static char s_cxadc_dc_text[2][8];
 
 void gui_ui_set_scale_percent(int percent)
 {
@@ -579,6 +581,8 @@ static void gui_ui_cxadc_gain_values(gui_app_t *app, int channel, int *level_out
         bool sixdb = false;
         s_cxadc_gain_level[card_idx] = (gui_cxadc_get_level(card_idx, &level) == 0) ? level : -1;
         s_cxadc_gain_sixdb[card_idx] = (gui_cxadc_get_sixdb(card_idx, &sixdb) == 0) ? (sixdb ? 1 : 0) : -1;
+        int dc = -1;
+        s_cxadc_dc_raw[card_idx] = (gui_cxadc_get_center_offset(card_idx, &dc) == 0) ? dc : -1;
     }
     int saved_level = app->settings.cxadc_level_card[card_idx];
     int saved_sixdb = app->settings.cxadc_sixdb_card[card_idx];
@@ -7694,62 +7698,65 @@ static void render_channel_stats(gui_app_t *app, int channel,
             Color dc_btn_bg = dc_card_available ? COLOR_BUTTON : ui_disabled_color(COLOR_BUTTON);
             Color dc_btn_fg = dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT);
 
-            CLAY(CLAY_IDI("DcOffsetRow", channel), { .layout = STAT_ROW_LAYOUT }) {
-                CLAY(CLAY_IDI("LblDcOffset", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
-                    CLAY_TEXT(CLAY_STRING("DC:"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
-                }
-                CLAY(CLAY_IDI("DcOffsetDown", channel), {
-                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
-                    .backgroundColor = to_clay_color(dc_btn_bg),
-                    .cornerRadius = CLAY_CORNER_RADIUS(3)
-                }) {
-                    CLAY_TEXT(CLAY_STRING("\\/"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
-                }
-                CLAY(CLAY_IDI("DcOffsetUp", channel), {
-                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
-                    .backgroundColor = to_clay_color(dc_btn_bg),
-                    .cornerRadius = CLAY_CORNER_RADIUS(3)
-                }) {
-                    CLAY_TEXT(CLAY_STRING("/\\"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
-                }
-            }
-
-            // Gain: [\/] 16 [/\]  and  6dB: [OFF]  (harrypm sign-off
-            // 2026-12-10: rows under DC:, same button style).
+            // DC: [v][^] 128 and Gain: [v][^] 16: drawn step arrows in the
+            // 60 px button column, the value right after them (harrypm
+            // sign-off 2026-12-15: "Cleanup the arrow icons, move DC value
+            // and Gain values to the right side", then "center the buttons
+            // make them a bit bigger move the text next to them"; DC: had
+            // no value before).
+            // Gain:/6dB: rows under DC: (harrypm sign-off 2026-12-10).
             int gain_level = -1, gain_sixdb = -1;
             if (dc_card_available) gui_ui_cxadc_gain_values(app, channel, &gain_level, &gain_sixdb);
             if (gain_level >= 0) snprintf(s_cxadc_gain_text[channel], sizeof(s_cxadc_gain_text[channel]), "%d", gain_level);
             else snprintf(s_cxadc_gain_text[channel], sizeof(s_cxadc_gain_text[channel]), "--");
+            int dc_raw = (dc_card_available && card_idx >= 0 && card_idx < 2) ? s_cxadc_dc_raw[card_idx] : -1;
+            if (dc_raw >= 0) snprintf(s_cxadc_dc_text[channel], sizeof(s_cxadc_dc_text[channel]), "%d", dc_raw);
+            else snprintf(s_cxadc_dc_text[channel], sizeof(s_cxadc_dc_text[channel]), "--");
 
-            CLAY(CLAY_IDI("GainRow", channel), { .layout = STAT_ROW_LAYOUT }) {
-                CLAY(CLAY_IDI("LblGain", channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
-                    CLAY_TEXT(CLAY_STRING("Gain:"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
-                }
-                CLAY(CLAY_IDI("GainDown", channel), {
-                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
-                    .backgroundColor = to_clay_color(dc_btn_bg),
-                    .cornerRadius = CLAY_CORNER_RADIUS(3)
-                }) {
-                    CLAY_TEXT(CLAY_STRING("\\/"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
-                }
-                CLAY(CLAY_IDI("GainValue", channel), {
-                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }
-                }) {
-                    CLAY_TEXT(make_string(s_cxadc_gain_text[channel]),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT)), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                CLAY(CLAY_IDI("GainUp", channel), {
-                    .layout = { .sizing = { CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(18) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
-                    .backgroundColor = to_clay_color(dc_btn_bg),
-                    .cornerRadius = CLAY_CORNER_RADIUS(3)
-                }) {
-                    CLAY_TEXT(CLAY_STRING("/\\"),
-                        CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_DROPDOWN_OPT, .textColor = to_clay_color(dc_btn_fg) }));
+            static CustomLayoutElement s_step_icon[2][4]; // DC down/up, Gain down/up
+            for (int k = 0; k < 4; k++) {
+                s_step_icon[channel][k].type = CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON;
+                s_step_icon[channel][k].customData.step_arrow_icon.up = (k & 1) != 0;
+                s_step_icon[channel][k].customData.step_arrow_icon.color = dc_btn_fg;
+            }
+            static const char *const row_ids[2] = { "DcOffsetRow", "GainRow" };
+            static const char *const lbl_ids[2] = { "LblDcOffset", "LblGain" };
+            static const char *const down_ids[2] = { "DcOffsetDown", "GainDown" };
+            static const char *const up_ids[2] = { "DcOffsetUp", "GainUp" };
+            static const char *const val_ids[2] = { "DcOffsetValue", "GainValue" };
+            for (int r = 0; r < 2; r++) {
+                Clay_String lbl = r == 0 ? CLAY_STRING("DC:") : CLAY_STRING("Gain:");
+                const char *val = r == 0 ? s_cxadc_dc_text[channel] : s_cxadc_gain_text[channel];
+                CLAY(CLAY_SIDI(make_string(row_ids[r]), (uint32_t)channel), { .layout = STAT_ROW_LAYOUT }) {
+                    CLAY(CLAY_SIDI(make_string(lbl_ids[r]), (uint32_t)channel), { .layout = { .sizing = { CLAY_SIZING_FIXED(label_width), CLAY_SIZING_FIT(0) } } }) {
+                        CLAY_TEXT(lbl,
+                            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
+                    }
+                    // The pair fills the 60 px column the RST / 6dB buttons use, so the
+                    // step buttons sit centred over them; the value follows on the right.
+                    CLAY(CLAY_SIDI(make_string(r == 0 ? "DcOffsetBtns" : "GainBtns"), (uint32_t)channel), {
+                        .layout = { .sizing = { CLAY_SIZING_FIXED(60), CLAY_SIZING_FIXED(20) }, .layoutDirection = CLAY_LEFT_TO_RIGHT, .childGap = 4,
+                                    .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        for (int dir = 0; dir < 2; dir++) {
+                            CLAY(CLAY_SIDI(make_string(dir ? up_ids[r] : down_ids[r]), (uint32_t)channel), {
+                                .layout = { .sizing = { CLAY_SIZING_FIXED(28), CLAY_SIZING_FIXED(20) }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                                .backgroundColor = to_clay_color(dc_btn_bg),
+                                .cornerRadius = CLAY_CORNER_RADIUS(3)
+                            }) {
+                                CLAY(CLAY_IDI_LOCAL("StepIcon", (uint32_t)(r * 2 + dir)), {
+                                    .layout = { .sizing = { CLAY_SIZING_FIXED(11), CLAY_SIZING_FIXED(11) } },
+                                    .custom = { .customData = &s_step_icon[channel][r * 2 + dir] }
+                                }) {}
+                            }
+                        }
+                    }
+                    CLAY(CLAY_SIDI(make_string(val_ids[r]), (uint32_t)channel), {
+                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20) }, .padding = { .left = 2 }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(make_string(val),
+                            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT)), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                    }
                 }
             }
 
@@ -12068,6 +12075,7 @@ void gui_handle_interactions(gui_app_t *app) {
 
                 if (gui_cxadc_set_center_offset(card_idx, target_raw) == 0) {
                     s_cxadc_dc_relative[card_idx] = target_relative;
+                    s_cxadc_dc_raw[card_idx] = target_raw;
                     char msg[128];
                     snprintf(msg, sizeof(msg), "CH %c CXADC%d DC: %+d (raw %d)", (ch == 0) ? 'A' : 'B', card_idx, target_relative, target_raw);
                     gui_app_set_status(app, msg);

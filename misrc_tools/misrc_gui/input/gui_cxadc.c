@@ -723,6 +723,16 @@ typedef struct {
 static cxadc_ctx_t s_cxadc = {0};
 
 #if !defined(_WIN32)
+// --simulate-device cxadc points the backend at a scratch tree that holds
+// dev/cxadcN (a FIFO fed by gui_device_sim.c) and the sysfs parameter files
+// under sys/class/cxadc/; empty means the real /dev and /sys.
+static char s_cxadc_path_root[256];
+
+void gui_cxadc_set_path_root(const char *root)
+{
+    snprintf(s_cxadc_path_root, sizeof(s_cxadc_path_root), "%s", root ? root : "");
+}
+
 #define CXADC_SYSFS_CARD_MAX 255
 #define CXADC_SYSFS_CENTER_OFFSET_MIN 0
 #define CXADC_SYSFS_CENTER_OFFSET_MAX 255
@@ -739,8 +749,8 @@ static int cxadc_sysfs_build_param_path(int card_idx,
         return -1;
     }
     int n = snprintf(path_out, path_out_len,
-                     "/sys/class/cxadc/cxadc%d/device/parameters/%s",
-                     card_idx, param_name);
+                     "%s/sys/class/cxadc/cxadc%d/device/parameters/%s",
+                     s_cxadc_path_root, card_idx, param_name);
     if (n <= 0 || (size_t)n >= path_out_len) {
         return -1;
     }
@@ -753,7 +763,7 @@ static int cxadc_sysfs_read_int_param(int card_idx,
 {
     if (!value_out) return -1;
 
-    char path[160];
+    char path[384];
     if (cxadc_sysfs_build_param_path(card_idx, param_name, path, sizeof(path)) != 0) {
         return -1;
     }
@@ -794,7 +804,7 @@ static int cxadc_sysfs_write_int_param(int card_idx,
                                        const char *param_name,
                                        int value)
 {
-    char path[160];
+    char path[384];
     if (cxadc_sysfs_build_param_path(card_idx, param_name, path, sizeof(path)) != 0) {
         return -1;
     }
@@ -1261,8 +1271,8 @@ static int cxadc_open_card(int card_idx)
 #if defined(__APPLE__)
     return gui_cxadc_macos_open(card_idx);
 #endif
-    char path[32];
-    snprintf(path, sizeof(path), "/dev/cxadc%d", card_idx);
+    char path[320];
+    snprintf(path, sizeof(path), "%s/dev/cxadc%d", s_cxadc_path_root, card_idx);
     return open(path, O_RDONLY);
 }
 
@@ -1638,8 +1648,8 @@ int gui_cxadc_detect_cards(void)
             CloseHandle(h);
         }
 #else
-        char path[32];
-        snprintf(path, sizeof(path), "/dev/cxadc%d", i);
+        char path[320];
+        snprintf(path, sizeof(path), "%s/dev/cxadc%d", s_cxadc_path_root, i);
         if (access(path, R_OK) == 0 || access(path, W_OK) == 0) {
             count++;
         }

@@ -28,6 +28,18 @@
 #if defined(ENABLE_MWADC) && !defined(_WIN32)
 #define GUI_DEVICE_SIM_MWADC 1
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+#define GUI_DEVICE_SIM_CXADC 1
+#endif
+
+// CXADC: implemented at the end of this file (Linux only).
+static int s_cx_count;
+static bool sim_cxadc_add(char *mods, char *err, size_t err_len);
+static void sim_cxadc_start(void);
+
+void gui_device_sim_start(void) {
+    sim_cxadc_start();
+}
 
 //-----------------------------------------------------------------------------
 // Device list (all platforms)
@@ -71,11 +83,14 @@ const char *gui_device_sim_kinds_help(void) {
            "  magewell-aio             Pro Capture AIO (every jack, line-in)\n"
            "  magewell-dual-dvi        Pro Capture Dual DVI (two channels, no line-in)\n"
            "  magewell-nosdk           card present, Magewell runtime not installed\n"
-           "  modifiers: +drops (a lost frame about every 10 s), +armfail (arming fails)\n";
+           "  modifiers: +drops (a lost frame about every 10 s), +armfail (arming fails)\n"
+           "  cxadc                    CX2388x card on /dev/cxadcN carrying Test Gen tape RF (Linux)\n"
+           "  cxadc modifiers: +pal|+ntsc, +vhs|+svhs|+betamax|+video8|+hi8, +40m (40 MHz\n"
+           "                   crystal mod); default NTSC VHS on a stock 28.6 MHz crystal\n";
 }
 
 bool gui_device_sim_any(void) {
-    return s_mw_count > 0;
+    return s_mw_count > 0 || s_cx_count > 0;
 }
 
 bool gui_device_sim_add(const char *spec, char *err, size_t err_len) {
@@ -89,6 +104,7 @@ bool gui_device_sim_add(const char *spec, char *err, size_t err_len) {
         if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
     char *mods = strchr(buf, '+');
     if (mods) *mods++ = 0;
+    if (strcmp(buf, "cxadc") == 0) return sim_cxadc_add(mods, err, err_len);
     int k = -1;
     for (size_t i = 0; i < sizeof(s_kinds) / sizeof(s_kinds[0]); i++)
         if (strcmp(buf, s_kinds[i].name) == 0) k = (int)i;
@@ -804,7 +820,7 @@ void ReleaseSRWLockExclusive(void *lock);
 unsigned char TryAcquireSRWLockExclusive(void *lock);
 
 void *LoadLibraryW(const wchar_t *name) {
-    if (!name || !gui_device_sim_any()) return NULL; // no simulated card: nothing to load
+    if (!name || s_mw_count == 0) return NULL; // no simulated Magewell card: nothing to load
     if (wcscmp(name, L"mwadc_ffi.dll") == 0) return &s_ffi_handle;
     if (wcscmp(name, L"cfgmgr32.dll") == 0) return &s_cfgmgr_handle;
     return NULL;
@@ -875,3 +891,310 @@ unsigned char TryAcquireSRWLockExclusive(void *lock) {
 }
 
 #endif /* GUI_DEVICE_SIM_MWADC */
+
+//-----------------------------------------------------------------------------
+// CXADC (Linux): a CX2388x card the real backend reads through its usual paths
+//-----------------------------------------------------------------------------
+//
+// gui_cxadc.c reads /dev/cxadcN and /sys/class/cxadc/cxadcN/device/parameters/*.
+// The simulation builds the same layout in a scratch directory (a FIFO for each
+// device node, plain files for the parameters) and points the backend at it with
+// gui_cxadc_set_path_root, so detection, the rate probe, 8/10-bit, gain and
+// capture all run the backend's own code. A writer thread per card feeds the
+// FIFO with Test Gen tape RF (gui_testgen_rf_frame) paced at the card's rate:
+//  - rate from crystal / tenxfsc / tenbit as the driver produces it;
+//  - tenbit: 16-bit little-endian words, else unsigned 8-bit;
+//  - level and sixdb scale the signal, center_offset shifts it, read live;
+//  - a reader that falls more than 250 ms behind loses the backlog, as the
+//    driver's ring buffer overwrites it.
+
+#ifndef GUI_DEVICE_SIM_CXADC
+
+static void sim_cxadc_start(void) {}
+
+static bool sim_cxadc_add(char *mods, char *err, size_t err_len) {
+    (void)mods;
+    snprintf(err, err_len, "--simulate-device cxadc: the CXADC simulation is built into Linux desktop builds only");
+    return false;
+}
+
+#else
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "gui_cxadc.h"
+#include "../signal/gui_testgen.h"
+
+typedef struct {
+    int idx;
+    gui_testgen_system_t system;
+    gui_testgen_format_t format;
+    int crystal_hz;
+} sim_cx_card_t;
+
+static sim_cx_card_t s_cx_cards[CXADC_MAX_CARDS];
+static char s_cx_root[200];
+
+static const char *const s_cx_params[] = { "tenbit", "level", "sixdb", "center_offset", "tenxfsc", "crystal" };
+
+static void cx_path(char *out, size_t n, int idx, const char *param) {
+    if (param)
+        snprintf(out, n, "%s/sys/class/cxadc/cxadc%d/device/parameters/%s", s_cx_root, idx, param);
+    else
+        snprintf(out, n, "%s/dev/cxadc%d", s_cx_root, idx);
+}
+
+static int cx_param(int idx, const char *param, int fallback) {
+    char path[320];
+    cx_path(path, sizeof(path), idx, param);
+    FILE *f = fopen(path, "r");
+    if (!f) return fallback;
+    int v = fallback;
+    if (fscanf(f, "%d", &v) != 1) v = fallback;
+    fclose(f);
+    return v;
+}
+
+static bool cx_write_param(int idx, const char *param, int v) {
+    char path[320];
+    cx_path(path, sizeof(path), idx, param);
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+    fprintf(f, "%d\n", v);
+    return fclose(f) == 0;
+}
+
+static void cx_cleanup(void) {
+    char path[320];
+    for (int i = 0; i < s_cx_count; i++) {
+        cx_path(path, sizeof(path), i, NULL);
+        unlink(path);
+        for (size_t p = 0; p < sizeof(s_cx_params) / sizeof(s_cx_params[0]); p++) {
+            cx_path(path, sizeof(path), i, s_cx_params[p]);
+            unlink(path);
+        }
+        static const char *const dirs[] = { "/device/parameters", "/device", "" };
+        for (size_t d = 0; d < 3; d++) {
+            snprintf(path, sizeof(path), "%s/sys/class/cxadc/cxadc%d%s", s_cx_root, i, dirs[d]);
+            rmdir(path);
+        }
+    }
+    static const char *const dirs[] = { "/sys/class/cxadc", "/sys/class", "/sys", "/dev", "" };
+    for (size_t d = 0; d < 5; d++) {
+        snprintf(path, sizeof(path), "%s%s", s_cx_root, dirs[d]);
+        rmdir(path);
+    }
+}
+
+// The driver's output rate in samples/s (gui_cxadc_get_sample_rate_hz's model of it).
+static uint32_t cx_rate(int crystal, int tenxfsc, bool tenbit) {
+    if (crystal <= 0) crystal = 28636363;
+    if (tenxfsc == 2 || tenxfsc == 3) return tenbit ? 20000000u : 40000000u;
+    if (tenxfsc == 1) return tenbit ? (uint32_t)crystal * 5u / 8u : (uint32_t)crystal;
+    return tenbit ? (uint32_t)crystal / 2u : (uint32_t)crystal;
+}
+
+static uint64_t cx_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void *cx_writer(void *arg) {
+    const sim_cx_card_t *card = arg;
+    char fifo[320];
+    cx_path(fifo, sizeof(fifo), card->idx, NULL);
+    int16_t *loop = NULL;
+    size_t loop_len = 0, pos = 0;
+    uint32_t loop_rate = 0;
+    uint8_t *chunk = malloc(65536);
+    if (!chunk) return NULL;
+    for (;;) {
+        int fd = open(fifo, O_WRONLY); // blocks until the backend opens the card
+        if (fd < 0) {
+            if (errno != EINTR) usleep(100000);
+            continue;
+        }
+        const bool tenbit = cx_param(card->idx, "tenbit", 0) != 0;
+        const uint32_t rate = cx_rate(cx_param(card->idx, "crystal", card->crystal_hz),
+                                      cx_param(card->idx, "tenxfsc", 0), tenbit);
+        if (rate != loop_rate) {
+            // a seamless colour-frame loop of tape RF at the card's rate
+            free(loop);
+            const size_t spf = gui_testgen_frame_samples(card->system, rate);
+            const int frames = gui_testgen_loop_frames(card->system);
+            loop_len = spf * (size_t)frames;
+            loop = malloc(loop_len * sizeof(int16_t));
+            if (!loop) {
+                close(fd);
+                break;
+            }
+            for (int f = 0; f < frames; f++)
+                gui_testgen_rf_frame(card->system, card->format, loop + (size_t)f * spf, spf, rate, (uint32_t)f);
+            loop_rate = rate;
+            pos = 0;
+        }
+        const size_t bps = tenbit ? 2 : 1;
+        const double byte_rate = (double)rate * (double)bps;
+        const uint64_t t0 = cx_now_ns();
+        uint64_t sent = 0, next_param_ns = 0;
+        double gain = 1.0;
+        int offset = 0;
+        for (;;) {
+            const uint64_t now = cx_now_ns();
+            if (now >= next_param_ns) {
+                // level 0..31 (driver default 16) about 0.75 dB a step; sixdb adds 6 dB
+                const int level = cx_param(card->idx, "level", 16);
+                const int sixdb = cx_param(card->idx, "sixdb", 1);
+                gain = 0.42 * pow(10.0, (level - 16) * 0.75 / 20.0) * (sixdb ? 2.0 : 1.0);
+                offset = cx_param(card->idx, "center_offset", 0);
+                next_param_ns = now + 200000000ull;
+            }
+            const uint64_t due = (uint64_t)((double)(now - t0) * 1e-9 * byte_rate);
+            if (due > sent + (uint64_t)(byte_rate * 0.25)) sent = due; // the ring overwrote the backlog
+            if (due <= sent) {
+                usleep(1000);
+                continue;
+            }
+            size_t want = (size_t)(due - sent);
+            if (want > 65536) want = 65536;
+            want -= want % bps;
+            if (want == 0) {
+                usleep(1000);
+                continue;
+            }
+            for (size_t i = 0; i < want; i += bps) {
+                double v = loop[pos] * gain;
+                if (++pos == loop_len) pos = 0;
+                if (tenbit) {
+                    // the driver's 10-bit words, read back as ((raw - 32768) >> 4)
+                    long w = lrint(v) + 32768 + offset * 64;
+                    if (w < 0) w = 0;
+                    if (w > 65535) w = 65535;
+                    chunk[i] = (uint8_t)(w & 0xFF);
+                    chunk[i + 1] = (uint8_t)(w >> 8);
+                } else {
+                    long b = lrint(v / 256.0) + 128 + offset / 4;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    chunk[i] = (uint8_t)b;
+                }
+            }
+            size_t off = 0;
+            while (off < want) {
+                ssize_t w = write(fd, chunk + off, want - off);
+                if (w < 0 && errno == EINTR) continue;
+                if (w <= 0) break;
+                off += (size_t)w;
+            }
+            if (off < want) break; // the backend closed the card
+            sent += want;
+        }
+        close(fd);
+    }
+    free(chunk);
+    free(loop);
+    return NULL;
+}
+
+static bool sim_cxadc_add(char *mods, char *err, size_t err_len) {
+    if (s_cx_count >= CXADC_MAX_CARDS) {
+        snprintf(err, err_len, "at most %d simulated CXADC cards (the GUI drives cxadc0 and cxadc1)", CXADC_MAX_CARDS);
+        return false;
+    }
+    sim_cx_card_t card = { .idx = s_cx_count, .system = GUI_TESTGEN_NTSC,
+                           .format = GUI_TESTGEN_FORMAT_VHS, .crystal_hz = 28636363 };
+    static const struct { const char *name; int system, format; } s_mods[] = {
+        { "pal", GUI_TESTGEN_PAL, -1 },  { "ntsc", GUI_TESTGEN_NTSC, -1 },
+        { "vhs", -1, GUI_TESTGEN_FORMAT_VHS },  { "svhs", -1, GUI_TESTGEN_FORMAT_SVHS },
+        { "betamax", -1, GUI_TESTGEN_FORMAT_BETAMAX }, { "video8", -1, GUI_TESTGEN_FORMAT_VIDEO8 },
+        { "hi8", -1, GUI_TESTGEN_FORMAT_HI8 },
+    };
+    while (mods && *mods) {
+        char *next = strchr(mods, '+');
+        if (next) *next++ = 0;
+        bool known = false;
+        for (size_t i = 0; i < sizeof(s_mods) / sizeof(s_mods[0]); i++) {
+            if (strcmp(mods, s_mods[i].name) != 0) continue;
+            if (s_mods[i].system >= 0) card.system = (gui_testgen_system_t)s_mods[i].system;
+            if (s_mods[i].format >= 0) card.format = (gui_testgen_format_t)s_mods[i].format;
+            known = true;
+        }
+        if (strcmp(mods, "40m") == 0) {
+            card.crystal_hz = 40000000;
+            known = true;
+        }
+        if (!known) {
+            snprintf(err, err_len,
+                     "unknown --simulate-device cxadc modifier '+%s' (+pal, +ntsc, +vhs, +svhs, +betamax, "
+                     "+video8, +hi8, +40m)", mods);
+            return false;
+        }
+        mods = next;
+    }
+
+    char path[320];
+    if (s_cx_count == 0) {
+        const char *tmp = getenv("TMPDIR");
+        snprintf(s_cx_root, sizeof(s_cx_root), "%s/misrc-sim-cxadc-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        if (!mkdtemp(s_cx_root)) {
+            snprintf(err, err_len, "--simulate-device cxadc: cannot make a scratch directory: %s", strerror(errno));
+            return false;
+        }
+        static const char *const dirs[] = { "/dev", "/sys", "/sys/class", "/sys/class/cxadc" };
+        for (size_t d = 0; d < 4; d++) {
+            snprintf(path, sizeof(path), "%s%s", s_cx_root, dirs[d]);
+            mkdir(path, 0700);
+        }
+        signal(SIGPIPE, SIG_IGN); // a closed card is a write error, not a signal
+        gui_cxadc_set_path_root(s_cx_root);
+    }
+    static const char *const dirs[] = { "", "/device", "/device/parameters" };
+    for (size_t d = 0; d < 3; d++) {
+        snprintf(path, sizeof(path), "%s/sys/class/cxadc/cxadc%d%s", s_cx_root, card.idx, dirs[d]);
+        mkdir(path, 0700);
+    }
+    // the driver's defaults
+    const int values[] = { 0, 16, 1, 0, 0, card.crystal_hz };
+    for (size_t p = 0; p < sizeof(s_cx_params) / sizeof(s_cx_params[0]); p++) {
+        if (!cx_write_param(card.idx, s_cx_params[p], values[p])) {
+            snprintf(err, err_len, "--simulate-device cxadc: cannot write %s: %s", s_cx_params[p], strerror(errno));
+            return false;
+        }
+    }
+    cx_path(path, sizeof(path), card.idx, NULL);
+    if (mkfifo(path, 0600) != 0) {
+        snprintf(err, err_len, "--simulate-device cxadc: cannot make %s: %s", path, strerror(errno));
+        return false;
+    }
+    s_cx_cards[card.idx] = card;
+    s_cx_count++;
+    if (err_len) err[0] = 0;
+    return true;
+}
+
+// The card threads start here, not in sim_cxadc_add: the GUI forks its GPU-rescue
+// supervisor after parsing arguments, and threads do not survive a fork.
+static void sim_cxadc_start(void) {
+    static bool started;
+    if (started || s_cx_count == 0) return;
+    started = true;
+    atexit(cx_cleanup);
+    for (int i = 0; i < s_cx_count; i++) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, cx_writer, &s_cx_cards[i]) != 0) {
+            fprintf(stderr, "[SIM] cxadc%d: cannot start the card thread\n", i);
+            continue;
+        }
+        pthread_detach(th);
+    }
+}
+
+#endif /* GUI_DEVICE_SIM_CXADC */

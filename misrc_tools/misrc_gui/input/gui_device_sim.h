@@ -12,6 +12,8 @@
  *   magewell-aio              Pro Capture AIO (every jack, line-in)
  *   magewell-dual-dvi         Pro Capture Dual DVI (two channels, VGA, no line-in)
  *   magewell-nosdk            a card whose Magewell runtime is not installed (install dialog)
+ *   cxadc                     a CX2388x card on /dev/cxadcN carrying Test Gen tape RF (Linux;
+ *                             +pal/+ntsc, +vhs/+svhs/+betamax/+video8/+hi8, +40m crystal mod)
  * Modifiers, appended with '+':
  *   +drops     the card loses one frame about every 10 s (frame-loss UX)
  *   +armfail   arming fails (error UX)
@@ -31,6 +33,10 @@
 // Add a simulated device from a --simulate-device argument. False with a
 // message in err when the kind is unknown or not built into this binary.
 bool gui_device_sim_add(const char *spec, char *err, size_t err_len);
+
+// Start the simulated devices' feeder threads (the CXADC card FIFOs). Call
+// once, after the GPU-rescue fork in main(): threads do not survive a fork.
+void gui_device_sim_start(void);
 
 // True once any simulated device was added.
 bool gui_device_sim_any(void);
