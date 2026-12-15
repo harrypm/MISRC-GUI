@@ -611,10 +611,89 @@ static void gui_ui_cxadc_gain_write_failed(gui_app_t *app, const char *what)
 #endif
 }
 
+static void gui_ui_cxadc_dc_failed(gui_app_t *app, const char *fallback)
+{
+    if (errno == EACCES || errno == EPERM) {
+#if defined(_WIN32)
+        gui_app_set_status(app, "CXADC DC-offset write denied - re-run as administrator");
+#else
+        gui_app_set_status(app, "CXADC permission denied: run sudo chgrp video /sys/class/cxadc/cxadc*/device/parameters/*");
+#endif
+    } else {
+        gui_app_set_status(app, fallback);
+    }
+}
+
+// Sidebar DC: change, from the step buttons and the wheel (delta, with
+// absolute_raw < 0) or a typed value (absolute_raw, the driver's raw
+// center_offset). The status line shows the change relative to the value
+// the card had when first touched this session, as before.
+static void gui_ui_cxadc_dc_change(gui_app_t *app, int channel, int delta, int absolute_raw)
+{
+    if (app->selected_device != s_cxadc_dc_anchor_device_index) {
+        s_cxadc_dc_anchor_device_index = app->selected_device;
+        memset(s_cxadc_dc_anchor_valid, 0, sizeof(s_cxadc_dc_anchor_valid));
+        memset(s_cxadc_dc_anchor_raw, 0, sizeof(s_cxadc_dc_anchor_raw));
+        memset(s_cxadc_dc_relative, 0, sizeof(s_cxadc_dc_relative));
+    }
+    int card_idx = -1;
+    if (!gui_ui_map_cxadc_channel_to_card(app, channel, &card_idx)) {
+        gui_app_set_status(app, "CXADC card not available for this channel");
+        return;
+    }
+    if (card_idx < 0 || card_idx > 1) {
+        gui_app_set_status(app, "Invalid CXADC card index");
+        return;
+    }
+    int current_raw = 0;
+    if (gui_cxadc_get_center_offset(card_idx, &current_raw) != 0) {
+        gui_ui_cxadc_dc_failed(app, "Failed to read CXADC DC offset");
+        return;
+    }
+    if (!s_cxadc_dc_anchor_valid[card_idx]) {
+        s_cxadc_dc_anchor_raw[card_idx] = current_raw;
+        s_cxadc_dc_relative[card_idx] = 0;
+        s_cxadc_dc_anchor_valid[card_idx] = true;
+    }
+    int target_raw = absolute_raw >= 0 ? absolute_raw
+                   : s_cxadc_dc_anchor_raw[card_idx] + s_cxadc_dc_relative[card_idx] + delta;
+    const int cxadc_dc_raw_max = gui_cxadc_center_offset_max();
+    if (target_raw < 0) target_raw = 0;
+    if (target_raw > cxadc_dc_raw_max) target_raw = cxadc_dc_raw_max;
+    const int target_relative = target_raw - s_cxadc_dc_anchor_raw[card_idx];
+    if (gui_cxadc_set_center_offset(card_idx, target_raw) == 0) {
+        s_cxadc_dc_relative[card_idx] = target_relative;
+        s_cxadc_dc_raw[card_idx] = target_raw;
+        char msg[128];
+        snprintf(msg, sizeof(msg), "CH %c CXADC%d DC: %+d (raw %d)", (channel == 0) ? 'A' : 'B', card_idx, target_relative, target_raw);
+        gui_app_set_status(app, msg);
+    } else {
+        gui_ui_cxadc_dc_failed(app, "Failed to update CXADC DC offset");
+    }
+}
+
 // Sidebar Gain:/6dB: click: write the card now (Linux/Windows apply it
 // while streaming) and save the pick, which capture start re-applies.
 // macOS refuses writes during capture: the pick is saved and applies at
 // the next capture start. A refused write anywhere else is not saved.
+// Sidebar DC: middle click: back to the card's value before this session's
+// first DC change (the zero of the "DC: +N" status). Nothing changed yet:
+// nothing to undo. Not the driver's 0: a card's centre is tuned per card.
+static void gui_ui_cxadc_dc_reset(gui_app_t *app, int channel)
+{
+    int card_idx = -1;
+    if (!gui_ui_map_cxadc_channel_to_card(app, channel, &card_idx) || card_idx < 0 || card_idx > 1) {
+        gui_app_set_status(app, "CXADC card not available for this channel");
+        return;
+    }
+    if (app->selected_device != s_cxadc_dc_anchor_device_index || !s_cxadc_dc_anchor_valid[card_idx] ||
+        s_cxadc_dc_relative[card_idx] == 0) {
+        gui_app_set_status(app, channel ? "CH B CXADC DC unchanged this session" : "CH A CXADC DC unchanged this session");
+        return;
+    }
+    gui_ui_cxadc_dc_change(app, channel, 0, s_cxadc_dc_anchor_raw[card_idx]);
+}
+
 static void gui_ui_cxadc_gain_click(gui_app_t *app, int channel, int level_delta, bool toggle_sixdb)
 {
     int card_idx = -1;
@@ -939,7 +1018,22 @@ typedef enum {
     UI_TEXT_FIELD_NET_SERVER_PORT,      // Network server port (digits only)
     UI_TEXT_FIELD_NET_CLIENT_HOST,      // Network client server host (IP/hostname)
     UI_TEXT_FIELD_NET_CLIENT_PORT,      // Network client server port (digits only)
+    UI_TEXT_FIELD_CXADC_DC_A,           // CXADC sidebar DC: value (center_offset), CH A / B
+    UI_TEXT_FIELD_CXADC_DC_B,
+    UI_TEXT_FIELD_CXADC_GAIN_A,         // CXADC sidebar Gain: value (level 0..31), CH A / B
+    UI_TEXT_FIELD_CXADC_GAIN_B,
 } ui_text_field_t;
+
+static bool gui_ui_cxadc_field(ui_text_field_t field, int *channel, bool *is_dc)
+{
+    if (field < UI_TEXT_FIELD_CXADC_DC_A || field > UI_TEXT_FIELD_CXADC_GAIN_B) return false;
+    const int k = (int)field - (int)UI_TEXT_FIELD_CXADC_DC_A;
+    if (channel) *channel = k & 1;
+    if (is_dc) *is_dc = k < 2;
+    return true;
+}
+static char s_cxadc_draft[8];   // typed DC:/Gain: value while editing
+#define CXADC_VALUE_PAD 5          // DC:/Gain: value field side padding (cursor hit test)
 
 // Unified cursor-based text editing state (settings panel)
 /* The M-Client browser navigates the SERVER filesystem, never Windows disk. */
@@ -2928,6 +3022,13 @@ static bool gui_ui_text_field_get_buffer(gui_app_t *app, ui_text_field_t field, 
             *dst = app->settings.net_client_port_str;
             *cap = sizeof(app->settings.net_client_port_str);
             return true;
+        case UI_TEXT_FIELD_CXADC_DC_A:
+        case UI_TEXT_FIELD_CXADC_DC_B:
+        case UI_TEXT_FIELD_CXADC_GAIN_A:
+        case UI_TEXT_FIELD_CXADC_GAIN_B:
+            *dst = s_cxadc_draft;
+            *cap = sizeof(s_cxadc_draft);
+            return true;
         default:
             return false;
     }
@@ -2960,6 +3061,13 @@ static bool gui_ui_text_field_can_edit(gui_app_t *app, ui_text_field_t field)
         field == UI_TEXT_FIELD_NET_CLIENT_HOST ||
         field == UI_TEXT_FIELD_NET_CLIENT_PORT) {
         return s_version_info_window_open;
+    }
+    // CXADC DC:/Gain: values live in the channel stats sidebar, editable
+    // whenever a card maps to the channel (like their step buttons).
+    int cxadc_channel = 0;
+    if (gui_ui_cxadc_field(field, &cxadc_channel, NULL)) {
+        return gui_ui_selected_device_is_cxadc(app, NULL) &&
+               gui_ui_map_cxadc_channel_to_card(app, cxadc_channel, NULL);
     }
     if (!app->settings_panel_open || gui_ui_settings_locked(app)) return false;
     switch (field) {
@@ -3031,7 +3139,8 @@ static bool gui_ui_text_field_char_allowed(ui_text_field_t field, int ch)
         return (ch >= 32 && ch < 127 && ch != '\"');
     }
     if (field == UI_TEXT_FIELD_RTLSDR_FREQ || field == UI_TEXT_FIELD_RTLSDR_RATE ||
-        field == UI_TEXT_FIELD_NET_SERVER_PORT || field == UI_TEXT_FIELD_NET_CLIENT_PORT) {
+        field == UI_TEXT_FIELD_NET_SERVER_PORT || field == UI_TEXT_FIELD_NET_CLIENT_PORT ||
+        gui_ui_cxadc_field(field, NULL, NULL)) {
         return (ch >= '0' && ch <= '9');
     }
     if (field == UI_TEXT_FIELD_NET_CLIENT_HOST) {
@@ -3057,6 +3166,10 @@ static void gui_ui_text_field_font(ui_text_field_t field, int *font_size, int *f
             id = 0;
             break;
         case UI_TEXT_FIELD_FLAC_AFFINITY:
+        case UI_TEXT_FIELD_CXADC_DC_A:
+        case UI_TEXT_FIELD_CXADC_DC_B:
+        case UI_TEXT_FIELD_CXADC_GAIN_A:
+        case UI_TEXT_FIELD_CXADC_GAIN_B:
             size = FONT_SIZE_STATS;
             id = 0;
             break;
@@ -3543,6 +3656,27 @@ static bool gui_ui_commit_rtlsdr_value(gui_app_t *app, ui_text_field_t field, co
 }
 #endif
 
+// Typed CXADC DC:/Gain: value: applied as if stepped there (clamped to the
+// driver range, saved like a step). An empty draft changes nothing.
+static void gui_ui_commit_cxadc_value(gui_app_t *app, ui_text_field_t field, const char *draft)
+{
+    int channel = 0;
+    bool is_dc = false;
+    if (!gui_ui_cxadc_field(field, &channel, &is_dc) || !draft[0]) return;
+    long v = strtol(draft, NULL, 10);
+    if (v < 0) v = 0;
+    if (v > 1000) v = 1000;
+    if (is_dc) {
+        gui_ui_cxadc_dc_change(app, channel, 0, (int)v);
+        return;
+    }
+    int level = -1, sixdb = -1;
+    gui_ui_cxadc_gain_values(app, channel, &level, &sixdb);
+    if (level < 0) level = CXADC_LEVEL_DEFAULT;
+    if (v > CXADC_LEVEL_MAX) v = CXADC_LEVEL_MAX;
+    if ((int)v != level) gui_ui_cxadc_gain_click(app, channel, (int)v - level, false);
+}
+
 static void gui_ui_handle_active_text_edit(gui_app_t *app)
 {
     if (s_active_text_field == UI_TEXT_FIELD_NONE) return;
@@ -3562,6 +3696,7 @@ static void gui_ui_handle_active_text_edit(gui_app_t *app)
 #else
     const bool sdr_edit = false;
 #endif
+    const bool cxadc_edit = gui_ui_cxadc_field(s_active_text_field, NULL, NULL);
     // Level-autostop level text field: clamp the edited 0.X into 0.1-0.8 on commit.
     // The live string is allowed to be partial while typing; final clamping happens
     // here so the saved value is always in range.
@@ -3649,6 +3784,11 @@ static void gui_ui_handle_active_text_edit(gui_app_t *app)
         }
         if (finish_edit_requested) {
             gui_ui_text_clamp_state(dst);
+            if (cxadc_edit) {
+                gui_ui_commit_cxadc_value(app, s_active_text_field, dst);
+                gui_ui_clear_text_edit();
+                return;
+            }
 #ifdef ENABLE_RTLSDR
             if (sdr_edit) {
                 if (gui_ui_commit_rtlsdr_value(app, s_active_text_field, dst))
@@ -3711,11 +3851,16 @@ static void gui_ui_handle_active_text_edit(gui_app_t *app)
     }
 
     gui_ui_text_clamp_state(dst);
-    if (changed && !sdr_edit && s_active_text_field != UI_TEXT_FIELD_MONITOR_SERVER_BROWSER_PATH) {
+    if (changed && !sdr_edit && !cxadc_edit && s_active_text_field != UI_TEXT_FIELD_MONITOR_SERVER_BROWSER_PATH) {
         gui_settings_save(&app->settings);
     }
 
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_ESCAPE)) {
+        if (cxadc_edit) {   // Enter applies, Esc cancels
+            if (!IsKeyPressed(KEY_ESCAPE)) gui_ui_commit_cxadc_value(app, s_active_text_field, dst);
+            gui_ui_clear_text_edit();
+            return;
+        }
 #ifdef ENABLE_RTLSDR
         if (sdr_edit) {
             if (IsKeyPressed(KEY_ESCAPE) || gui_ui_commit_rtlsdr_value(app, s_active_text_field, dst))
@@ -7751,11 +7896,26 @@ static void render_channel_stats(gui_app_t *app, int channel,
                             }
                         }
                     }
+                    // The value is a field: click to type (Enter / click off applies,
+                    // Esc cancels); the wheel over the row steps it.
+                    const ui_text_field_t vfield = (ui_text_field_t)((r == 0 ? UI_TEXT_FIELD_CXADC_DC_A : UI_TEXT_FIELD_CXADC_GAIN_A) + channel);
+                    const bool vediting = gui_ui_is_text_field_active(vfield);
+                    const Color vfg = dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT);
+                    Color vbg = vediting ? COLOR_BUTTON_ACTIVE : (Color){25, 25, 30, 255};
+                    if (!dc_card_available) vbg = ui_disabled_color(vbg);
                     CLAY(CLAY_SIDI(make_string(val_ids[r]), (uint32_t)channel), {
-                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(20) }, .padding = { .left = 2 }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                        .layout = { .sizing = { CLAY_SIZING_FIXED(36), CLAY_SIZING_FIXED(20) },
+                                    .padding = { CXADC_VALUE_PAD, CXADC_VALUE_PAD, 0, 0 },
+                                    .childAlignment = { .x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_CENTER } },
+                        .backgroundColor = to_clay_color(vbg),
+                        .cornerRadius = CLAY_CORNER_RADIUS(3)
                     }) {
-                        CLAY_TEXT(make_string(val),
-                            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(dc_card_available ? COLOR_TEXT : ui_disabled_color(COLOR_TEXT)), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                        if (vediting) {
+                            gui_ui_render_active_text(vfield, s_cxadc_draft, FONT_SIZE_STATS, 0, vfg);
+                        } else {
+                            CLAY_TEXT(make_string(val),
+                                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(vfg), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                        }
                     }
                 }
             }
@@ -10584,6 +10744,32 @@ static void gui_ui_poll_android_results(gui_app_t *app)
 #endif
 
 // Handle UI interactions
+// The CXADC DC:/Gain: row under the pointer, for the wheel. Not with
+// Ctrl/Cmd held (UI zoom) or while a window covers the sidebar.
+static bool gui_ui_cxadc_wheel_row(const gui_app_t *app, int *channel, bool *is_dc)
+{
+    bool mod = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+#if defined(__APPLE__)
+    mod = mod || IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER);
+#endif
+    if (mod || s_record_limit_window_open || s_version_info_window_open || s_metadata_window_open ||
+        app->settings_panel_open || !gui_ui_selected_device_is_cxadc(app, NULL))
+        return false;
+    for (int ch = 0; ch < 2; ch++) {
+        if (!gui_ui_map_cxadc_channel_to_card(app, ch, NULL)) continue;
+        if (Clay_PointerOver(CLAY_IDI("DcOffsetRow", ch))) { *channel = ch; *is_dc = true; return true; }
+        if (Clay_PointerOver(CLAY_IDI("GainRow", ch))) { *channel = ch; *is_dc = false; return true; }
+    }
+    return false;
+}
+
+bool gui_ui_cxadc_wheel_hover(const gui_app_t *app)
+{
+    int ch = 0;
+    bool dc = false;
+    return app && gui_ui_cxadc_wheel_row(app, &ch, &dc);
+}
+
 void gui_handle_interactions(gui_app_t *app) {
 #if defined(__ANDROID__)
     if (gui_android_viewport_block_controls()) {
@@ -10686,6 +10872,41 @@ void gui_handle_interactions(gui_app_t *app) {
         }
     }
 
+    // CXADC sidebar DC:/Gain: rows: the wheel steps the value under the
+    // pointer (up = +1 per notch), a middle click resets it. gui_ui_cxadc_wheel_hover() keeps the
+    // sidebar from also scrolling; Ctrl/Cmd + wheel stays UI zoom.
+    {
+        float wheel = GetMouseWheelMove();
+        int row_ch = -1;
+        bool row_dc = false;
+        if (wheel != 0.0f && gui_ui_cxadc_wheel_row(app, &row_ch, &row_dc)) {
+            int steps = (int)lroundf(wheel);
+            if (steps == 0) steps = wheel > 0.0f ? 1 : -1;
+            const ui_text_field_t field = (ui_text_field_t)((row_dc ? UI_TEXT_FIELD_CXADC_DC_A : UI_TEXT_FIELD_CXADC_GAIN_A) + row_ch);
+            if (gui_ui_is_text_field_active(field)) gui_ui_clear_text_edit();   // the wheel wins over a half-typed value
+            if (row_dc) gui_ui_cxadc_dc_change(app, row_ch, steps, -1);
+            else gui_ui_cxadc_gain_click(app, row_ch, steps, false);
+        }
+        // Middle click on the row resets it: Gain to the driver default
+        // (16), DC to the card's value before this session's first change.
+        if (gui_ui_mouse_button_pressed(MOUSE_MIDDLE_BUTTON) && gui_ui_cxadc_wheel_row(app, &row_ch, &row_dc)) {
+            const ui_text_field_t field = (ui_text_field_t)((row_dc ? UI_TEXT_FIELD_CXADC_DC_A : UI_TEXT_FIELD_CXADC_GAIN_A) + row_ch);
+            if (gui_ui_is_text_field_active(field)) gui_ui_clear_text_edit();
+            if (row_dc) {
+                gui_ui_cxadc_dc_reset(app, row_ch);
+            } else {
+                int level = -1, sixdb = -1;
+                gui_ui_cxadc_gain_values(app, row_ch, &level, &sixdb);
+                if (level < 0) level = CXADC_LEVEL_DEFAULT;
+                if (level != CXADC_LEVEL_DEFAULT)
+                    gui_ui_cxadc_gain_click(app, row_ch, CXADC_LEVEL_DEFAULT - level, false);
+                else
+                    gui_app_set_status(app, row_ch ? "CH B CXADC gain already at the default (16)"
+                                                   : "CH A CXADC gain already at the default (16)");
+            }
+        }
+    }
+
     if (s_record_limit_window_open && !s_record_limit_timecode_edit && IsKeyPressed(KEY_ESCAPE)) {
         s_record_limit_window_open = false;
     }
@@ -10745,6 +10966,9 @@ void gui_handle_interactions(gui_app_t *app) {
     } else if (metadata_text_field_active && s_metadata_window_open &&
                !s_record_limit_window_open && !s_version_info_window_open) {
         gui_ui_handle_active_text_edit(app);
+    } else if (gui_ui_cxadc_field(s_active_text_field, NULL, NULL) &&
+               !s_record_limit_window_open && !s_version_info_window_open && !s_metadata_window_open) {
+        gui_ui_handle_active_text_edit(app);   // sidebar DC:/Gain: value, panel open or not
     } else if ((!app->settings_panel_open && !s_metadata_window_open) ||
                s_record_limit_window_open || s_version_info_window_open) {
         gui_ui_clear_text_edit();
@@ -10925,6 +11149,15 @@ void gui_handle_interactions(gui_app_t *app) {
         }
     }
     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        // A click off a CXADC DC:/Gain: value being typed applies it.
+        if (gui_ui_cxadc_field(s_active_text_field, NULL, NULL) &&
+            !Clay_PointerOver(s_active_text_element_id)) {
+            char *draft = NULL;
+            size_t draft_cap = 0;
+            if (gui_ui_text_field_get_buffer(app, s_active_text_field, &draft, &draft_cap))
+                gui_ui_commit_cxadc_value(app, s_active_text_field, draft);
+            gui_ui_clear_text_edit();
+        }
 #ifdef ENABLE_MWADC
         // Magewell settings dialog (modal while open) and its links in the capture settings.
         if (gui_ui_mwadc_handle_click(app)) {
@@ -12014,13 +12247,6 @@ void gui_handle_interactions(gui_app_t *app) {
             }
         }
         if (gui_ui_selected_device_is_cxadc(app, NULL)) {
-            const int dc_step = 1;
-            if (app->selected_device != s_cxadc_dc_anchor_device_index) {
-                s_cxadc_dc_anchor_device_index = app->selected_device;
-                memset(s_cxadc_dc_anchor_valid, 0, sizeof(s_cxadc_dc_anchor_valid));
-                memset(s_cxadc_dc_anchor_raw, 0, sizeof(s_cxadc_dc_anchor_raw));
-                memset(s_cxadc_dc_relative, 0, sizeof(s_cxadc_dc_relative));
-            }
             for (int ch = 0; ch < 2; ch++) {
                 bool gain_down = Clay_PointerOver(CLAY_IDI("GainDown", ch));
                 bool gain_up = Clay_PointerOver(CLAY_IDI("GainUp", ch));
@@ -12032,66 +12258,32 @@ void gui_handle_interactions(gui_app_t *app) {
                 }
                 bool dc_down = Clay_PointerOver(CLAY_IDI("DcOffsetDown", ch));
                 bool dc_up = Clay_PointerOver(CLAY_IDI("DcOffsetUp", ch));
-                if (!dc_down && !dc_up) continue;
-                int card_idx = -1;
-                if (!gui_ui_map_cxadc_channel_to_card(app, ch, &card_idx)) {
-                    gui_app_set_status(app, "CXADC card not available for this channel");
+                if (dc_down || dc_up) {
+                    gui_ui_cxadc_dc_change(app, ch, dc_down ? -1 : 1, -1);
                     gui_ui_set_click_consumed();
                     return;
                 }
-                if (card_idx < 0 || card_idx > 1) {
-                    gui_app_set_status(app, "Invalid CXADC card index");
-                    gui_ui_set_click_consumed();
-                    return;
-                }
-
-                int current_raw = 0;
-                if (gui_cxadc_get_center_offset(card_idx, &current_raw) != 0) {
-                    if (errno == EACCES || errno == EPERM) {
-#if defined(_WIN32)
-                        gui_app_set_status(app, "CXADC DC-offset write denied - re-run as administrator");
-#else
-                        gui_app_set_status(app, "CXADC permission denied: run sudo chgrp video /sys/class/cxadc/cxadc*/device/parameters/*");
-#endif
+                // Click the value to type one (the click places the cursor
+                // once editing; the first click selects the whole value).
+                for (int dc = 0; dc < 2; dc++) {
+                    const Clay_ElementId vid = dc ? CLAY_IDI("DcOffsetValue", ch) : CLAY_IDI("GainValue", ch);
+                    if (!Clay_PointerOver(vid)) continue;
+                    const ui_text_field_t field = (ui_text_field_t)((dc ? UI_TEXT_FIELD_CXADC_DC_A : UI_TEXT_FIELD_CXADC_GAIN_A) + ch);
+                    if (gui_ui_is_text_field_active(field)) {
+                        gui_ui_begin_text_edit(app, field, vid, CXADC_VALUE_PAD, CXADC_VALUE_PAD);
                     } else {
-                        gui_app_set_status(app, "Failed to read CXADC DC offset");
+                        const char *cur = dc ? s_cxadc_dc_text[ch] : s_cxadc_gain_text[ch];
+                        snprintf(s_cxadc_draft, sizeof(s_cxadc_draft), "%s", strcmp(cur, "--") ? cur : "");
+                        gui_ui_begin_text_edit(app, field, vid, CXADC_VALUE_PAD, CXADC_VALUE_PAD);
+                        if (gui_ui_is_text_field_active(field)) {
+                            s_active_text_selection_anchor = 0;
+                            s_active_text_cursor = (int)strlen(s_cxadc_draft);
+                            s_active_text_drag_selecting = false;
+                        }
                     }
                     gui_ui_set_click_consumed();
                     return;
                 }
-
-                if (!s_cxadc_dc_anchor_valid[card_idx]) {
-                    s_cxadc_dc_anchor_raw[card_idx] = current_raw;
-                    s_cxadc_dc_relative[card_idx] = 0;
-                    s_cxadc_dc_anchor_valid[card_idx] = true;
-                }
-                int delta = dc_down ? -dc_step : dc_step;
-                int target_relative = s_cxadc_dc_relative[card_idx] + delta;
-                int target_raw = s_cxadc_dc_anchor_raw[card_idx] + target_relative;
-                const int cxadc_dc_raw_max = gui_cxadc_center_offset_max();
-                if (target_raw < 0) target_raw = 0;
-                if (target_raw > cxadc_dc_raw_max) target_raw = cxadc_dc_raw_max;
-                target_relative = target_raw - s_cxadc_dc_anchor_raw[card_idx];
-
-                if (gui_cxadc_set_center_offset(card_idx, target_raw) == 0) {
-                    s_cxadc_dc_relative[card_idx] = target_relative;
-                    s_cxadc_dc_raw[card_idx] = target_raw;
-                    char msg[128];
-                    snprintf(msg, sizeof(msg), "CH %c CXADC%d DC: %+d (raw %d)", (ch == 0) ? 'A' : 'B', card_idx, target_relative, target_raw);
-                    gui_app_set_status(app, msg);
-                } else {
-                    if (errno == EACCES || errno == EPERM) {
-#if defined(_WIN32)
-                        gui_app_set_status(app, "CXADC DC-offset write denied - re-run as administrator");
-#else
-                        gui_app_set_status(app, "CXADC permission denied: run sudo chgrp video /sys/class/cxadc/cxadc*/device/parameters/*");
-#endif
-                    } else {
-                        gui_app_set_status(app, "Failed to update CXADC DC offset");
-                    }
-                }
-                gui_ui_set_click_consumed();
-                return;
             }
         }
 

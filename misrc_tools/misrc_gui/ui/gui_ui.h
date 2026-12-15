@@ -48,6 +48,10 @@
 // UI Layout functions
 void gui_render_layout(gui_app_t *app);
 void gui_handle_interactions(gui_app_t *app);
+
+// True while the pointer is over a CXADC sidebar DC:/Gain: row the wheel
+// steps: main() then keeps the wheel from also scrolling the sidebar.
+bool gui_ui_cxadc_wheel_hover(const gui_app_t *app);
 // Reconcile mode/device constraints immediately after device selection changes.
 void gui_ui_sync_capture_mode_state(gui_app_t *app);
 // True while a text field / editor window owns the keyboard.

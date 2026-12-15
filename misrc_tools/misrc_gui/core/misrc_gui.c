@@ -2847,9 +2847,12 @@ int main(int argc, char **argv) {
         // Dragging a Magewell level slider must not also drag-scroll the settings panel.
         if (gui_ui_mwadc_blocks_drag_scroll(&app)) drag_scroll = false;
 #endif
+        // The wheel over a CXADC DC:/Gain: row steps the value
+        // (gui_handle_interactions), it does not scroll the sidebar.
+        const bool wheel_to_cxadc = gui_ui_cxadc_wheel_hover(&app);
         Clay_UpdateScrollContainers(drag_scroll, (Clay_Vector2){
-            ui_zoom_result.passthrough_x * 20.0f,
-            ui_zoom_result.passthrough_y * 20.0f
+            wheel_to_cxadc ? 0.0f : ui_zoom_result.passthrough_x * 20.0f,
+            wheel_to_cxadc ? 0.0f : ui_zoom_result.passthrough_y * 20.0f
         }, dt);
 
         // Server/Client networking: execute queued control commands on the

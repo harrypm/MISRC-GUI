@@ -122,6 +122,22 @@ to the right side". Approved and done (ui/gui_ui.c, CXADC rows of the channel st
   `center_offset` (read with the gain values once per selected device, updated on each step).
 - Element ids unchanged (DcOffsetDown/Up, GainDown/Up, GainValue; new DcOffsetValue), so the
   click handling and its automation are untouched.
+- Follow-up (harrypm, same session): "make text editable into a control value so up/down
+  buttons are not the only control this can be also mouse wheel interacted with". The value is
+  now a 36x20 field (UI_TEXT_FIELD_CXADC_DC_A/B, _GAIN_A/B on the shared text-edit path):
+  click selects it for typing (digits), Enter or a click elsewhere applies it, Esc cancels; the
+  typed value goes through the same code as a step (clamped: Gain 0..31, DC 0..driver max).
+  The wheel over a DC:/Gain: row steps it by one per notch (not with Ctrl/Cmd, which stays UI
+  zoom; not while the settings panel or a window is open), and gui_ui_cxadc_wheel_hover() keeps
+  that wheel from also scrolling the sidebar. The DC step code moved into
+  gui_ui_cxadc_dc_change(), shared by the buttons, the wheel and typing.
+- Follow-up (harrypm, same session): "middle mouse click resets". Middle click on a DC:/Gain:
+  row: Gain back to the driver default 16 (saved like a step); DC back to the card's value
+  before this session's first DC change (the zero of the "DC: +N (raw M)" status), not the
+  driver's 0, since a card's centre is tuned per card. DC unchanged this session: status only.
+- Not verified here: typing and wheel by hand. xdotool clicks, wheel and keys did not reach the
+  GLFW window on this X session (the unchanged 6dB button ignored them too); the layout was
+  checked by screenshot, the code paths by review, tests and guards pass.
 
 ## mwadc_ffi.dll in the Windows release (2026-12-14)
 

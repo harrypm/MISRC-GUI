@@ -111,7 +111,9 @@ GUI autoload trigger flag.**
 - CXADC sidebar Gain: stepper and 6dB: toggle (per channel, under DC:): config keys
   `cxadc_level_a|b` (0..31, -1 = leave the driver's value) and `cxadc_sixdb_a|b`
   (0/1 or true/false, -1 = leave). Written to the cards at capture start; logs
-  `[CXADC] card N gain: level=X sixdb=Y`. [2026-12-10]
+  `[CXADC] card N gain: level=X sixdb=Y`. [2026-12-10] The Gain: and DC: values are also typed
+  fields and wheel targets (2026-12-15); typed Gain goes to the same `cxadc_level_a|b` key. DC:
+  (driver `center_offset`) still has no flag or config key, as before.
 - Player-mode name hints (automatic, no control; off switch for tests):
   - Flag: `--name-hints on|off` (default on; logs `[AUTO] --name-hints` and `[AUTO] name hint: channel X -> ...` when applied). [2026-11-26]
 - View rename (2026-11-26): "Demod" is now "Radio" (`--panel-view ...radio`); the old name `demod` still parses.
