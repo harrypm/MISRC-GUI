@@ -134,8 +134,14 @@ when tape playback returns, without reconnecting or changing PAL/NTSC. Sample
 positions, DSP filters, diagnostic totals and the capture session stay intact.
 
 Luma uses fixed profile levels with bounded, slow timing correction rather
-than noisy per-line black/gain normalization. NTSC VHS and PAL/NTSC S-VHS
-display deemphasis is independent of the sync plane; Beta synchronization
+than noisy per-line black/gain normalization. The exception is a recording
+whose FM carrier sits so far off the format's nominal levels that the initial
+slicer finds no H pulse: after 50 ms without field progress, VHS / S-VHS use
+the same bounded sync-tip / porch acquisition as Beta and SECAM
+([Betamax notes](betamax_preview_README.md)), and only when the current slicer
+no longer yields a regular H grid. See
+[prompt_rf_vhs_level_acquire_bug.md](prompt_rf_vhs_level_acquire_bug.md).
+NTSC VHS and PAL/NTSC S-VHS display deemphasis is independent of the sync plane; Beta synchronization
 uses its matched shelf. S-VHS also stabilizes burst phase/gain and gates
 neighboring color pairs at luma or chroma boundaries. Chroma averaging uses
 neighbors from the same field and retains the original luma rows.

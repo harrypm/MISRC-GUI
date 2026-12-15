@@ -37,7 +37,7 @@ matching Hi-Fi profile. Acquisition does not detect or switch recording formats;
 the preset still selects the video profile. **Audio Mon** controls listening.
 
 After a 50 ms startup grace, or 50 ms without a newly accepted field, the
-Beta-only fallback can estimate sync-tip and porch levels from the existing
+level-acquisition fallback (shared with SECAM and VHS / S-VHS) can estimate sync-tip and porch levels from the existing
 5 MSPS ring. Attempts are limited to once per 50 ms; regularly advancing valid
 fields bypass this statistical search. Candidate levels must pass pulse-width
 and line-cadence checks before they are used. A successful estimate clears old

@@ -1684,6 +1684,47 @@ static void run_beta_acquire_contracts(void) {
     free(rf);free(frames.rgba);gui_rf_decoder_destroy(decoder);
 }
 
+/* A VHS / S-VHS recording can sit far enough off its format's nominal FM
+ * levels that the initial slicer, between nominal sync tip and porch, sees no
+ * H pulse at all (a real NTSC VHS SP tape: 3.89 MHz tip, 4.20 MHz porch). The
+ * shifted modulator is physical RF on a cold decoder: levels must come from
+ * the RF, not from injected decoder state, and the measured-porch display
+ * rule must then reproduce the bars. Carrier-only and random RF stay unlocked. */
+static void run_vhs_acquire_contracts(void) {
+    static const struct { gui_rf_profile_t profile; double offset_hz; const char *name; } cases[]={
+        {GUI_RF_PROFILE_NTSC_VHS,500000.0,"NTSC VHS +500kHz"},
+        {GUI_RF_PROFILE_NTSC_VHS,-400000.0,"NTSC VHS -400kHz"},
+        {GUI_RF_PROFILE_PAL_VHS,500000.0,"PAL VHS +500kHz"},
+        {GUI_RF_PROFILE_PAL_VHS,-400000.0,"PAL VHS -400kHz"},
+        {GUI_RF_PROFILE_NTSC_SVHS,600000.0,"NTSC S-VHS +600kHz"},
+        {GUI_RF_PROFILE_PAL_SVHS,600000.0,"PAL S-VHS +600kHz"},
+    };
+    test_frames_t frames={0};
+    frames.rgba=malloc((size_t)GUI_RF_FRAME_MAX_WIDTH*GUI_RF_FRAME_MAX_HEIGHT*4u);assert(frames.rgba);
+    for(size_t n=0;n<sizeof(cases)/sizeof(cases[0]);++n) {
+        gui_rf_decoder_t *decoder=gui_rf_decoder_create_profile(cases[n].profile);assert(decoder);
+        test_quality_t shifted={.pattern=TEST_Q_COLOR_BARS,.fields=10,.carrier_offset_hz=cases[n].offset_hz};
+        size_t length;float *rf=make_rf_signal_profile(cases[n].profile,0,true,1.0,-1,
+            TEST_V_NORMAL,&shifted,&length);
+        frames.frames=0;frames.end_sample=0;
+        test_beta_acquire_observation_t observation={.transition_sample=UINT64_MAX};
+        process_beta_acquire_chunks(decoder,rf,length,0,true,&frames,&observation);
+        check_beta_acquired(decoder,&frames,cases[n].name);
+        assert(length-observation.last_unlocked_sample>=(uint64_t)(TEST_RATE*.035));
+        check_bars(&frames,.08);
+        free(rf);
+        for(int noise=0;noise<2;++noise) {
+            gui_rf_decoder_reset_profile(decoder,cases[n].profile);frames.frames=0;frames.end_sample=0;
+            beta_invalid_rf(decoder,noise!=0,(size_t)(TEST_RATE*.12),0,&frames);
+            gui_rf_decode_status_t status;gui_rf_decoder_get_status(decoder,&status);
+            assert(!status.v_locked && !status.color_locked && frames.frames==0);
+            if(!noise) assert(!status.h_locked);
+        }
+        gui_rf_decoder_destroy(decoder);
+    }
+    free(frames.rgba);
+}
+
 /* Check three distinct nonzero Y/C steps. A small profile-local calibration
  * must hold across the tape clock, line jitter and both original fields,
  * rather than aligning only one favorable synthetic red/blue transition. */
@@ -3412,6 +3453,9 @@ int main(int argc, char **argv) {
     if (argc==2 && strcmp(argv[1],"--superbeta-only")==0) {
         run_superbeta_contracts();puts("NTSC SuperBeta RF video contracts passed");return 0;
     }
+    if (argc==2 && strcmp(argv[1],"--vhs-acquire-only")==0) {
+        run_vhs_acquire_contracts();puts("VHS / S-VHS off-nominal FM level acquisition contracts passed");return 0;
+    }
     if (argc==2 && strcmp(argv[1],"--beta-acquire-only")==0) {
         run_beta_acquire_contracts();puts("NTSC Betamax adaptive acquisition contracts passed");return 0;
     }
@@ -3480,6 +3524,7 @@ int main(int argc, char **argv) {
     run_beta_acquire_contracts();
     run_superbeta_contracts();
     run_superbeta_acquire_contracts();
+    run_vhs_acquire_contracts();
     run_superbeta_display_level_contracts();
     run_ed_beta_contracts();
     run_registration_contract();
