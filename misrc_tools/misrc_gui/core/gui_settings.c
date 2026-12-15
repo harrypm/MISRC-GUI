@@ -576,7 +576,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     settings->audio_monitor_playback = false;
     settings->audio_monitor_ch34 = false;  // Default to CH1/2
     settings->hifi34_source = 0;           // Hi-Fi on CH3/4: Auto channel
-    settings->hifi34_format = 0;           // Auto VHS NTSC / PAL (carrier pair)
+    settings->hifi34_format = 0;           // Auto VHS NTSC / PAL (carrier pair); 3 Beta, 4/5 8mm PAL/NTSC
     settings->hifi34_enabled = false;      // decode only when picked by hand
     settings->misrc_mode = true;           // Default to MISRC mode (A/B swapped)
     settings->misrc_v15_v25_ab_swap = false;
@@ -1527,7 +1527,7 @@ void gui_settings_load(gui_settings_t *settings) {
     }
     if ((value = find_value(content, "hifi34_format")) != NULL) {
         int v = atoi(value);
-        if (v >= 0 && v <= 3) settings->hifi34_format = v;
+        if (v >= 0 && v <= 5) settings->hifi34_format = v;   // 4/5 = 8mm PAL / NTSC
     }
     if ((value = find_value(content, "misrc_mode")) != NULL) {
         settings->misrc_mode = (strcmp(value, "true") == 0);

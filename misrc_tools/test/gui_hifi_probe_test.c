@@ -61,6 +61,27 @@ int main(void) {
         CHECK(r.score[GUI_HIFI_FMT_VHS_PAL] >= GUI_HIFI_PROBE_PRESENT, "PAL pair found");
         CHECK(r.score[GUI_HIFI_FMT_VHS_NTSC] < GUI_HIFI_PROBE_PRESENT, "PAL pair is not NTSC");
     }
+    // 8mm AFM: 1.5 MHz main + 1.7 MHz sub (stereo), and main only (mono
+    // tapes record no sub carrier). Both 8mm entries share the carriers.
+    {
+        const double afm[2] = { 1500000.0, 1700000.0 };
+        for (int nc = 2; nc >= 1; nc--) {
+            synth(buf, GUI_HIFI_PROBE_SAMPLES, 20e6, afm, nc, 30000.0, 0, 0, 0.05);
+            CHECK(gui_hifi_probe_block(buf, GUI_HIFI_PROBE_SAMPLES, 20e6, &r), "probe runs");
+            printf("8mm AFM %s: 8mm %.3f/%.3f ntsc %.3f pal %.3f beta %.3f\n", nc == 2 ? "stereo" : "mono",
+                   r.score[GUI_HIFI_FMT_8MM_PAL], r.score[GUI_HIFI_FMT_8MM_NTSC],
+                   r.score[GUI_HIFI_FMT_VHS_NTSC], r.score[GUI_HIFI_FMT_VHS_PAL], r.score[GUI_HIFI_FMT_BETA_NTSC]);
+            CHECK(r.score[GUI_HIFI_FMT_8MM_PAL] >= GUI_HIFI_PROBE_PRESENT, "8mm AFM found");
+            CHECK(r.score[GUI_HIFI_FMT_8MM_PAL] == r.score[GUI_HIFI_FMT_8MM_NTSC], "8mm PAL / NTSC share carriers");
+            CHECK(r.score[GUI_HIFI_FMT_VHS_NTSC] < GUI_HIFI_PROBE_PRESENT &&
+                  r.score[GUI_HIFI_FMT_VHS_PAL] < GUI_HIFI_PROBE_PRESENT &&
+                  r.score[GUI_HIFI_FMT_BETA_NTSC] < GUI_HIFI_PROBE_PRESENT, "8mm AFM is not VHS / Beta Hi-Fi");
+        }
+        // A VHS NTSC pair (1.7 MHz shared with 8mm's sub) is not 8mm AFM.
+        synth(buf, GUI_HIFI_PROBE_SAMPLES, 20e6, ntsc, 2, 30000.0, 0, 0, 0.05);
+        CHECK(gui_hifi_probe_block(buf, GUI_HIFI_PROBE_SAMPLES, 20e6, &r), "probe runs");
+        CHECK(r.score[GUI_HIFI_FMT_8MM_NTSC] < GUI_HIFI_PROBE_PRESENT, "VHS NTSC pair is not 8mm");
+    }
     // Video-like RF: FM luma carrier at 3.8 MHz (+-500 kHz) + colour-under 629 kHz.
     {
         const double luma[1] = { 3800000.0 };

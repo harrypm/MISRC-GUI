@@ -50,7 +50,8 @@ typedef struct {
     /* Shelves as (zero, pole) time constants. */
     double deemph_zero, deemph_pole, weight_zero, weight_pole, nr_zero, nr_pole;
     double attack_s, hold_s, release_s;
-    bool mid_side;   /* 8mm: L = main + sub, R = main - sub */
+    double expander_gain; /* 2:1 expander gain per unit of peak envelope */
+    bool mid_side;   /* 8mm: L = (main + sub) / 2, R = (main - sub) / 2 */
     bool weight_raw; /* 8mm: the expander detects before de-emphasis */
     const char *searching, *left_locked, *right_locked, *stereo_locked;
 } vhs_hifi_profile_t;
@@ -60,7 +61,7 @@ typedef struct {
     .valid_hz = {175000, 175000}, .lock_power_ratio = 0.004, .iq_beta = 6.4, \
     .iq_half_5m = 75, .deemph_zero = 20e-6, .deemph_pole = 56e-6, \
     .weight_zero = 240e-6, .weight_pole = 24e-6, .nr_zero = 56e-6, .nr_pole = 240e-6, \
-    .attack_s = 6.5e-3, .hold_s = 0, .release_s = 70e-3
+    .attack_s = 6.5e-3, .hold_s = 0, .release_s = 70e-3, .expander_gain = 3.0
 /* 8mm: main filter passes +/-100kHz deviation plus audio sidebands; the
  * sub filter its +/-50kHz. In-video AFM is a small part of the whole RF
  * power, so its lock threshold is lower; the envelope test still rejects
@@ -72,7 +73,7 @@ typedef struct {
     .deemph_zero = 27e-6, .deemph_pole = 75e-6, \
     .weight_zero = 75e-6, .weight_pole = 27e-6, .nr_zero = 19e-6, .nr_pole = 75e-6, \
     .attack_s = 3e-3, .hold_s = 15e-3, .release_s = 40e-3, \
-    .mid_side = true, .weight_raw = true
+    .expander_gain = 0.7, .mid_side = true, .weight_raw = true
 enum { VHS_HIFI_8MM_PAL = 2, VHS_HIFI_8MM_NTSC = 3 };
 
 /* JVC VTG82063 §7.3.1 specifies the same deviation and emphasis for
@@ -138,7 +139,7 @@ struct gui_vhs_hifi_decoder {
     float valid_hz[2], demod_scale[2];
     float audio_taps[VHS_AUDIO_MAX_PHASES][VHS_AUDIO_TAPS];
     vhs_shelf_t deemphasis, weighting, nr_shelf;
-    float attack, release, dc_step;
+    float attack, release, dc_step, expander_gain;
     unsigned hold_samples;
 
     struct {
@@ -279,6 +280,7 @@ static gui_vhs_hifi_decoder_t *vhs_create(const vhs_hifi_profile_t *profile, uin
     decoder->deemphasis = vhs_shelf(profile->deemph_zero, profile->deemph_pole);
     decoder->weighting = vhs_shelf(profile->weight_zero, profile->weight_pole);
     decoder->nr_shelf = vhs_shelf(profile->nr_zero, profile->nr_pole);
+    decoder->expander_gain = (float)profile->expander_gain;
     decoder->attack = (float)(1 - exp(-1 / (profile->attack_s * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
     decoder->release = (float)(1 - exp(-1 / (profile->release_s * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
     decoder->hold_samples = (unsigned)(profile->hold_s * GUI_BETA_HIFI_AUDIO_RATE_HZ + 0.5);
@@ -441,7 +443,7 @@ static float vhs_condition(gui_vhs_hifi_decoder_t *decoder, unsigned c, float sa
     channel->envelope += step * (side - channel->envelope);
     /* 2:1 logarithmic expansion gives a linear multiplier of the peak
      * envelope. Reference level corresponds to operating FM deviation. */
-    float gain = fminf(3.0f * channel->envelope, 2.0f);
+    float gain = fminf(decoder->expander_gain * channel->envelope, 2.0f);
     float audio = vhs_filter(decoder->nr_shelf, &channel->nr_shelf, de) * gain;
     /* Mid/side input was gated per carrier before the matrix. */
     if (decoder->profile->mid_side) return fminf(1.0f, fmaxf(-1.0f, audio));
@@ -450,16 +452,25 @@ static float vhs_condition(gui_vhs_hifi_decoder_t *decoder, unsigned c, float sa
     return fminf(1.0f, fmaxf(-1.0f, audio * channel->fade));
 }
 
-/* Gate each carrier on its own lock, then L = main + sub, R = main - sub
+/* Gate each carrier on its own lock, then L = (main + sub) / 2, R = (main - sub) / 2
  * (each carrier normalized to its deviation). Without a sub carrier the
- * recording is mono: L = R = main. */
+ * recording is mono: L = R = main, faded with the sub carrier's lock. */
 static void vhs_mid_side(gui_vhs_hifi_decoder_t *decoder, float carrier[2]) {
     for (unsigned c = 0; c < 2; ++c) {
         vhs_hifi_channel_t *channel = &decoder->stream.channel[c];
         channel->fade += 0.012f * ((channel->locked ? 1.0f : 0.0f) - channel->fade);
         carrier[c] = channel->locked ? carrier[c] * channel->fade : 0;
     }
-    float main = carrier[0], sub = carrier[1];
+    /* Levels follow vhs-decode hifi-decode --8mm: stereo is its "ms" mix,
+     * (main +/- sub) / 2; a missing sub carrier is filled from the main one
+     * there, so a mono tape plays the whole main carrier (here on both
+     * channels; hifi-decode leaves R silent). With the 0.7 expander gain
+     * this matches hifi-decode on real tape within 0.5 dB RMS (NTSC Video8
+     * mono, PAL Hi8 stereo); the plain sum with the VHS gain of 3 clipped 8%
+     * of the mono tape's samples. */
+    const float sub_fade = decoder->stream.channel[1].fade;
+    const float main_scale = 1.0f - 0.5f * sub_fade;
+    float main = carrier[0] * main_scale, sub = 0.5f * carrier[1];
     carrier[0] = main + sub;
     carrier[1] = main - sub;
 }

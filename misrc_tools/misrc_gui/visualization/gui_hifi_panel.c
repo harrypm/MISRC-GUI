@@ -34,10 +34,19 @@ static int s_launch_span = HP_SPAN_DEFAULT;
 // Launch flag
 //-----------------------------------------------------------------------------
 
+// hifi34_format from a --hifi value; -1 when unknown.
+static int hp_format_arg(const char *v) {
+    static const char *names[] = {"auto", "pal", "ntsc", "beta", "8mm-pal", "8mm-ntsc"};
+    for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++)
+        if (strcmp(v, names[i]) == 0) return i;
+    return -1;
+}
+
 bool gui_hifi_panel_apply_launch_arg(const char *arg, int *source, int *format, int *enabled) {
     static const char *usage = "--hifi: expected key=value[,...] with "
-                               "decode=off|auto|pal|ntsc|beta (the Decoder button), src=auto|a|b, "
-                               "fmt=auto|pal|ntsc|beta, span=10|20|50|100|250|500|1000|2000 (ms)";
+                               "decode=off|auto|pal|ntsc|beta|8mm-pal|8mm-ntsc (the Decoder button), "
+                               "src=auto|a|b, fmt=auto|pal|ntsc|beta|8mm-pal|8mm-ntsc, "
+                               "span=10|20|50|100|250|500|1000|2000 (ms)";
     if (source) *source = -1;
     if (format) *format = -1;
     if (enabled) *enabled = -1;
@@ -58,14 +67,12 @@ bool gui_hifi_panel_apply_launch_arg(const char *arg, int *source, int *format, 
             int s = strcmp(v, "auto") == 0 ? 0 : strcmp(v, "a") == 0 ? 1 : strcmp(v, "b") == 0 ? 2 : -1;
             if (s >= 0) { if (source) *source = s; ok = true; }
         } else if (strcmp(k, "fmt") == 0) {
-            int f = strcmp(v, "auto") == 0 ? 0 : strcmp(v, "pal") == 0 ? 1 :
-                    strcmp(v, "ntsc") == 0 ? 2 : strcmp(v, "beta") == 0 ? 3 : -1;
+            int f = hp_format_arg(v);
             if (f >= 0) { if (format) *format = f; ok = true; }
         } else if (strcmp(k, "decode") == 0) {
             if (strcmp(v, "off") == 0) { if (enabled) *enabled = 0; ok = true; }
             else {
-                int f = strcmp(v, "auto") == 0 ? 0 : strcmp(v, "pal") == 0 ? 1 :
-                        strcmp(v, "ntsc") == 0 ? 2 : strcmp(v, "beta") == 0 ? 3 : -1;
+                int f = hp_format_arg(v);
                 if (f >= 0) { if (format) *format = f; if (enabled) *enabled = 1; ok = true; }
             }
         } else if (strcmp(k, "span") == 0) {
@@ -125,7 +132,7 @@ static void hp_button_label(const hifi_panel_t *s, const gui_app_t *app, const g
                 snprintf(out, n, "Source: %s", gui_hifi34_source_name(app->settings.hifi34_source));
             }
             break;
-        case HP_BTN_FORMAT:   // the Decoder: Off / Auto / VHS PAL / VHS NTSC / Beta
+        case HP_BTN_FORMAT:   // the Decoder: Off / Auto / VHS PAL / VHS NTSC / Beta / 8mm PAL / 8mm NTSC
             if (!app->settings.hifi34_enabled)
                 snprintf(out, n, "Decoder: Off");
             else if (app->settings.hifi34_format == 0 && st->running)
@@ -243,6 +250,8 @@ static void hp_render(void *state, gui_app_t *app, int channel, Rectangle bounds
             sc[ch] = f == 1 ? st.score[ch][GUI_HIFI_FMT_VHS_PAL] :
                      f == 2 ? st.score[ch][GUI_HIFI_FMT_VHS_NTSC] :
                      f == 3 ? st.score[ch][GUI_HIFI_FMT_BETA_NTSC] :
+                     f == 4 ? st.score[ch][GUI_HIFI_FMT_8MM_PAL] :
+                     f == 5 ? st.score[ch][GUI_HIFI_FMT_8MM_NTSC] :
                      fmaxf(st.score[ch][GUI_HIFI_FMT_VHS_NTSC], st.score[ch][GUI_HIFI_FMT_VHS_PAL]);
         }
         snprintf(line, sizeof(line), "Searching for %s carriers  (A %.2f / B %.2f)",
@@ -304,11 +313,11 @@ static bool hp_click(void *state, gui_app_t *app, int channel, Vector2 click, Re
             app->settings.hifi34_source = (app->settings.hifi34_source + 1) % 3;
             gui_settings_save(&app->settings);
         } else if (b == HP_BTN_FORMAT) {
-            // Off -> Auto -> VHS PAL -> VHS NTSC -> Beta -> Off
+            // Off -> Auto -> VHS PAL -> VHS NTSC -> Beta -> 8mm PAL -> 8mm NTSC -> Off
             if (!app->settings.hifi34_enabled) {
                 app->settings.hifi34_enabled = true;
                 app->settings.hifi34_format = 0;
-            } else if (app->settings.hifi34_format >= 3) {
+            } else if (app->settings.hifi34_format >= 5) {
                 app->settings.hifi34_enabled = false;
             } else {
                 app->settings.hifi34_format++;

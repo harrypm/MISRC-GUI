@@ -21,7 +21,8 @@
  * Format: Auto by the carrier probe (gui_hifi_probe.c) per channel - the
  * 0.9-2.2 MHz band mostly a VHS NTSC (1.3 / 1.7 MHz) or PAL (1.4 / 1.8
  * MHz) carrier pair - or forced by the settings (hifi34_format,
- * --hifi fmt=). The CH3/4 MONITOR source: the forced Source pick
+ * --hifi fmt=): Beta NTSC, or 8mm PAL / NTSC AFM (1.5 / 1.7 MHz inside the
+ * video RF, decoded through the Video8 profile; harrypm 2026-12-15). The CH3/4 MONITOR source: the forced Source pick
  * (hifi34_source, --hifi src=), else the better-scoring running decode.
  */
 #ifndef GUI_HIFI34_H
@@ -71,7 +72,9 @@ size_t gui_hifi34_copy_recent_channel(int channel, float *stereo, size_t frames)
 uint64_t gui_hifi34_frames_total(void);
 uint64_t gui_hifi34_frames_total_channel(int channel);
 
-/* Settings value names (Auto / A / B; Auto / VHS PAL / VHS NTSC / Beta). */
+/* Settings value names (Auto / A / B; Auto / VHS PAL / VHS NTSC / Beta /
+ * 8mm PAL / 8mm NTSC). Auto picks VHS PAL / NTSC only; Beta and 8mm are
+ * picked by hand. */
 const char *gui_hifi34_source_name(int source);
 const char *gui_hifi34_format_name(int format);
 

@@ -52,14 +52,17 @@ carrier-pair decoder, which now takes per-profile DSP:
 
 - Carriers: 1.5 MHz main (±100 kHz) and 1.7 MHz sub (±50 kHz). Each is
   normalized to its own deviation.
-- Stereo matrix: L = main + sub, R = main - sub. Each carrier is gated on its
-  own lock before the matrix, so a mono tape (main only) plays on both
-  channels.
+- Stereo matrix: L = (main + sub) / 2, R = (main - sub) / 2, as
+  hifi-decode's "ms" mix. Each carrier is gated on its own lock before the
+  matrix. A mono tape (main only) plays the whole main carrier on both
+  channels, faded in with the sub carrier's lock (hifi-decode fills a missing
+  sub from the main and leaves R silent). Corrected 2026-12-15, see below.
 - Noise reduction (vhs-decode `hifi/constants.py`, `expander_8mm_worker`):
   - de-emphasis 75/27 µs;
   - NR emphasis 75/19 µs;
   - weighting 75/27 µs, detected before de-emphasis;
-  - 2:1 expander: attack 3 ms, hold 15 ms, release 40 ms.
+  - 2:1 expander: attack 3 ms, hold 15 ms, release 40 ms, gain 0.7 per unit
+    of envelope (VHS 3.0).
 - Band filters: the carriers are only 200 kHz apart, so the filters are
   narrower than VHS's. Main half-width is 125 kHz, sub 70 kHz, using Kaiser
   beta 5 and 201 taps at the 5 MSPS equivalent.
@@ -103,8 +106,49 @@ and is byte-identical.
 | Full suite / guards | `meson test` 78/78, `ci_guard_tests.py` all PASS |
 | Live GUI | Test Gen NTSC Hi8 and PAL Video8, `--video decoder=rf,format=hi8|video8`: Format 8mm / Preset / System shown, correct bars |
 
-No real Video8/Hi8 RF capture was available, so the AFM decoder is verified
-on synthetic RF only.
+No real Video8/Hi8 RF capture was used at first, so the AFM decoder was
+verified on synthetic RF only. Real tape since: see the AFM level fix below.
+
+## Hi-Fi decoder: 8mm formats (2026-12-15)
+
+Request (harrypm): "add hifi-decoder profile for 8mm". UX record: the HiFi
+panel Decoder button gains two entries after Beta, `8mm PAL` and `8mm NTSC`
+(Off -> Auto -> VHS PAL -> VHS NTSC -> Beta -> 8mm PAL -> 8mm NTSC -> Off);
+nothing else on the panel changes. Requested by harrypm in the line above.
+
+- Settings `hifi34_format` 4 / 5; `--hifi decode=8mm-pal|8mm-ntsc` and
+  `fmt=8mm-pal|8mm-ntsc` (gui_automation_flags_rules.md, `--help`).
+- processing/gui_hifi34.c maps them to the PAL / NTSC Video8 RF profiles,
+  whose audio path is the 8mm AFM decoder (Hi8 records the same AFM). Like
+  Beta Hi-Fi it shares the video RF, so the Hi-Fi worker also runs the
+  picture decode (CPU about 1.6-1.8 cores in the panel's status).
+- Probe (signal/gui_hifi_probe.c): `GUI_HIFI_FMT_8MM_PAL` / `_NTSC`, 1.5 and
+  1.7 MHz windows; only the main carrier is required (mono tapes). PAL and
+  NTSC score the same, so Auto stays VHS PAL / NTSC only and 8mm is picked by
+  hand, as Beta is.
+- Tests: gui_hifi_probe_test finds 8mm stereo and mono AFM (score 0.999) and
+  keeps it apart from VHS / Beta pairs.
+
+### 8mm AFM level fix
+
+The first real-tape check showed the AFM decoder running hot: an NTSC Video8
+mono tape (`8mm-rf-test-set/Video8_NTSC_1min_testing_2025-05-14_08-15-53`)
+decoded at -5.8 dBFS RMS with 8% of samples clipped. Compared with vhs-decode
+hifi-decode `--8mm` on the same 5 s of RF (local checkout 15970dab):
+
+- hifi-decode halves the main/sub matrix and fills a missing sub carrier
+  from the main one; its expander makeup is 6 dB for 8mm against 30 dB for VHS.
+- Fix (signal/gui_vhs_hifi.c): halved matrix, mono plays the whole main
+  carrier, per-profile expander gain (VHS 3.0 unchanged, 8mm 0.7).
+
+| 5 s of RF | GUI before | GUI now | hifi-decode |
+|---|---|---|---|
+| NTSC Video8, mono | -5.8 dBFS RMS, 8% clipped | -12.2 dBFS, peak 0.94 | -12.2 dBFS, peak 0.96 |
+| PAL Hi8, stereo (`PAL_Hi8_2025-05-08_22-25-12`, 10-15 s) | -29.8 dBFS | -42.4 dBFS, peak 0.055 | -42.2 dBFS, peak 0.063 |
+
+The GUI and hifi-decode outputs of the Hi8 clip correlate at 0.994 with the
+same spectrum shape. Both captures lock video and colour in RF Preview, and
+the HiFi panel shows `8mm NTSC` / `8mm PAL` Locked on them live.
 
 ## Open
 

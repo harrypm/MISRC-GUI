@@ -7,13 +7,17 @@
 #define PROBE_HALF_WINDOW_HZ 45000.0
 #define PROBE_MAX_CARRIERS 4
 
+/* required: the first carriers that must all be present (8mm's 1.7 MHz sub
+ * carrier is recorded on stereo tapes only). */
 static const struct {
-    int count;
+    int count, required;
     double hz[PROBE_MAX_CARRIERS];
 } s_carriers[GUI_HIFI_FMT_COUNT] = {
-    [GUI_HIFI_FMT_VHS_NTSC]  = { 2, { 1300000.0, 1700000.0 } },
-    [GUI_HIFI_FMT_VHS_PAL]   = { 2, { 1400000.0, 1800000.0 } },
-    [GUI_HIFI_FMT_BETA_NTSC] = { 4, { 1380000.0, 1530000.0, 1680000.0, 1830000.0 } },
+    [GUI_HIFI_FMT_VHS_NTSC]  = { 2, 2, { 1300000.0, 1700000.0 } },
+    [GUI_HIFI_FMT_VHS_PAL]   = { 2, 2, { 1400000.0, 1800000.0 } },
+    [GUI_HIFI_FMT_BETA_NTSC] = { 4, 4, { 1380000.0, 1530000.0, 1680000.0, 1830000.0 } },
+    [GUI_HIFI_FMT_8MM_PAL]   = { 2, 1, { 1500000.0, 1700000.0 } },
+    [GUI_HIFI_FMT_8MM_NTSC]  = { 2, 1, { 1500000.0, 1700000.0 } },
 };
 
 const char *gui_hifi_fmt_name(gui_hifi_fmt_t fmt) {
@@ -21,6 +25,8 @@ const char *gui_hifi_fmt_name(gui_hifi_fmt_t fmt) {
         case GUI_HIFI_FMT_VHS_NTSC: return "VHS NTSC";
         case GUI_HIFI_FMT_VHS_PAL: return "VHS PAL";
         case GUI_HIFI_FMT_BETA_NTSC: return "Beta NTSC";
+        case GUI_HIFI_FMT_8MM_PAL: return "8mm PAL";
+        case GUI_HIFI_FMT_8MM_NTSC: return "8mm NTSC";
         default: return "?";
     }
 }
@@ -63,8 +69,8 @@ bool gui_hifi_probe_block(const int16_t *samples, size_t count, double rate_hz,
         double sum = 0.0, lo = INFINITY, hi = 0.0;
         for (int c = 0; c < s_carriers[fmt].count; c++) {
             sum += in_win[fmt][c];
-            if (in_win[fmt][c] < lo) lo = in_win[fmt][c];
             if (in_win[fmt][c] > hi) hi = in_win[fmt][c];
+            if (c < s_carriers[fmt].required && in_win[fmt][c] < lo) lo = in_win[fmt][c];
         }
         double score = total > 0.0 ? sum / total : 0.0;
         // Every carrier of the set must be there: one strong tone (a spur,

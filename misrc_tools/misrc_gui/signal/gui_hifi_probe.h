@@ -1,7 +1,8 @@
 /*
  * Hi-Fi carrier probe: find which RF channel carries a Hi-Fi audio FM pair,
  * and which pair (VHS NTSC 1.3 / 1.7 MHz, VHS PAL 1.4 / 1.8 MHz, Beta NTSC
- * 1.38 / 1.53 / 1.68 / 1.83 MHz), from the RF itself - no TV system setting.
+ * 1.38 / 1.53 / 1.68 / 1.83 MHz, 8mm AFM 1.5 / 1.7 MHz), from the RF itself
+ * - no TV system setting.
  *
  * A block's power is measured in narrow windows around each carrier and
  * compared with the whole 0.9 - 2.2 MHz band. A Hi-Fi RF track puts most of
@@ -24,6 +25,11 @@ typedef enum {
     GUI_HIFI_FMT_VHS_NTSC = 0,
     GUI_HIFI_FMT_VHS_PAL,
     GUI_HIFI_FMT_BETA_NTSC,
+    /* 8mm (Video8 / Hi8) AFM inside the video RF: 1.5 MHz main, 1.7 MHz
+     * sub (stereo only). PAL and NTSC share the carriers, so both score the
+     * same; they differ in the decoder's RF profile, picked by hand. */
+    GUI_HIFI_FMT_8MM_PAL,
+    GUI_HIFI_FMT_8MM_NTSC,
     GUI_HIFI_FMT_COUNT
 } gui_hifi_fmt_t;
 

@@ -157,9 +157,10 @@ GUI autoload trigger flag.**
   (the saved `video_decoder_*` key is its launch state). [2026-11-19]
 - Hi-Fi on CH3/4 + HiFi panel (Source / Format / Span buttons):
   - Flag: `--hifi <key=value,...>`.
-    - `decode=off|auto|pal|ntsc|beta`: the HiFi panel Decoder button (settings `hifi34_enabled` + `hifi34_format`). Off by default: nothing decodes until picked (2026-11-26).
+    - `decode=off|auto|pal|ntsc|beta|8mm-pal|8mm-ntsc`: the HiFi panel Decoder button (settings `hifi34_enabled` + `hifi34_format`). Off by default: nothing decodes until picked (2026-11-26).
     - `src=auto|a|b`: settings `hifi34_source`, 0 to 2.
-    - `fmt=auto|pal|ntsc|beta`: settings `hifi34_format`, 0 to 3.
+    - `fmt=auto|pal|ntsc|beta|8mm-pal|8mm-ntsc`: settings `hifi34_format`, 0 to 5
+      (4 / 5 = 8mm PAL / NTSC AFM, Video8 and Hi8; picked by hand, not by Auto). [2026-12-15]
     - `span=10|20|50|100|250|500|1000|2000`: HiFi panel span in ms, for panels created after it.
   - Logs `[AUTO] --hifi`. Bad keys or values print the accepted form and exit 1.
   - The panel view is `hifi` (`--panel-view b:hifi,waveform`).

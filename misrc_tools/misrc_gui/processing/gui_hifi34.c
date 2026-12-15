@@ -66,6 +66,8 @@ const char *gui_hifi34_format_name(int format) {
         case 1: return "VHS PAL";
         case 2: return "VHS NTSC";
         case 3: return "Beta";
+        case 4: return "8mm PAL";
+        case 5: return "8mm NTSC";
         default: return "Auto";
     }
 }
@@ -74,6 +76,10 @@ static gui_rf_profile_t hifi34_profile(gui_hifi_fmt_t fmt) {
     switch (fmt) {
         case GUI_HIFI_FMT_VHS_PAL: return GUI_RF_PROFILE_PAL_VHS_HIFI;
         case GUI_HIFI_FMT_BETA_NTSC: return GUI_RF_PROFILE_NTSC_BETAMAX_HIFI;
+        /* 8mm AFM is decoded by the Video8 profiles' audio path (Hi8 records
+         * the same AFM); like Beta Hi-Fi it shares the video RF. */
+        case GUI_HIFI_FMT_8MM_PAL: return GUI_RF_PROFILE_PAL_VIDEO8;
+        case GUI_HIFI_FMT_8MM_NTSC: return GUI_RF_PROFILE_NTSC_VIDEO8;
         default: return GUI_RF_PROFILE_NTSC_VHS_HIFI;
     }
 }
@@ -203,6 +209,8 @@ static void hifi34_allowed_formats(int format, bool fmt_ok[GUI_HIFI_FMT_COUNT]) 
     if (format == 1) fmt_ok[GUI_HIFI_FMT_VHS_PAL] = true;
     else if (format == 2) fmt_ok[GUI_HIFI_FMT_VHS_NTSC] = true;
     else if (format == 3) fmt_ok[GUI_HIFI_FMT_BETA_NTSC] = true;
+    else if (format == 4) fmt_ok[GUI_HIFI_FMT_8MM_PAL] = true;
+    else if (format == 5) fmt_ok[GUI_HIFI_FMT_8MM_NTSC] = true;
     else fmt_ok[GUI_HIFI_FMT_VHS_PAL] = fmt_ok[GUI_HIFI_FMT_VHS_NTSC] = true;
 }
 
