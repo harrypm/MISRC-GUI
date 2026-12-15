@@ -164,7 +164,7 @@ GUI autoload trigger flag.**
   - `MISRC_PANEL_FULLSCREEN=1` (diagnostics) selects that mode on desktop.
   - Added 2026-11-26.
 - Video panel decoder mode (the Decoder cycle, System, RF Format family):
-  - Flag: `--video decoder=cvbs|rf,system=pal|ntsc|secam|mesecam,format=vhs|betamax|laserdisc` (any subset).
+  - Flag: `--video decoder=cvbs|rf,system=pal|ntsc|secam|mesecam,format=vhs|betamax|laserdisc|video8|hi8|8mm` (any subset). `video8` / `hi8` select the 8mm family and its Preset; `8mm` keeps the preset. The saved panel spec stores the 8mm family as `video8` or `hi8`, so the Preset persists.
   - Applied to every new Video panel and again after a saved setup is restored, so the flag wins.
   - Logs `[AUTO] --video` and `[AUTO] Video panel: <spec>`. [2026-11-27]
 - Video panel Frame button (Active / Full, all three decoders):

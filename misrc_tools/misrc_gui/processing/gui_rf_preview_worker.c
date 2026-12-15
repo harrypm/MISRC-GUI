@@ -662,10 +662,11 @@ static bool rf_reserve_output(float **buffer, size_t *available, size_t capacity
 static bool rf_wideband_profile(gui_rf_profile_t profile) {
     return profile == GUI_RF_PROFILE_NTSC_ED_BETA ||
            profile == GUI_RF_PROFILE_PAL_SVHS || profile == GUI_RF_PROFILE_NTSC_SVHS ||
-           gui_rf_profile_is_laserdisc(profile);
+           gui_rf_profile_is_hi8(profile) || gui_rf_profile_is_laserdisc(profile);
 }
 static gui_rf_format_t rf_vhs_hifi_format(gui_rf_profile_t profile) {
-    return profile == GUI_RF_PROFILE_PAL_VHS_HIFI ? GUI_RF_PAL : GUI_RF_NTSC;
+    return profile == GUI_RF_PROFILE_PAL_VHS_HIFI || profile == GUI_RF_PROFILE_PAL_VIDEO8 ||
+           profile == GUI_RF_PROFILE_PAL_HI8 ? GUI_RF_PAL : GUI_RF_NTSC;
 }
 static bool rf_uses_native_audio(gui_rf_profile_t profile, uint32_t rate, uint32_t iq_center) {
     if (!gui_rf_profile_is_audio_only(profile)) return false;
@@ -693,6 +694,8 @@ static const char *rf_rate_error(const gui_rf_preview_worker_t *w) {
     if (rf_wideband_profile(w->profile) && w->source_rate < GUI_RF_DECODE_RATE_HZ) {
         if (gui_rf_profile_is_laserdisc(w->profile))
             return "Unsupported LaserDisc RF rate: requires at least 20 MSPS";
+        if (gui_rf_profile_is_hi8(w->profile))
+            return "Unsupported Hi8 RF rate: requires at least 20 MSPS";
         return w->profile == GUI_RF_PROFILE_NTSC_ED_BETA
             ? "Unsupported EDBeta RF rate: requires at least 20 MSPS"
             : "Unsupported S-VHS RF rate: requires at least 20 MSPS";
@@ -1215,12 +1218,17 @@ static int rf_audio_thread(void *context) {
             w->audio_processing_rate=slot->rate;
             if (gui_rf_profile_is_laserdisc(slot->profile)) {
                 rf_audio_laserdisc(w,slot,slot->profile,needs_reset);
-            } else if (gui_rf_profile_is_audio_only(slot->profile)) {
+            } else if (gui_rf_profile_is_audio_only(slot->profile) ||
+                       gui_rf_profile_is_8mm(slot->profile)) {
+                /* VHS Hi-Fi from its own heads, or 8mm AFM inside the video
+                 * RF: one carrier-pair decoder, keyed by profile and rate. */
                 if (!w->vhs_hifi || w->vhs_hifi_profile != slot->profile ||
                     w->vhs_hifi_rate != slot->rate || w->vhs_hifi_iq_center != slot->iq_center_hz) {
                     gui_vhs_hifi_destroy(w->vhs_hifi);
                     gui_rf_format_t format = rf_vhs_hifi_format(slot->profile);
-                    w->vhs_hifi = slot->iq_center_hz
+                    w->vhs_hifi = gui_rf_profile_is_8mm(slot->profile)
+                        ? (slot->iq_center_hz ? NULL : gui_vhs_hifi_create_8mm(format, slot->rate))
+                        : slot->iq_center_hz
                         ? gui_vhs_hifi_create_iq(format, slot->rate, slot->iq_center_hz)
                         : gui_vhs_hifi_create(format, slot->rate);
                     w->vhs_hifi_profile = slot->profile;

@@ -19,6 +19,10 @@ static inline bool gui_vhs_hifi_is_native_low_rate(uint32_t rate) {
  * Supports 20 MSPS, 5 MSPS (the front-end rate: the GUI's dedicated Hi-Fi
  * path, GUI_RF_HIFI_NARROW_RATE_HZ) and the native low rates above. */
 gui_vhs_hifi_decoder_t *gui_vhs_hifi_create(gui_rf_format_t format, uint32_t rf_rate_hz);
+/* 8mm (Video8 / Hi8) AFM Hi-Fi inside the video RF: 1.5 MHz main and
+ * 1.7 MHz sub carriers, main/sub stereo matrix, 8mm noise reduction.
+ * Accepts the 20 MSPS video axis and 10 MSPS. */
+gui_vhs_hifi_decoder_t *gui_vhs_hifi_create_8mm(gui_rf_format_t format, uint32_t rf_rate_hz);
 /* Check both carrier bands against the input edge guard and any narrower
  * processing passband, measured as a frequency offset from the I/Q center. */
 bool gui_vhs_hifi_iq_band_fits_passband(gui_rf_format_t format, uint32_t iq_rate_hz,

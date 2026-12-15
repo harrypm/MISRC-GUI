@@ -62,7 +62,15 @@ static double bar_mean(const frames_t *f, int bar, int parity, int channel,
 
 /* Hue order per bar: every channel that is ON in the source bar must read
  * clearly brighter than every channel that is OFF, in both woven fields. */
+/* Minimum decoded level of the 75% white bar; zero skips the check. */
+static double s_min_white;
+
 static void check_bar_hues(const frames_t *f, int row0, int row1) {
+    for (int c = 0; c < 3; ++c) {
+        double white = bar_mean(f, 0, 0, c, row0, row1);
+        if (white < s_min_white) fprintf(stderr, "white bar channel %d %.3f < %.3f\n", c, white, s_min_white);
+        assert(white >= s_min_white);
+    }
     for (int bar = 1; bar < 8; ++bar)
         for (int parity = 0; parity < 2; ++parity) {
             double minimum_on = 1.0, maximum_off = 0.0;
@@ -153,6 +161,13 @@ int main(void) {
     run_system(GUI_TESTGEN_NTSC, GUI_RF_PROFILE_NTSC_VHS, 150, 230);
     run_system(GUI_TESTGEN_SECAM, GUI_RF_PROFILE_SECAM_VHS, 200, 300);
     run_system(GUI_TESTGEN_MESECAM, GUI_RF_PROFILE_MESECAM_VHS, 200, 300);
-    printf("Test Gen RF: PAL/NTSC/SECAM/MESECAM decode with correct bar hues\n");
+    /* 8mm: VHS-style PAL track rotation, Beta-like NTSC 0/180. The white
+     * bar must keep its level: Hi8 white (7.7 MHz) is above the VHS band. */
+    s_min_white = 0.85;
+    run_system_fmt(GUI_TESTGEN_PAL, GUI_TESTGEN_FORMAT_VIDEO8, GUI_RF_PROFILE_PAL_VIDEO8, 200, 300);
+    run_system_fmt(GUI_TESTGEN_NTSC, GUI_TESTGEN_FORMAT_VIDEO8, GUI_RF_PROFILE_NTSC_VIDEO8, 150, 230);
+    run_system_fmt(GUI_TESTGEN_PAL, GUI_TESTGEN_FORMAT_HI8, GUI_RF_PROFILE_PAL_HI8, 200, 300);
+    run_system_fmt(GUI_TESTGEN_NTSC, GUI_TESTGEN_FORMAT_HI8, GUI_RF_PROFILE_NTSC_HI8, 150, 230);
+    printf("Test Gen RF: PAL/NTSC/SECAM/MESECAM and Video8/Hi8 decode with correct bar hues\n");
     return 0;
 }

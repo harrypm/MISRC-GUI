@@ -104,8 +104,10 @@ int main(int argc, char **argv) {
          strcmp(argv[3], "secam") != 0 && strcmp(argv[3], "mesecam") != 0 &&
          strcmp(argv[3], "ntsc-vhs-hifi") != 0 && strcmp(argv[3], "pal-vhs-hifi") != 0 &&
          strcmp(argv[3], "ntsc-beta") != 0 && strcmp(argv[3], "ntsc-beta-hifi") != 0 &&
-         strcmp(argv[3], "ntsc-superbeta") != 0 && strcmp(argv[3], "ntsc-superbeta-hifi") != 0 && strcmp(argv[3], "ntsc-ed-beta") != 0)) {
-        fprintf(stderr, "Usage: %s input.s16le sample_rate_hz pal|ntsc|pal-svhs|ntsc-svhs|pal-ld|ntsc-ld|secam|mesecam|ntsc-beta|ntsc-beta-hifi|ntsc-superbeta|ntsc-superbeta-hifi|ntsc-ed-beta|ntsc-vhs-hifi|pal-vhs-hifi output.ppm|-"
+         strcmp(argv[3], "ntsc-superbeta") != 0 && strcmp(argv[3], "ntsc-superbeta-hifi") != 0 && strcmp(argv[3], "ntsc-ed-beta") != 0 &&
+         strcmp(argv[3], "pal-video8") != 0 && strcmp(argv[3], "ntsc-video8") != 0 &&
+         strcmp(argv[3], "pal-hi8") != 0 && strcmp(argv[3], "ntsc-hi8") != 0)) {
+        fprintf(stderr, "Usage: %s input.s16le sample_rate_hz pal|ntsc|pal-svhs|ntsc-svhs|pal-ld|ntsc-ld|secam|mesecam|ntsc-beta|ntsc-beta-hifi|ntsc-superbeta|ntsc-superbeta-hifi|ntsc-ed-beta|ntsc-vhs-hifi|pal-vhs-hifi|pal-video8|ntsc-video8|pal-hi8|ntsc-hi8 output.ppm|-"
                         " [--max|--realtime] [--full] [--no-audio|--ld-digital|--ld-dts|--ld-ac3] [output.wav] [seconds_cap] [realtime_budget_cores]\n", argv[0]);
         return 1;
     }
@@ -165,6 +167,10 @@ int main(int argc, char **argv) {
         strcmp(argv[3],"ntsc-superbeta-hifi")==0 ? GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI :
         strcmp(argv[3],"ntsc-vhs-hifi")==0 ? GUI_RF_PROFILE_NTSC_VHS_HIFI :
         strcmp(argv[3],"pal-vhs-hifi")==0 ? GUI_RF_PROFILE_PAL_VHS_HIFI :
+        strcmp(argv[3],"pal-video8")==0 ? GUI_RF_PROFILE_PAL_VIDEO8 :
+        strcmp(argv[3],"ntsc-video8")==0 ? GUI_RF_PROFILE_NTSC_VIDEO8 :
+        strcmp(argv[3],"pal-hi8")==0 ? GUI_RF_PROFILE_PAL_HI8 :
+        strcmp(argv[3],"ntsc-hi8")==0 ? GUI_RF_PROFILE_NTSC_HI8 :
         strcmp(argv[3],"ntsc-ed-beta")==0 ? GUI_RF_PROFILE_NTSC_ED_BETA : GUI_RF_PROFILE_NTSC_VHS;
     bool audio_only = gui_rf_profile_is_audio_only(profile);
     if (audio_only ? !gui_rf_preview_worker_rate_supported(profile, rate) : rate < 16000000u) {

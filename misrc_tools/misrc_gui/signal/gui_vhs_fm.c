@@ -76,7 +76,7 @@ void gui_vhs_fm_set_format(vhs_fm_decoder_t *decoder, int format_select) {
     int system = format_select >= 0 && format_select <= 3 ? format_select : 0;
     gui_rf_family_t family = decoder->overlay.selected_tape;
     if (family == GUI_RF_FAMILY_BETAMAX) system = 1;
-    if (family == GUI_RF_FAMILY_LASERDISC && system >= 2) system = 0;
+    if ((family == GUI_RF_FAMILY_LASERDISC || family == GUI_RF_FAMILY_8MM) && system >= 2) system = 0;
     decoder->overlay.selected_system = system;
     // SECAM/MESECAM recordings currently use ordinary VHS modulation only.
     if (family == GUI_RF_FAMILY_VHS && system >= 2 &&
@@ -89,6 +89,7 @@ void gui_vhs_fm_cycle_system(vhs_fm_decoder_t *decoder) {
     if (!decoder) return;
     gui_rf_profile_t profile = gui_vhs_fm_get_profile(decoder);
     if (decoder->overlay.selected_tape == GUI_RF_FAMILY_LASERDISC ||
+        decoder->overlay.selected_tape == GUI_RF_FAMILY_8MM ||
         gui_rf_profile_is_audio_only(profile) ||
         profile == GUI_RF_PROFILE_PAL_SVHS || profile == GUI_RF_PROFILE_NTSC_SVHS) {
         gui_vhs_fm_set_format(decoder, decoder->overlay.selected_system == 1 ? 0 : 1);
@@ -124,6 +125,15 @@ void gui_vhs_fm_set_vhs_preset(vhs_fm_decoder_t *decoder, int preset) {
         decoder->overlay.selected_system = 0;
     decoder->format = gui_vhs_fm_get_format(decoder);
 }
+void gui_vhs_fm_set_8mm_preset(vhs_fm_decoder_t *decoder, int preset) {
+    if (!decoder) return;
+    decoder->overlay.mm8_preset = preset >= 0 && preset < GUI_8MM_PRESET_COUNT
+        ? (gui_8mm_preset_t)preset : GUI_8MM_PRESET_VIDEO8;
+    decoder->format = gui_vhs_fm_get_format(decoder);
+}
+const char *gui_vhs_fm_get_8mm_preset_name(const vhs_fm_decoder_t *decoder) {
+    return decoder && decoder->overlay.mm8_preset == GUI_8MM_PRESET_HI8 ? "Hi8" : "Video8";
+}
 const char *gui_vhs_fm_get_vhs_preset_name(const vhs_fm_decoder_t *decoder) {
     if (decoder && decoder->overlay.vhs_preset == GUI_VHS_PRESET_HIFI) return "Hi-Fi";
     return decoder && decoder->overlay.vhs_preset == GUI_VHS_PRESET_SVHS ? "S-VHS" : "VHS";
@@ -147,6 +157,12 @@ gui_rf_profile_t gui_vhs_fm_get_profile(const vhs_fm_decoder_t *decoder) {
     if (decoder && decoder->overlay.selected_tape == GUI_RF_FAMILY_LASERDISC)
         return decoder->overlay.selected_system == 1
             ? GUI_RF_PROFILE_NTSC_LASERDISC : GUI_RF_PROFILE_PAL_LASERDISC;
+    if (decoder && decoder->overlay.selected_tape == GUI_RF_FAMILY_8MM) {
+        const bool ntsc = decoder->overlay.selected_system == 1;
+        if (decoder->overlay.mm8_preset == GUI_8MM_PRESET_HI8)
+            return ntsc ? GUI_RF_PROFILE_NTSC_HI8 : GUI_RF_PROFILE_PAL_HI8;
+        return ntsc ? GUI_RF_PROFILE_NTSC_VIDEO8 : GUI_RF_PROFILE_PAL_VIDEO8;
+    }
     if (decoder && decoder->overlay.vhs_preset == GUI_VHS_PRESET_HIFI)
         return decoder->overlay.selected_system == 1
             ? GUI_RF_PROFILE_NTSC_VHS_HIFI : GUI_RF_PROFILE_PAL_VHS_HIFI;

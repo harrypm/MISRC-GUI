@@ -8969,16 +8969,23 @@ int gui_video_panel_get_decoder(const void *state) {
 }
 
 static const char *const s_video_sys_names[4] = { "pal", "ntsc", "secam", "mesecam" };
-static const char *const s_video_family_names[GUI_RF_FAMILY_COUNT] = { "vhs", "betamax", "laserdisc" };
+// The 8mm family's saved/launch token names its preset: video8 or hi8
+// ("8mm" selects the family and keeps the preset).
+static const char *const s_video_family_names[GUI_RF_FAMILY_COUNT] = { "vhs", "betamax", "laserdisc", "video8" };
+static const char *video_family_token(int fam, int mm8_preset) {
+    if (fam == GUI_RF_FAMILY_8MM)
+        return mm8_preset == GUI_8MM_PRESET_HI8 ? "hi8" : mm8_preset == GUI_8MM_PRESET_VIDEO8 ? "video8" : "8mm";
+    return fam >= 0 && fam < GUI_RF_FAMILY_COUNT ? s_video_family_names[fam] : "-";
+}
 static const char *const s_video_view_names[3] = { "frame", "split", "field" };
 static const char *const s_video_decoder_names[3] = { "cvbs", "tape", "rf" };
 static const char *const s_video_frame_names[2] = { "active", "full" };
 
-static struct { int decoder, system, family; bool set; } s_video_launch = { -1, -1, -1, false };
+static struct { int decoder, system, family, mm8_preset; bool set; } s_video_launch = { -1, -1, -1, -1, false };
 
 bool gui_video_apply_decoder_arg(const char *value) {
     static const char *usage = "--video: expected comma-separated key=value pairs: decoder=cvbs|rf, "
-                               "system=pal|ntsc|secam|mesecam, format=vhs|betamax|laserdisc";
+                               "system=pal|ntsc|secam|mesecam, format=vhs|betamax|laserdisc|video8|hi8|8mm";
     const char *p = value;
     if (!p || !*p) goto bad;
     while (*p) {
@@ -8997,12 +9004,18 @@ bool gui_video_apply_decoder_arg(const char *value) {
         else if (strcmp(kv, "format=vhs") == 0) s_video_launch.family = GUI_RF_FAMILY_VHS;
         else if (strcmp(kv, "format=betamax") == 0) s_video_launch.family = GUI_RF_FAMILY_BETAMAX;
         else if (strcmp(kv, "format=laserdisc") == 0) s_video_launch.family = GUI_RF_FAMILY_LASERDISC;
+        else if (strcmp(kv, "format=video8") == 0) {
+            s_video_launch.family = GUI_RF_FAMILY_8MM; s_video_launch.mm8_preset = GUI_8MM_PRESET_VIDEO8;
+        } else if (strcmp(kv, "format=hi8") == 0) {
+            s_video_launch.family = GUI_RF_FAMILY_8MM; s_video_launch.mm8_preset = GUI_8MM_PRESET_HI8;
+        } else if (strcmp(kv, "format=8mm") == 0) s_video_launch.family = GUI_RF_FAMILY_8MM;
         else goto bad;
         p += len + (comma ? 1 : 0);
     }
     s_video_launch.set = true;
-    fprintf(stderr, "[AUTO] --video: decoder=%d system=%d format=%d\n",
-            s_video_launch.decoder, s_video_launch.system, s_video_launch.family);
+    fprintf(stderr, "[AUTO] --video: decoder=%d system=%d format=%d preset8mm=%d\n",
+            s_video_launch.decoder, s_video_launch.system, s_video_launch.family,
+            s_video_launch.mm8_preset);
     return true;
 bad:
     fprintf(stderr, "%s (got '%s')\n", usage, value ? value : "");
@@ -9017,7 +9030,7 @@ void gui_video_panel_apply_launch(void *state) {
     const int fam = d == VIDEO_PLUGIN_VHS_FM ? s_video_launch.family : -1;
     char spec[64];
     snprintf(spec, sizeof(spec), "%s:%s:%s", s_video_decoder_names[d],
-             sys >= 0 ? s_video_sys_names[sys] : "-", fam >= 0 ? s_video_family_names[fam] : "-");
+             sys >= 0 ? s_video_sys_names[sys] : "-", video_family_token(fam, s_video_launch.mm8_preset));
     (void)gui_video_panel_restore(panel, spec, strlen(spec));
     fprintf(stderr, "[AUTO] Video panel: %s\n", spec);
 }
@@ -9034,7 +9047,8 @@ void gui_video_panel_describe(const void *state, char *buf, size_t size) {
         const vhs_fm_decoder_t *v = &panel->vhs_fm.decoder;
         int sys = v->overlay.selected_system, fam = (int)v->overlay.selected_tape, view = v->overlay.field_view;
         snprintf(buf, size, "rf:%s:%s:%s:%s", s_video_sys_names[sys >= 0 && sys <= 3 ? sys : 0],
-                 s_video_family_names[fam >= 0 && fam < GUI_RF_FAMILY_COUNT ? fam : 0],
+                 video_family_token(fam >= 0 && fam < GUI_RF_FAMILY_COUNT ? fam : 0,
+                                    (int)v->overlay.mm8_preset),
                  s_video_view_names[view >= 0 && view <= 2 ? view : 0],
                  s_video_frame_names[v->overlay.frame_mode == 1 ? 1 : 0]);
     } else {
@@ -9065,12 +9079,19 @@ bool gui_video_panel_restore(void *state, const char *spec, size_t len) {
     if (d < 0) return false;
     video_panel_activate_plugin(panel, (video_plugin_kind_t)d);
     const int sys = n > 1 ? video_spec_lookup(tok[1], tl[1], s_video_sys_names, 4) : -1;
-    const int fam = n > 2 ? video_spec_lookup(tok[2], tl[2], s_video_family_names, GUI_RF_FAMILY_COUNT) : -1;
+    int fam = n > 2 ? video_spec_lookup(tok[2], tl[2], s_video_family_names, GUI_RF_FAMILY_COUNT) : -1;
+    int mm8 = fam == GUI_RF_FAMILY_8MM ? GUI_8MM_PRESET_VIDEO8 : -1;
+    if (fam < 0 && n > 2 && tl[2] == 3 && strncmp(tok[2], "hi8", 3) == 0) {
+        fam = GUI_RF_FAMILY_8MM; mm8 = GUI_8MM_PRESET_HI8;
+    } else if (fam < 0 && n > 2 && tl[2] == 3 && strncmp(tok[2], "8mm", 3) == 0) {
+        fam = GUI_RF_FAMILY_8MM;
+    }
     const int view = n > 3 ? video_spec_lookup(tok[3], tl[3], s_video_view_names, 3) : -1;
     const int frame = n > 4 ? video_spec_lookup(tok[4], tl[4], s_video_frame_names, 2) : -1;
     if (d == VIDEO_PLUGIN_VHS_FM) {
         vhs_fm_decoder_t *v = &panel->vhs_fm.decoder;
         if (fam >= 0) v->overlay.selected_tape = (gui_rf_family_t)fam;
+        if (mm8 >= 0) gui_vhs_fm_set_8mm_preset(v, mm8);
         if (sys >= 0 || fam >= 0) gui_vhs_fm_set_format(v, sys >= 0 ? sys : v->overlay.selected_system);
         if (view >= 0) v->overlay.field_view = view;
         if (frame >= 0) gui_vhs_fm_set_frame_mode(v, frame);
@@ -9693,8 +9714,12 @@ bool gui_video_apply_name_hints_arg(const char *value) {
     return false;
 }
 
+static bool video_name_hint(const char *path, int *decoder, int *system, int *family, int *mm8_preset);
 bool gui_video_name_hint(const char *path, int *decoder, int *system, int *family) {
-    int dec = -1, sys = -1, fam = -1;
+    return video_name_hint(path, decoder, system, family, NULL);
+}
+static bool video_name_hint(const char *path, int *decoder, int *system, int *family, int *mm8_preset) {
+    int dec = -1, sys = -1, fam = -1, mm8 = -1;
     bool cvbs = false, rf = false, hifi = false, video = false;
     if (path) {
         const char *base = path;
@@ -9717,6 +9742,8 @@ bool gui_video_name_hint(const char *path, int *decoder, int *system, int *famil
                 else if (NH_IS("vhs") || NH_IS("svhs")) { rf = true; fam = GUI_RF_FAMILY_VHS; }
                 else if (NH_IS("betamax") || NH_IS("beta") || NH_IS("superbeta")) { rf = true; fam = GUI_RF_FAMILY_BETAMAX; }
                 else if (NH_IS("laserdisc") || NH_IS("ld")) { rf = true; fam = GUI_RF_FAMILY_LASERDISC; }
+                else if (NH_IS("video8") || NH_IS("8mm")) { rf = true; fam = GUI_RF_FAMILY_8MM; mm8 = GUI_8MM_PRESET_VIDEO8; }
+                else if (NH_IS("hi8")) { rf = true; fam = GUI_RF_FAMILY_8MM; mm8 = GUI_8MM_PRESET_HI8; }
                 else if (NH_IS("hifi")) hifi = true;
                 else if (NH_IS("video")) video = true;
                 else if (NH_IS("pal")) sys = 0;
@@ -9734,6 +9761,7 @@ bool gui_video_name_hint(const char *path, int *decoder, int *system, int *famil
     if (decoder) *decoder = dec;
     if (system) *system = sys;
     if (family) *family = fam;
+    if (mm8_preset) *mm8_preset = fam == GUI_RF_FAMILY_8MM ? mm8 : -1;
     return dec >= 0 || sys >= 0;
 }
 
@@ -9741,8 +9769,8 @@ bool gui_video_apply_name_hints(gui_app_t *app, int channel, const char *path,
                                 char *summary, size_t summary_size) {
     if (summary && summary_size) summary[0] = 0;
     if (!s_name_hints_enabled || !app || channel < 0 || channel > 1) return false;
-    int dec, sys, fam;
-    if (!gui_video_name_hint(path, &dec, &sys, &fam)) return false;
+    int dec, sys, fam, mm8;
+    if (!video_name_hint(path, &dec, &sys, &fam, &mm8)) return false;
     bool any = false;
     while (atomic_flag_test_and_set(&app->panel_config_lock)) {
         /* spin */
@@ -9758,16 +9786,17 @@ bool gui_video_apply_name_hints(gui_app_t *app, int channel, const char *path,
         const int s = sys == 3 && d != VIDEO_PLUGIN_VHS_FM ? 2 : sys;
         char spec[64];
         snprintf(spec, sizeof(spec), "%s:%s:%s", s_video_decoder_names[d],
-                 s >= 0 ? s_video_sys_names[s] : "-", fam >= 0 ? s_video_family_names[fam] : "-");
+                 s >= 0 ? s_video_sys_names[s] : "-", video_family_token(fam, mm8));
         if (gui_video_panel_restore(panel, spec, strlen(spec))) any = true;
     }
     atomic_flag_clear(&app->panel_config_lock);
     if (summary && summary_size) {
         static const char *const sys_ui[4] = { "PAL", "NTSC", "SECAM", "MESECAM" };
-        static const char *const fam_ui[GUI_RF_FAMILY_COUNT] = { "VHS", "Betamax", "LaserDisc" };
+        static const char *const fam_ui[GUI_RF_FAMILY_COUNT] = { "VHS", "Betamax", "LaserDisc", "Video8" };
         snprintf(summary, summary_size, "%s%s%s%s%s",
                  dec == VIDEO_PLUGIN_VHS_FM ? "RF Preview" : dec == VIDEO_PLUGIN_CVBS ? "CVBS" : "",
-                 fam >= 0 ? " " : "", fam >= 0 ? fam_ui[fam] : "",
+                 fam >= 0 ? " " : "",
+                 fam == GUI_RF_FAMILY_8MM && mm8 == GUI_8MM_PRESET_HI8 ? "Hi8" : fam >= 0 ? fam_ui[fam] : "",
                  sys >= 0 && dec >= 0 ? ", " : "", sys >= 0 ? sys_ui[sys] : "");
     }
     if (any) gui_video_update_rf_routes(app);
@@ -10136,7 +10165,7 @@ static void render_vhs_decoder_overlay(video_panel_state_t *panel, gui_app_t *ap
 
     decoder->overlay.tape_rect = decoder->overlay.beta_preset_rect = (Rectangle){0};
     for (int i = 0; i < GUI_RF_FAMILY_COUNT; ++i) decoder->overlay.tape_opts_rect[i] = (Rectangle){0};
-    decoder->overlay.vhs_preset_rect = (Rectangle){0};
+    decoder->overlay.vhs_preset_rect = decoder->overlay.mm8_preset_rect = (Rectangle){0};
     decoder->overlay.ld_audio_rect = (Rectangle){0};
     for (int i = 0; i < 3; ++i) decoder->overlay.stats_opts_rect[i] = (Rectangle){0};
     if (bounds.width <= 0 || bounds.height <= 0) {
@@ -10177,9 +10206,10 @@ static void render_vhs_decoder_overlay(video_panel_state_t *panel, gui_app_t *ap
     gui_text_draw(label, text_x, text_y, font_size, COLOR_TEXT);
     float control_y = btn_y + btn_h + row_gap;
     // One compact control per row, ordered from recording format to options.
-    static const char *const family_names[GUI_RF_FAMILY_COUNT] = { "VHS", "Betamax", "LaserDisc" };
+    static const char *const family_names[GUI_RF_FAMILY_COUNT] = { "VHS", "Betamax", "LaserDisc", "8mm" };
     gui_rf_family_t family = decoder->overlay.selected_tape;
     bool beta = family == GUI_RF_FAMILY_BETAMAX;
+    bool mm8 = family == GUI_RF_FAMILY_8MM;
     char tape_label[32];
     snprintf(tape_label, sizeof(tape_label), "Format: %s", family_names[family]);
     float tape_w = (float)gui_text_measure(tape_label, font_size) + 24;
@@ -10217,10 +10247,11 @@ static void render_vhs_decoder_overlay(video_panel_state_t *panel, gui_app_t *ap
     if (family != GUI_RF_FAMILY_LASERDISC) {
         char preset_label[40];
         snprintf(preset_label, sizeof(preset_label), "Preset: %s", beta
-            ? gui_vhs_fm_get_beta_preset_name(decoder) : gui_vhs_fm_get_vhs_preset_name(decoder));
+            ? gui_vhs_fm_get_beta_preset_name(decoder) : mm8 ? gui_vhs_fm_get_8mm_preset_name(decoder)
+            : gui_vhs_fm_get_vhs_preset_name(decoder));
         float preset_w = (float)gui_text_measure(preset_label, font_size) + 16;
-        Rectangle *preset_rect = beta
-            ? &decoder->overlay.beta_preset_rect : &decoder->overlay.vhs_preset_rect;
+        Rectangle *preset_rect = beta ? &decoder->overlay.beta_preset_rect
+            : mm8 ? &decoder->overlay.mm8_preset_rect : &decoder->overlay.vhs_preset_rect;
         *preset_rect = (Rectangle){x_right - preset_w, control_y, preset_w, btn_h};
         DrawRectangleRounded(*preset_rect, 0.15f, 4, COLOR_BUTTON_HOVER);
         gui_text_draw(preset_label, preset_rect->x + 8,
@@ -10587,6 +10618,12 @@ static bool cvbs_vtable_handle_click(void *state, gui_app_t *app, int channel,
             CheckCollisionPointRec(mouse_pos,vhs->overlay.vhs_preset_rect)) {
             panel->chrome.last_click_ms=0;
             gui_vhs_fm_set_vhs_preset(vhs, (vhs->overlay.vhs_preset + 1) % GUI_VHS_PRESET_COUNT);
+            return true;
+        }
+        if (chrome_visible && vhs->overlay.selected_tape == GUI_RF_FAMILY_8MM &&
+            CheckCollisionPointRec(mouse_pos,vhs->overlay.mm8_preset_rect)) {
+            panel->chrome.last_click_ms=0;
+            gui_vhs_fm_set_8mm_preset(vhs, (vhs->overlay.mm8_preset + 1) % GUI_8MM_PRESET_COUNT);
             return true;
         }
         if (chrome_visible && vhs->overlay.selected_tape==GUI_RF_FAMILY_LASERDISC &&

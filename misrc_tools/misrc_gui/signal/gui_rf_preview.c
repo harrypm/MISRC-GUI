@@ -66,6 +66,9 @@ typedef struct {
     double shelf_gain, shelf_mid, shelf_q;
     bool beta_rotation;
     double hybrid_black_ire, hybrid_span_ire;
+    /* 0/180 degree chroma track rotation (NTSC 8mm) without Beta's level
+     * calibration and active-picture transfer. */
+    bool track_180;
 } rf_profile_t;
 
 /* SP carrier/IRE/burst/geometry parameters from the referenced format snapshot.
@@ -81,11 +84,11 @@ typedef struct {
 static const rf_profile_t rf_profiles[] = {
     {768, 576, 22, 5, GUI_RF_PAL_LINE_US, 4100000.0, 3800000.0, 7000.0, 626953.0,
      5.6, 7.85, GUI_RF_PAL_ACTIVE_START_US, GUI_RF_PAL_ACTIVE_END_US, 100e-9, 400e-9,
-     4300000.0,2900000.0,6500000.0,400000.0,1,2,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
+     4300000.0,2900000.0,6500000.0,400000.0,1,2,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL,false},
     {640, 480, 20, 6, GUI_RF_NTSC_LINE_US, 3685714.2857142854, 3400000.0,
      7142.857142857143, 629370.6293706294,
      5.3, 7.8, GUI_RF_NTSC_ACTIVE_START_US, GUI_RF_NTSC_ACTIVE_END_US, 120e-9, 320e-9,
-     3900000.0,2700000.0,6500000.0,400000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     3900000.0,2700000.0,6500000.0,400000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     /* .NET format-params.snapshot.json NTSC BETAMAX / BETAMAX_HIFI:
      * IRE0/Hz-per-IRE, 688.374kHz color-under, [2,0] quarter-turn rotation,
      * RF cutoffs and 8dB/100kHz shelf. Preview remains bandwidth-reduced;
@@ -93,11 +96,11 @@ static const rf_profile_t rf_profiles[] = {
     {640,480,20,6,GUI_RF_NTSC_LINE_US,3942857.1428571427,3600000.0,
      8571.42857142857,688374.125874126,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,120e-9,320e-9,
-     4200000.0,1600000.0,5380000.0,600000.0,1,2,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     4200000.0,1600000.0,5380000.0,600000.0,1,2,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     {640,480,20,6,GUI_RF_NTSC_LINE_US,4200000.0,3800000.0,
      10000.0,688374.125874126,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,120e-9,320e-9,
-     4500000.0,2000000.0,5880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     4500000.0,2000000.0,5880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     /* Ordinary NTSC SuperBeta: 4.4MHz sync tip / 5.6MHz peak white
      * (Sencore TT135 service reference), with -40/100 IRE endpoints.
      * Both audio choices share this video modulation; Hi-Fi is routed by the
@@ -106,25 +109,25 @@ static const rf_profile_t rf_profiles[] = {
     {640,480,20,6,GUI_RF_NTSC_LINE_US,4742857.142857143,4400000.0,
      8571.42857142857,688374.125874126,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,120e-9,320e-9,
-     5000000.0,2000000.0,6880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     5000000.0,2000000.0,6880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     {640,480,20,6,GUI_RF_NTSC_LINE_US,4742857.142857143,4400000.0,
      8571.42857142857,688374.125874126,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,120e-9,320e-9,
-     5000000.0,2000000.0,6880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     5000000.0,2000000.0,6880000.0,350000.0,6,4,8.0,100000.0,.5,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     /* Native SECAM VHS divides the FM chroma carrier/deviation by four.
      * This is not PAL color-under and not heterodyne MESECAM. The luma
      * modulation and 625/50 geometry are shared with PAL VHS SP. A steeper
      * RF high-pass rejects its higher 1.06/1.10MHz chroma band. */
     {768,576,22,5,GUI_RF_PAL_LINE_US,4100000.0,3800000.0,7000.0,1082031.25,
      5.6,7.85,GUI_RF_PAL_ACTIVE_START_US,GUI_RF_PAL_ACTIVE_END_US,100e-9,400e-9,
-     4300000.0,1600000.0,6500000.0,350000.0,2,4,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
+     4300000.0,1600000.0,6500000.0,350000.0,2,4,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL,false},
     /* MESECAM preserves studio FM deviation and inverts the chroma band
      * through the PAL converter LO, 5.060571875MHz. Rest Dr/Db therefore
      * land at 654321.875/810571.875Hz, without PAL head/line rotation.
      * The wider sideband filter is a preview choice, not a recording spec. */
     {768,576,22,5,GUI_RF_PAL_LINE_US,4100000.0,3800000.0,7000.0,732446.875,
      5.6,7.85,GUI_RF_PAL_ACTIVE_START_US,GUI_RF_PAL_ACTIVE_END_US,100e-9,400e-9,
-     4300000.0,1300000.0,6500000.0,600000.0,2,4,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
+     4300000.0,1300000.0,6500000.0,600000.0,2,4,0,0,0,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL,false},
     /* Sony EDV-9500: 6.8MHz sync / 9.3MHz 100IRE white, 688kHz C.
      * Use the reduced 20MSPS preview band; upper FM sidebands are omitted.
      * Flat preview de-emphasis deliberately omits Sony's nonlinear LCR
@@ -132,18 +135,18 @@ static const rf_profile_t rf_profiles[] = {
     {640,480,20,6,GUI_RF_NTSC_LINE_US,7514285.714285714,6800000.0,
      17857.14285714286,688374.125874126,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,0,0,
-     8050000.0,4200000.0,9500000.0,350000.0,2,4,0,1000000.0,.70710678,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     8050000.0,4200000.0,9500000.0,350000.0,2,4,0,1000000.0,.70710678,true,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     /* S-VHS: 5.4MHz sync / 7.0MHz white, ordinary VHS color-under and
      * head rotation. IRE calibration and 2.0--8.98MHz RF band follow
      * vhs-decode's PAL/NTSC S-VHS profiles. The 20MSPS input retains the
      * high carrier; the shared 5MSPS picture path remains bandwidth-reduced. */
     {768,576,22,5,GUI_RF_PAL_LINE_US,5880000.0,5400000.0,11200.0,626953.0,
      5.6,7.85,GUI_RF_PAL_ACTIVE_START_US,GUI_RF_PAL_ACTIVE_END_US,100e-9,400e-9,
-     6200000.0,2000000.0,8980000.0,500000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL},
+     6200000.0,2000000.0,8980000.0,500000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_PAL,RF_HYBRID_SPAN_IRE_PAL,false},
     {640,480,20,6,GUI_RF_NTSC_LINE_US,5857142.857142857,5400000.0,
      11428.57142857143,629370.6293706294,
      5.3,7.8,GUI_RF_NTSC_ACTIVE_START_US,GUI_RF_NTSC_ACTIVE_END_US,120e-9,320e-9,
-     6200000.0,2000000.0,8980000.0,500000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC},
+     6200000.0,2000000.0,8980000.0,500000.0,1,2,13.9794,273755.82,.462088186,false,RF_HYBRID_BLACK_IRE_NTSC,RF_HYBRID_SPAN_IRE_NTSC,false},
     /* LaserDisc stores composite video as one FM signal. Its dedicated
      * demodulator supplies IRE directly to the shared line/field timing. */
     {.width=768,.height=576,.active_first=22,.eq_count=5,.line_us=GUI_RF_PAL_LINE_US,
@@ -155,11 +158,59 @@ static const rf_profile_t rf_profiles[] = {
      .blank_hz=0,.sync_hz=-40,.hz_ire=1,.carrier_hz=315000000.0/88.0,
      .burst_start_us=5.3,.burst_end_us=7.8,
      .active_start_us=GUI_RF_NTSC_ACTIVE_START_US,.active_end_us=GUI_RF_NTSC_ACTIVE_END_US,
-     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_NTSC,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_NTSC}
+     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_NTSC,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_NTSC},
+    /* The VHS Hi-Fi IDs (13, 14) are audio-only and have no picture entry. */
+    /* 8mm (IEC 60843-1; vhs-decode format_defs/video8.py): Video8 4.2MHz sync
+     * / 5.4MHz white, Hi8 5.7 / 7.7MHz. PAL sync is -300mV (-42.86 IRE),
+     * NTSC -40 IRE. Color-under 46.875fH (PAL, VHS-style 0/-90 track
+     * rotation) and 47.25fH (NTSC, 0/180). Shelf de-emphasis follows
+     * vhs-decode; the system's linear shelf is the VHS preview's. The AFM
+     * Hi-Fi carriers at 1.5/1.7MHz sit under the luma band: the RF
+     * high-pass corners (Video8 0.9MHz under sync, as PAL VHS) keep them
+     * out of the 5MSPS luma window. RF/chroma bandwidths are preview
+     * engineering choices, not tape standards. */
+    [GUI_RF_PROFILE_PAL_VIDEO8]={.width=768,.height=576,.active_first=22,.eq_count=5,
+     .line_us=GUI_RF_PAL_LINE_US,.blank_hz=4560000.0,.sync_hz=4200000.0,.hz_ire=8400.0,
+     .carrier_hz=732421.875,.burst_start_us=5.6,.burst_end_us=7.85,
+     .active_start_us=GUI_RF_PAL_ACTIVE_START_US,.active_end_us=GUI_RF_PAL_ACTIVE_END_US,
+     .deemph_zero=100e-9,.deemph_pole=400e-9,
+     .fm_center=4800000.0,.rf_low=3300000.0,.rf_high=7150000.0,.chroma_lowpass=400000.0,
+     .rf_highpass_sections=1,.chroma_sections=2,
+     .shelf_gain=11.5794,.shelf_mid=273755.82,.shelf_q=.4613901,
+     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_PAL,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_PAL},
+    [GUI_RF_PROFILE_NTSC_VIDEO8]={.width=640,.height=480,.active_first=20,.eq_count=6,
+     .line_us=GUI_RF_NTSC_LINE_US,.blank_hz=4542857.142857143,.sync_hz=4200000.0,
+     .hz_ire=8571.42857142857,.carrier_hz=743444.0559440559,.burst_start_us=5.3,.burst_end_us=7.8,
+     .active_start_us=GUI_RF_NTSC_ACTIVE_START_US,.active_end_us=GUI_RF_NTSC_ACTIVE_END_US,
+     .deemph_zero=120e-9,.deemph_pole=320e-9,
+     .fm_center=4800000.0,.rf_low=3300000.0,.rf_high=7150000.0,.chroma_lowpass=400000.0,
+     .rf_highpass_sections=1,.chroma_sections=2,
+     .shelf_gain=11.5794,.shelf_mid=273755.82,.shelf_q=.4613901,
+     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_NTSC,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_NTSC,
+     .track_180=true},
+    [GUI_RF_PROFILE_PAL_HI8]={.width=768,.height=576,.active_first=22,.eq_count=5,
+     .line_us=GUI_RF_PAL_LINE_US,.blank_hz=6300000.0,.sync_hz=5700000.0,.hz_ire=14000.0,
+     .carrier_hz=732421.875,.burst_start_us=5.6,.burst_end_us=7.85,
+     .active_start_us=GUI_RF_PAL_ACTIVE_START_US,.active_end_us=GUI_RF_PAL_ACTIVE_END_US,
+     .deemph_zero=100e-9,.deemph_pole=400e-9,
+     .fm_center=6700000.0,.rf_low=2500000.0,.rf_high=9300000.0,.chroma_lowpass=400000.0,
+     .rf_highpass_sections=1,.chroma_sections=2,
+     .shelf_gain=11.5794,.shelf_mid=760000.0,.shelf_q=.5,
+     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_PAL,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_PAL},
+    [GUI_RF_PROFILE_NTSC_HI8]={.width=640,.height=480,.active_first=20,.eq_count=6,
+     .line_us=GUI_RF_NTSC_LINE_US,.blank_hz=6271428.571428571,.sync_hz=5700000.0,
+     .hz_ire=14285.71428571429,.carrier_hz=743444.0559440559,.burst_start_us=5.3,.burst_end_us=7.8,
+     .active_start_us=GUI_RF_NTSC_ACTIVE_START_US,.active_end_us=GUI_RF_NTSC_ACTIVE_END_US,
+     .deemph_zero=120e-9,.deemph_pole=320e-9,
+     .fm_center=6700000.0,.rf_low=2500000.0,.rf_high=9300000.0,.chroma_lowpass=400000.0,
+     .rf_highpass_sections=1,.chroma_sections=2,
+     .shelf_gain=11.5794,.shelf_mid=760000.0,.shelf_q=.5,
+     .hybrid_black_ire=RF_HYBRID_BLACK_IRE_NTSC,.hybrid_span_ire=RF_HYBRID_SPAN_IRE_NTSC,
+     .track_180=true}
 };
 
-_Static_assert(sizeof(rf_profiles)/sizeof(rf_profiles[0])==GUI_RF_PROFILE_NTSC_VHS_HIFI,
-               "RF picture profile table must match the video profile IDs");
+_Static_assert(sizeof(rf_profiles)/sizeof(rf_profiles[0])==GUI_RF_PROFILE_COUNT,
+               "RF picture profile table must cover every profile ID");
 
 static bool rf_profile_valid(gui_rf_profile_t profile) {
     return profile>=GUI_RF_PROFILE_PAL_VHS && profile<GUI_RF_PROFILE_COUNT;
@@ -173,6 +224,7 @@ gui_rf_format_t gui_rf_profile_format(gui_rf_profile_t profile) {
     return profile==GUI_RF_PROFILE_PAL_VHS || profile==GUI_RF_PROFILE_SECAM_VHS
         || profile==GUI_RF_PROFILE_MESECAM_VHS || profile==GUI_RF_PROFILE_PAL_SVHS
         || profile==GUI_RF_PROFILE_PAL_LASERDISC || profile==GUI_RF_PROFILE_PAL_VHS_HIFI
+        || profile==GUI_RF_PROFILE_PAL_VIDEO8 || profile==GUI_RF_PROFILE_PAL_HI8
         ? GUI_RF_PAL : GUI_RF_NTSC;
 }
 
@@ -182,14 +234,16 @@ static bool rf_secam_fm(const gui_rf_decoder_t *d);
 const char *gui_rf_profile_name(gui_rf_profile_t profile) {
     static const char *names[]={"PAL VHS SP","NTSC VHS SP","NTSC Betamax","NTSC Beta Hi-Fi",
         "NTSC SuperBeta","NTSC SuperBeta Hi-Fi","SECAM VHS SP","MESECAM VHS SP","NTSC ED Beta",
-        "PAL S-VHS","NTSC S-VHS","PAL LaserDisc","NTSC LaserDisc","NTSC VHS Hi-Fi","PAL VHS Hi-Fi"};
+        "PAL S-VHS","NTSC S-VHS","PAL LaserDisc","NTSC LaserDisc","NTSC VHS Hi-Fi","PAL VHS Hi-Fi",
+        "PAL Video8","NTSC Video8","PAL Hi8","NTSC Hi8"};
+    _Static_assert(sizeof(names)/sizeof(names[0])==GUI_RF_PROFILE_COUNT,"one name per RF profile");
     return rf_profile_valid(profile) ? names[profile] : "Unknown RF profile";
 }
 
 bool gui_rf_profile_has_hifi(gui_rf_profile_t profile) {
     return profile==GUI_RF_PROFILE_NTSC_BETAMAX_HIFI ||
            profile==GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI || profile==GUI_RF_PROFILE_NTSC_ED_BETA ||
-           gui_rf_profile_is_audio_only(profile);
+           gui_rf_profile_is_audio_only(profile) || gui_rf_profile_is_8mm(profile);
 }
 
 typedef struct {
@@ -1689,7 +1743,8 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
     }
     /* Beta uses 180/0 degrees per line rather than VHS NTSC +/-90.
      * Infer the recorded track from measured burst cadence, never parity. */
-    double track_step = laserdisc ? 0.0 : d->p.beta_rotation ? (dot_sum<0.0 ? RF_PI : 0.0)
+    /* NTSC 8mm records 0/180 degrees per line, as Beta. */
+    double track_step = laserdisc ? 0.0 : d->p.beta_rotation || d->p.track_180 ? (dot_sum<0.0 ? RF_PI : 0.0)
         : d->format==GUI_RF_PAL ? (abs_dot>abs_cross ? -RF_PI*.5 : 0.0)
         : (cross_sum>=0.0 ? RF_PI*.5 : -RF_PI*.5);
     /* Track flywheel (as SECAM's line identification): a recording's heads
@@ -2599,7 +2654,8 @@ void gui_rf_decoder_reset_profile(gui_rf_decoder_t *d, gui_rf_profile_t profile)
     d->sync_luma_delay=d->luma_delay;
     d->sync_alpha=(float)exp(-2.0*RF_PI*500000.0/RF_VIDEO_RATE);
     d->sync_delay=d->sync_luma_delay+d->sync_alpha/(1.0-d->sync_alpha);
-    if ((d->format==GUI_RF_NTSC || profile==GUI_RF_PROFILE_PAL_SVHS) && gui_rf_deemph_coefficients(RF_VIDEO_RATE,
+    if ((d->format==GUI_RF_NTSC || profile==GUI_RF_PROFILE_PAL_SVHS || gui_rf_profile_is_8mm(profile)) &&
+        gui_rf_deemph_coefficients(RF_VIDEO_RATE,
             d->p.shelf_gain,d->p.shelf_mid,d->p.shelf_q,&d->luma_deemph.b0,&d->luma_deemph.b1,&d->luma_deemph.b2,
             &d->luma_deemph.a1,&d->luma_deemph.a2)) {
         d->use_shelf_deemph=true;

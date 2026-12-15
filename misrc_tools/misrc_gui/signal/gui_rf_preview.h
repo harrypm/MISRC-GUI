@@ -69,11 +69,24 @@ typedef enum {
     GUI_RF_PROFILE_NTSC_LASERDISC,
     GUI_RF_PROFILE_NTSC_VHS_HIFI,
     GUI_RF_PROFILE_PAL_VHS_HIFI,
+    /* 8mm video with its in-band AFM Hi-Fi (1.5 / 1.7 MHz). Appended so the
+     * persisted and network profile IDs above never move. */
+    GUI_RF_PROFILE_PAL_VIDEO8,
+    GUI_RF_PROFILE_NTSC_VIDEO8,
+    GUI_RF_PROFILE_PAL_HI8,
+    GUI_RF_PROFILE_NTSC_HI8,
     GUI_RF_PROFILE_COUNT
 } gui_rf_profile_t;
 
 static inline bool gui_rf_profile_is_audio_only(gui_rf_profile_t profile) {
     return profile == GUI_RF_PROFILE_NTSC_VHS_HIFI || profile == GUI_RF_PROFILE_PAL_VHS_HIFI;
+}
+static inline bool gui_rf_profile_is_hi8(gui_rf_profile_t profile) {
+    return profile == GUI_RF_PROFILE_PAL_HI8 || profile == GUI_RF_PROFILE_NTSC_HI8;
+}
+static inline bool gui_rf_profile_is_8mm(gui_rf_profile_t profile) {
+    return profile == GUI_RF_PROFILE_PAL_VIDEO8 || profile == GUI_RF_PROFILE_NTSC_VIDEO8 ||
+           gui_rf_profile_is_hi8(profile);
 }
 typedef struct gui_rf_decoder gui_rf_decoder_t;
 

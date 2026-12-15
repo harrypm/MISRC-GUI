@@ -1529,6 +1529,72 @@ static void test_vhs_hifi_iq(void) {
     test_vhs_hifi_iq_system(GUI_RF_PAL, 2400000u, 1600000u);
 }
 
+/* 8mm AFM inside 20 MSPS video RF (IEC 60843-1): main 1.5MHz +/-100kHz
+ * carries (L+R)/2, sub 1.7MHz +/-50kHz carries (L-R)/2, under a video FM
+ * carrier swept over the Video8 4.2-5.4MHz band at line rate. Without the
+ * sub carrier the recording is mono and both outputs carry the main. */
+static void test_8mm_afm_system(gui_rf_format_t format, bool stereo) {
+    gui_vhs_hifi_decoder_t *decoder = gui_vhs_hifi_create_8mm(format, GUI_RF_DECODE_RATE_HZ);
+    check(decoder != NULL, "8mm AFM decoder accepts the 20 MSPS video axis");
+    if (!decoder) return;
+    const double rate = GUI_RF_DECODE_RATE_HZ, line_hz = format == GUI_RF_PAL ? 15625.0 : 15734.265734;
+    const uint64_t first_sample = UINT64_C(0x100000017);
+    const size_t sample_count = GUI_RF_DECODE_RATE_HZ / 5 * 2; /* 0.4 s */
+    float block[TEST_HIFI_IQ_BLOCK];
+    double main_phase = 0, sub_phase = 0, video_phase = 0;
+    hifi_iq_capture_t audio = {.end_sample = first_sample, .monotonic = true};
+    for (size_t offset = 0; offset < sample_count;) {
+        size_t count = sample_count - offset;
+        if (count > TEST_HIFI_IQ_BLOCK) count = TEST_HIFI_IQ_BLOCK;
+        for (size_t i = 0; i < count; ++i) {
+            double t = (double)(offset + i) / rate;
+            double left = 0.8 * sin(2.0 * TEST_HIFI_PI * hifi_iq_tones[0] * t);
+            double right = stereo ? 0.8 * sin(2.0 * TEST_HIFI_PI * hifi_iq_tones[1] * t) : left;
+            double frac = fmod(t * line_hz, 1.0);
+            double video_hz = 4200000.0 + 1200000.0 * (frac < 0.5 ? 2.0 * frac : 2.0 - 2.0 * frac);
+            main_phase = fmod(main_phase + 2.0 * TEST_HIFI_PI * (1500000.0 + 100000.0 * (left + right) / 2) / rate,
+                              2.0 * TEST_HIFI_PI);
+            sub_phase = fmod(sub_phase + 2.0 * TEST_HIFI_PI * (1700000.0 + 50000.0 * (left - right) / 2) / rate,
+                             2.0 * TEST_HIFI_PI);
+            video_phase = fmod(video_phase + 2.0 * TEST_HIFI_PI * video_hz / rate, 2.0 * TEST_HIFI_PI);
+            block[i] = (float)(0.5 * cos(video_phase) + 0.12 * cos(main_phase) +
+                               (stereo ? 0.06 * cos(sub_phase) : 0.0));
+        }
+        audio.block_end = first_sample + offset + count;
+        gui_vhs_hifi_process(decoder, block, count, first_sample + offset, capture_hifi_iq, &audio);
+        offset += count;
+    }
+    const size_t expected = GUI_BETA_HIFI_AUDIO_RATE_HZ / 5 * 2;
+    check(audio.locked && audio.monotonic && audio.end_sample == first_sample + sample_count,
+          "8mm AFM locks under the video FM carrier on the 20 MSPS axis");
+    check(audio.frames == expected, "8mm AFM yields 48 kHz from 20 MSPS");
+    const double minimum_power = (double)expected * expected * 1e-6;
+    if (stereo) {
+        for (unsigned channel = 0; channel < 2; ++channel) {
+            double own = hifi_iq_tone_power(&audio, channel, channel);
+            double other = hifi_iq_tone_power(&audio, channel, 1 - channel);
+            if (!(own > minimum_power && own > 20.0 * other))
+                fprintf(stderr, "8mm %s ch%u own %.3g other %.3g min %.3g\n",
+                        format == GUI_RF_PAL ? "PAL" : "NTSC", channel, own, other, minimum_power);
+            check(own > minimum_power && own > 20.0 * other,
+                  "8mm AFM main/sub matrix separates left and right");
+        }
+    } else {
+        double left = hifi_iq_tone_power(&audio, 0, 0), right = hifi_iq_tone_power(&audio, 1, 0);
+        check(left > minimum_power && fabs(left - right) < 0.05 * left,
+              "8mm AFM without a sub carrier is mono on both channels");
+    }
+    check(!gui_vhs_hifi_create_8mm(format, 8000000u) && !gui_vhs_hifi_create_8mm((gui_rf_format_t)2, 20000000u),
+          "8mm AFM rejects unsupported rates and systems");
+    gui_vhs_hifi_destroy(decoder);
+}
+
+static void test_8mm_afm(void) {
+    test_8mm_afm_system(GUI_RF_PAL, true);
+    test_8mm_afm_system(GUI_RF_NTSC, true);
+    test_8mm_afm_system(GUI_RF_NTSC, false);
+}
+
 static void capture_worker_hifi_iq(void *context, const float *pcm, size_t frames,
                                    uint64_t end_sample) {
     capture_hifi_iq(context, pcm, frames, end_sample, NULL);
@@ -1651,6 +1717,11 @@ int main(int argc, char **argv) {
         if (!failures) puts("PAL/NTSC VHS Hi-Fi complex I/Q tests passed");
         return failures ? 1 : 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--8mm-afm-only") == 0) {
+        test_8mm_afm();
+        if (!failures) puts("PAL/NTSC 8mm AFM tests passed");
+        return failures ? 1 : 0;
+    }
     atomic_init(&hold_process, false);
     atomic_init(&process_entered, false);
     atomic_init(&process_calls, 0);
@@ -1680,6 +1751,7 @@ int main(int argc, char **argv) {
     test_parallel_budget();
     test_vhs_hifi_audio_only();
     test_vhs_hifi_iq();
+    test_8mm_afm();
     test_vhs_hifi_iq_worker();
     test_superbeta_optional_audio();
     test_wideband_frontend();

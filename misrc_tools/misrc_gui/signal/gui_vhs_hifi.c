@@ -5,6 +5,13 @@
  * defaults follow the vhs-decode / vhs-decode-dotnet VHS Hi-Fi post path.
  * This is a causal approximation for monitoring. No whole-file gain
  * normalization, spectral noise reduction or video head timing is used.
+ *
+ * 8mm (Video8 / Hi8) AFM shares this path: IEC 60843-1 1.5MHz main
+ * (+/-100kHz) and 1.7MHz sub (+/-50kHz) carriers inside the video RF,
+ * the main/sub stereo matrix, 75/27us de-emphasis, 75/19us NR emphasis and
+ * the 3/15/40ms attack/hold/release expander, as vhs-decode's hifi
+ * constants.py / PostProcessor.expander_8mm_worker. The carriers are only
+ * 200kHz apart, so their band filters are narrower and longer than VHS's.
  */
 #include "gui_vhs_hifi.h"
 
@@ -19,11 +26,10 @@ enum {
     VHS_IQ_RATE = 500000,
     VHS_RF_HALF = 23,
     VHS_RF_RING = 64,
-    VHS_IQ_HALF = 75,
-    VHS_IQ_MAX_HALF = 123,
+    VHS_IQ_MAX_HALF = 200,
     VHS_IQ_FILTER_HZ = 170000,
     VHS_IQ_EDGE_GUARD_HZ = 20000,
-    VHS_IQ_RING = 256,
+    VHS_IQ_RING = 512, /* >= 2 * VHS_IQ_MAX_HALF + 1 */
     VHS_REPAIR_RING = 128,
     VHS_REPAIR_MAX = 56,
     VHS_AUDIO_HALF = 160,
@@ -36,27 +42,71 @@ enum {
 typedef struct { float b0, b1, a1; } vhs_shelf_t;
 
 typedef struct {
-    double carrier_hz[2];
+    double carrier_hz[2], deviation_hz[2];
+    double filter_hz[2], valid_hz[2]; /* band half-width; demod validity */
+    double lock_power_ratio;          /* carrier / whole-RF power for lock */
+    double iq_beta;                   /* Kaiser beta of the band filters */
+    unsigned iq_half_5m;              /* band filter half length at 5 MSPS */
+    /* Shelves as (zero, pole) time constants. */
+    double deemph_zero, deemph_pole, weight_zero, weight_pole, nr_zero, nr_pole;
+    double attack_s, hold_s, release_s;
+    bool mid_side;   /* 8mm: L = main + sub, R = main - sub */
+    bool weight_raw; /* 8mm: the expander detects before de-emphasis */
     const char *searching, *left_locked, *right_locked, *stereo_locked;
 } vhs_hifi_profile_t;
+
+#define VHS_HIFI_VHS_DSP \
+    .deviation_hz = {150000, 150000}, .filter_hz = {170000, 170000}, \
+    .valid_hz = {175000, 175000}, .lock_power_ratio = 0.004, .iq_beta = 6.4, \
+    .iq_half_5m = 75, .deemph_zero = 20e-6, .deemph_pole = 56e-6, \
+    .weight_zero = 240e-6, .weight_pole = 24e-6, .nr_zero = 56e-6, .nr_pole = 240e-6, \
+    .attack_s = 6.5e-3, .hold_s = 0, .release_s = 70e-3
+/* 8mm: main filter passes +/-100kHz deviation plus audio sidebands; the
+ * sub filter its +/-50kHz. In-video AFM is a small part of the whole RF
+ * power, so its lock threshold is lower; the envelope test still rejects
+ * filtered video noise. */
+#define VHS_HIFI_8MM_DSP \
+    .carrier_hz = {1500000, 1700000}, .deviation_hz = {100000, 50000}, \
+    .filter_hz = {125000, 70000}, .valid_hz = {150000, 90000}, \
+    .lock_power_ratio = 0.0005, .iq_beta = 5.0, .iq_half_5m = 100, \
+    .deemph_zero = 27e-6, .deemph_pole = 75e-6, \
+    .weight_zero = 75e-6, .weight_pole = 27e-6, .nr_zero = 19e-6, .nr_pole = 75e-6, \
+    .attack_s = 3e-3, .hold_s = 15e-3, .release_s = 40e-3, \
+    .mid_side = true, .weight_raw = true
+enum { VHS_HIFI_8MM_PAL = 2, VHS_HIFI_8MM_NTSC = 3 };
 
 /* JVC VTG82063 §7.3.1 specifies the same deviation and emphasis for
  * these systems. Discontinuity repair follows the RF phase, independent
  * of the field cadence. */
 static const vhs_hifi_profile_t vhs_hifi_profiles[] = {
     [GUI_RF_PAL] = {
-        {1400000, 1800000},
-        "Searching for PAL VHS Hi-Fi carriers; muted",
-        "PAL VHS Hi-Fi left carrier locked",
-        "PAL VHS Hi-Fi right carrier locked",
-        "PAL VHS Hi-Fi stereo locked"
+        .carrier_hz = {1400000, 1800000}, VHS_HIFI_VHS_DSP,
+        .searching = "Searching for PAL VHS Hi-Fi carriers; muted",
+        .left_locked = "PAL VHS Hi-Fi left carrier locked",
+        .right_locked = "PAL VHS Hi-Fi right carrier locked",
+        .stereo_locked = "PAL VHS Hi-Fi stereo locked"
     },
     [GUI_RF_NTSC] = {
-        {1300000, 1700000},
-        "Searching for NTSC VHS Hi-Fi carriers; muted",
-        "NTSC VHS Hi-Fi left carrier locked",
-        "NTSC VHS Hi-Fi right carrier locked",
-        "NTSC VHS Hi-Fi stereo locked"
+        .carrier_hz = {1300000, 1700000}, VHS_HIFI_VHS_DSP,
+        .searching = "Searching for NTSC VHS Hi-Fi carriers; muted",
+        .left_locked = "NTSC VHS Hi-Fi left carrier locked",
+        .right_locked = "NTSC VHS Hi-Fi right carrier locked",
+        .stereo_locked = "NTSC VHS Hi-Fi stereo locked"
+    },
+    /* 8mm and Hi8 record the same AFM. */
+    [VHS_HIFI_8MM_PAL] = {
+        VHS_HIFI_8MM_DSP,
+        .searching = "Searching for PAL 8mm AFM carriers; muted",
+        .left_locked = "PAL 8mm AFM main carrier locked (mono)",
+        .right_locked = "PAL 8mm AFM sub carrier only",
+        .stereo_locked = "PAL 8mm AFM stereo locked"
+    },
+    [VHS_HIFI_8MM_NTSC] = {
+        VHS_HIFI_8MM_DSP,
+        .searching = "Searching for NTSC 8mm AFM carriers; muted",
+        .left_locked = "NTSC 8mm AFM main carrier locked (mono)",
+        .right_locked = "NTSC 8mm AFM sub carrier only",
+        .stereo_locked = "NTSC 8mm AFM stereo locked"
     }
 };
 
@@ -73,6 +123,7 @@ typedef struct {
 
     float audio[VHS_AUDIO_RING * 2];
     float deemphasis, weighting, nr_shelf, envelope, fade;
+    unsigned hold;
 } vhs_hifi_channel_t;
 
 /* Coefficients are independent of stream position and survive seeks. */
@@ -84,9 +135,11 @@ struct gui_vhs_hifi_decoder {
     float rf_taps[VHS_RF_HALF + 1];
     float iq_i[2][VHS_IQ_MAX_HALF + 1], iq_q[2][VHS_IQ_MAX_HALF + 1];
     float center_i[2], center_q[2], demod_hz_per_rad;
+    float valid_hz[2], demod_scale[2];
     float audio_taps[VHS_AUDIO_MAX_PHASES][VHS_AUDIO_TAPS];
     vhs_shelf_t deemphasis, weighting, nr_shelf;
     float attack, release, dc_step;
+    unsigned hold_samples;
 
     struct {
         gui_beta_hifi_status_t status;
@@ -158,25 +211,29 @@ bool gui_vhs_hifi_iq_supported(gui_rf_format_t format, uint32_t iq_rate_hz,
            gui_vhs_hifi_iq_band_fits_passband(format, iq_rate_hz, center_hz, iq_rate_hz / 2.0);
 }
 
-static gui_vhs_hifi_decoder_t *vhs_create(gui_rf_format_t format, uint32_t rf_rate_hz,
+static gui_vhs_hifi_decoder_t *vhs_create(const vhs_hifi_profile_t *profile, uint32_t rf_rate_hz,
                                          uint64_t iq_center_hz) {
     gui_vhs_hifi_decoder_t *decoder = malloc(sizeof(*decoder));
     if (!decoder) return NULL;
-    decoder->profile = &vhs_hifi_profiles[format];
+    decoder->profile = profile;
     /* The real RF path uses absolute carrier frequencies (zero center). */
     decoder->complex_input = iq_center_hz != 0;
 
     /* Use the 5 MSPS front end for 20 and 10 MSPS. At 8/8.192 MSPS
      * filter the carriers at the input rate to avoid folding nearby RF
      * into the upper Hi-Fi sideband with a preliminary 2:1 decimation. */
-    unsigned rf_factor = rf_rate_hz == GUI_RF_DECODE_RATE_HZ ? 4 :
-                         rf_rate_hz == 10000000u ? 2 : 1;
+    /* 8mm AFM shares the video RF: its luma lower sidebands at 3.3-3.5MHz
+     * would fold onto the carriers through the 20 -> 5 MSPS filter's
+     * transition band. Its 20 -> 10 MSPS half-band folds only 8.3MHz+. */
+    unsigned rf_factor = rf_rate_hz == GUI_RF_DECODE_RATE_HZ ? (profile->mid_side ? 2 : 4) :
+                         rf_rate_hz == 10000000u && !profile->mid_side ? 2 : 1;
     decoder->rf_decimation = rf_factor;
     unsigned iq_input_rate = rf_rate_hz / rf_factor;
     decoder->iq_decimation = decoder->complex_input ? vhs_sdr_decimation(iq_input_rate) :
                                                        iq_input_rate / VHS_IQ_RATE;
     unsigned iq_rate = iq_input_rate / decoder->iq_decimation;
-    decoder->iq_half = (VHS_IQ_HALF * iq_input_rate + VHS_RF_RATE / 2) / VHS_RF_RATE;
+    decoder->iq_half = (int)((profile->iq_half_5m * (uint64_t)iq_input_rate + VHS_RF_RATE / 2) / VHS_RF_RATE);
+    if (decoder->iq_half > VHS_IQ_MAX_HALF) decoder->iq_half = VHS_IQ_MAX_HALF;
     decoder->lock_window = iq_rate / 100;
     decoder->demod_hz_per_rad = (float)(iq_rate / (2 * VHS_HIFI_PI));
 
@@ -191,8 +248,11 @@ static gui_vhs_hifi_decoder_t *vhs_create(gui_rf_format_t format, uint32_t rf_ra
         double rotation = 2 * VHS_HIFI_PI * frequency / iq_rate;
         decoder->center_i[c] = (float)cos(rotation);
         decoder->center_q[c] = (float)sin(rotation);
+        decoder->valid_hz[c] = (float)profile->valid_hz[c];
+        decoder->demod_scale[c] = (float)(1.0 / profile->deviation_hz[c]);
         for (int k = 0; k <= decoder->iq_half; ++k) {
-            double tap = vhs_lowpass(k, decoder->iq_half, (double)VHS_IQ_FILTER_HZ / iq_input_rate, 6.4);
+            double tap = vhs_lowpass(k, decoder->iq_half, profile->filter_hz[c] / iq_input_rate,
+                                     profile->iq_beta);
             double angle = 2 * VHS_HIFI_PI * frequency * k / iq_input_rate;
             decoder->iq_i[c][k] = (float)(tap * cos(angle));
             decoder->iq_q[c][k] = (float)(tap * sin(angle));
@@ -216,11 +276,12 @@ static gui_vhs_hifi_decoder_t *vhs_create(gui_rf_format_t format, uint32_t rf_ra
         for (unsigned i = 0; i < VHS_AUDIO_TAPS; ++i) taps[i] /= (float)gain;
     }
 
-    decoder->deemphasis = vhs_shelf(20e-6, 56e-6);
-    decoder->weighting = vhs_shelf(240e-6, 24e-6);
-    decoder->nr_shelf = vhs_shelf(56e-6, 240e-6);
-    decoder->attack = (float)(1 - exp(-1 / (6.5e-3 * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
-    decoder->release = (float)(1 - exp(-1 / (70e-3 * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
+    decoder->deemphasis = vhs_shelf(profile->deemph_zero, profile->deemph_pole);
+    decoder->weighting = vhs_shelf(profile->weight_zero, profile->weight_pole);
+    decoder->nr_shelf = vhs_shelf(profile->nr_zero, profile->nr_pole);
+    decoder->attack = (float)(1 - exp(-1 / (profile->attack_s * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
+    decoder->release = (float)(1 - exp(-1 / (profile->release_s * GUI_BETA_HIFI_AUDIO_RATE_HZ)));
+    decoder->hold_samples = (unsigned)(profile->hold_s * GUI_BETA_HIFI_AUDIO_RATE_HZ + 0.5);
     decoder->dc_step = (float)(1 - exp(-2 * VHS_HIFI_PI * 12 / iq_rate));
     memset(&decoder->stream, 0, sizeof(decoder->stream));
     gui_vhs_hifi_reset(decoder);
@@ -232,13 +293,20 @@ gui_vhs_hifi_decoder_t *gui_vhs_hifi_create(gui_rf_format_t format, uint32_t rf_
     if (rf_rate_hz != GUI_RF_DECODE_RATE_HZ && rf_rate_hz != VHS_RF_RATE &&
         !gui_vhs_hifi_is_native_low_rate(rf_rate_hz))
         return NULL;
-    return vhs_create(format, rf_rate_hz, 0);
+    return vhs_create(&vhs_hifi_profiles[format], rf_rate_hz, 0);
+}
+
+gui_vhs_hifi_decoder_t *gui_vhs_hifi_create_8mm(gui_rf_format_t format, uint32_t rf_rate_hz) {
+    if (format != GUI_RF_PAL && format != GUI_RF_NTSC) return NULL;
+    if (rf_rate_hz != GUI_RF_DECODE_RATE_HZ && rf_rate_hz != 10000000u) return NULL;
+    return vhs_create(&vhs_hifi_profiles[format == GUI_RF_PAL ? VHS_HIFI_8MM_PAL : VHS_HIFI_8MM_NTSC],
+                      rf_rate_hz, 0);
 }
 
 gui_vhs_hifi_decoder_t *gui_vhs_hifi_create_iq(gui_rf_format_t format, uint32_t iq_rate_hz,
                                              uint64_t center_hz) {
     if (!gui_vhs_hifi_iq_supported(format, iq_rate_hz, center_hz)) return NULL;
-    return vhs_create(format, iq_rate_hz, center_hz);
+    return vhs_create(&vhs_hifi_profiles[format], iq_rate_hz, center_hz);
 }
 
 void gui_vhs_hifi_destroy(gui_vhs_hifi_decoder_t *decoder) {
@@ -263,7 +331,7 @@ static void vhs_update_lock(gui_vhs_hifi_decoder_t *decoder) {
         double variance = channel->squared_power_sum / window - power * power;
         /* An FM carrier has a steady envelope even when its phase is
          * changing. Power alone would lock to filtered broadband noise. */
-        bool good = power > 1e-10 && power > 0.004 * rf_power &&
+        bool good = power > 1e-10 && power > decoder->profile->lock_power_ratio * rf_power &&
             variance < 0.75 * power * power && fabs(mean) < 45000 &&
             channel->valid > 0.85 * window && channel->rough < window / 8;
         if (good) {
@@ -330,7 +398,7 @@ static float vhs_demod(gui_vhs_hifi_decoder_t *decoder, unsigned c, float re, fl
         float real = dot * decoder->center_i[c] + cross * decoder->center_q[c];
         float imag = cross * decoder->center_i[c] - dot * decoder->center_q[c];
         hz = atan2f(imag, real) * decoder->demod_hz_per_rad;
-        valid = fabsf(hz) <= 175000;
+        valid = fabsf(hz) <= decoder->valid_hz[c];
     }
     channel->previous_i = re;
     channel->previous_q = im;
@@ -352,22 +420,48 @@ static float vhs_demod(gui_vhs_hifi_decoder_t *decoder, unsigned c, float re, fl
     }
     if (valid) channel->dc += decoder->dc_step * (hz - channel->dc);
     return vhs_repair(channel, decoder->stream.repair_pos, hz, valid,
-                      &decoder->stream.status) * (1.0f / 150000.0f);
+                      &decoder->stream.status) * decoder->demod_scale[c];
 }
 
 static float vhs_condition(gui_vhs_hifi_decoder_t *decoder, unsigned c, float sample) {
     vhs_hifi_channel_t *channel = &decoder->stream.channel[c];
     float de = vhs_filter(decoder->deemphasis, &channel->deemphasis, sample);
-    float side = fabsf(vhs_filter(decoder->weighting, &channel->weighting, de));
-    float step = side > channel->envelope ? decoder->attack : decoder->release;
+    float side = fabsf(vhs_filter(decoder->weighting, &channel->weighting,
+                                  decoder->profile->weight_raw ? sample : de));
+    float step;
+    if (side > channel->envelope) {
+        step = decoder->attack;
+        channel->hold = 0;
+    } else if (channel->hold < decoder->hold_samples) {
+        ++channel->hold; /* 8mm holds the gain before releasing */
+        step = 0;
+    } else {
+        step = decoder->release;
+    }
     channel->envelope += step * (side - channel->envelope);
     /* 2:1 logarithmic expansion gives a linear multiplier of the peak
      * envelope. Reference level corresponds to operating FM deviation. */
     float gain = fminf(3.0f * channel->envelope, 2.0f);
     float audio = vhs_filter(decoder->nr_shelf, &channel->nr_shelf, de) * gain;
+    /* Mid/side input was gated per carrier before the matrix. */
+    if (decoder->profile->mid_side) return fminf(1.0f, fmaxf(-1.0f, audio));
     if (!channel->locked) audio = 0;
     channel->fade += 0.012f * ((channel->locked ? 1.0f : 0.0f) - channel->fade);
     return fminf(1.0f, fmaxf(-1.0f, audio * channel->fade));
+}
+
+/* Gate each carrier on its own lock, then L = main + sub, R = main - sub
+ * (each carrier normalized to its deviation). Without a sub carrier the
+ * recording is mono: L = R = main. */
+static void vhs_mid_side(gui_vhs_hifi_decoder_t *decoder, float carrier[2]) {
+    for (unsigned c = 0; c < 2; ++c) {
+        vhs_hifi_channel_t *channel = &decoder->stream.channel[c];
+        channel->fade += 0.012f * ((channel->locked ? 1.0f : 0.0f) - channel->fade);
+        carrier[c] = channel->locked ? carrier[c] * channel->fade : 0;
+    }
+    float main = carrier[0], sub = carrier[1];
+    carrier[0] = main + sub;
+    carrier[1] = main - sub;
 }
 
 static void vhs_emit(gui_vhs_hifi_decoder_t *decoder, uint64_t sample,
@@ -414,12 +508,16 @@ static void vhs_iq_step(gui_vhs_hifi_decoder_t *decoder, uint64_t end_sample,
     const float *taps = decoder->audio_taps[decoder->stream.audio_phase];
     unsigned start = pos + VHS_AUDIO_RING - VHS_AUDIO_TAPS + 1;
     unsigned pcm_pos = 2 * decoder->stream.pcm_count;
+    float carrier[2];
     for (unsigned c = 0; c < 2; ++c) {
         const float *history = decoder->stream.channel[c].audio + start;
         float sample = 0;
-        for (unsigned i = 0; i < VHS_AUDIO_TAPS; ++i) sample += history[i] * taps[i];
-        decoder->stream.pcm[pcm_pos + c] = vhs_condition(decoder, c, sample);
+        for (unsigned t = 0; t < VHS_AUDIO_TAPS; ++t) sample += history[t] * taps[t];
+        carrier[c] = sample;
     }
+    if (decoder->profile->mid_side) vhs_mid_side(decoder, carrier);
+    for (unsigned c = 0; c < 2; ++c)
+        decoder->stream.pcm[pcm_pos + c] = vhs_condition(decoder, c, carrier[c]);
     ++decoder->stream.status.pcm_frames;
     if (++decoder->stream.pcm_count == VHS_PCM_BATCH) vhs_emit(decoder, end_sample, callback, context);
 }

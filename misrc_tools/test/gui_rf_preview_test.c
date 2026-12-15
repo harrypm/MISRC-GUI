@@ -1733,7 +1733,9 @@ static void run_superbeta_contracts(void) {
     for(int profile=GUI_RF_PROFILE_PAL_VHS;profile<GUI_RF_PROFILE_COUNT;++profile) {
         bool expected=profile==GUI_RF_PROFILE_NTSC_BETAMAX_HIFI ||
                       profile==GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI || profile==GUI_RF_PROFILE_NTSC_ED_BETA ||
-                      profile==GUI_RF_PROFILE_NTSC_VHS_HIFI || profile==GUI_RF_PROFILE_PAL_VHS_HIFI;
+                      profile==GUI_RF_PROFILE_NTSC_VHS_HIFI || profile==GUI_RF_PROFILE_PAL_VHS_HIFI ||
+                      profile==GUI_RF_PROFILE_PAL_VIDEO8 || profile==GUI_RF_PROFILE_NTSC_VIDEO8 ||
+                      profile==GUI_RF_PROFILE_PAL_HI8 || profile==GUI_RF_PROFILE_NTSC_HI8;
         assert(gui_rf_profile_has_hifi((gui_rf_profile_t)profile)==expected);
     }
     assert(gui_rf_profile_format(GUI_RF_PROFILE_NTSC_SUPERBETA)==GUI_RF_NTSC);
@@ -2457,7 +2459,9 @@ static void run_svhs_contracts(void) {
     _Static_assert(GUI_RF_PROFILE_NTSC_ED_BETA==8 && GUI_RF_PROFILE_PAL_SVHS==9 &&
         GUI_RF_PROFILE_NTSC_SVHS==10 && GUI_RF_PROFILE_PAL_LASERDISC==11 &&
         GUI_RF_PROFILE_NTSC_LASERDISC==12 && GUI_RF_PROFILE_NTSC_VHS_HIFI==13 &&
-        GUI_RF_PROFILE_PAL_VHS_HIFI==14 && GUI_RF_PROFILE_COUNT==15,
+        GUI_RF_PROFILE_PAL_VHS_HIFI==14 && GUI_RF_PROFILE_PAL_VIDEO8==15 &&
+        GUI_RF_PROFILE_NTSC_VIDEO8==16 && GUI_RF_PROFILE_PAL_HI8==17 &&
+        GUI_RF_PROFILE_NTSC_HI8==18 && GUI_RF_PROFILE_COUNT==19,
         "RF profiles append without changing existing persisted profile IDs");
     const gui_rf_profile_t profiles[]={GUI_RF_PROFILE_PAL_SVHS,GUI_RF_PROFILE_NTSC_SVHS};
     const size_t capacity=(size_t)GUI_RF_FRAME_MAX_WIDTH*GUI_RF_FRAME_MAX_HEIGHT*4u;

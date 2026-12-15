@@ -1330,6 +1330,13 @@ size_t gui_testgen_rf_frame(gui_testgen_system_t system, gui_testgen_format_t fo
     const double hz_ire   = rfp->hz_ire;
     const double carrier  = rfp->cc_hz;
     const double fm_amp = 0.72;
+    /* Upper FM limit for pre-emphasis overshoot. Hi8 white is 7.7 MHz (75%
+     * bars ~7.3 MHz), above the 6.8 MHz VHS-band ceiling that otherwise
+     * flattened its bright bars; it keeps 9.5 MHz, under the 20 MSPS
+     * Nyquist. Every other format keeps its original ceiling. */
+    const double fm_max_hz = secam ? 6500000.0
+        : format == GUI_TESTGEN_FORMAT_HI8 ? fmin(9500000.0, 0.475 * (double)sample_rate)
+        : 6800000.0;
     const double cu_amp = 0.20;   /* PAL/NTSC color-under amplitude */
     const double se_amp = 0.15;   /* SECAM/MESECAM chroma FM amplitude */
 
@@ -1461,9 +1468,7 @@ size_t gui_testgen_rf_frame(gui_testgen_system_t system, gui_testgen_format_t fo
             prev_pre = pre;
             double fm_hz = blank_hz + pre;
             if (fm_hz < 2400000.0) fm_hz = 2400000.0;
-            if (fm_hz > (secam ? 6500000.0 : 6800000.0)) {
-                fm_hz = secam ? 6500000.0 : 6800000.0;
-            }
+            if (fm_hz > fm_max_hz) fm_hz = fm_max_hz;
             fm_phase += 2.0 * M_PI * fm_hz * dt;
             if (fm_phase > 2.0 * M_PI) fm_phase = fmod(fm_phase, 2.0 * M_PI);
             double rf = fm_amp * cos(fm_phase);

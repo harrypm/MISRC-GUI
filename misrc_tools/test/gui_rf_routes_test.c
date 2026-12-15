@@ -134,7 +134,11 @@ static void test_rf_overlay_scale(void) {
             render_vhs_decoder_overlay(&panel,&route_app,bounds);
             unsigned expected=OVERLAY_LD_FORMAT|OVERLAY_LD_AUDIO|OVERLAY_RF_DECODER|OVERLAY_NTSC_SYSTEM|OVERLAY_FIELD_VIEW|
                 (menu==0 ? OVERLAY_LD_OPTION : OVERLAY_OSD_OPTION);
-            assert(!overlay_draw.awaiting_label && overlay_draw.labels==11);   /* +View (Frame / Split / Field) */
+            /* 8 controls (+View: Frame / Split / Field) and the open menu's
+             * options: the Format families (VHS, Betamax, LaserDisc, 8mm) or
+             * the three OSD choices. */
+            assert(!overlay_draw.awaiting_label &&
+                   overlay_draw.labels==8u+(menu==0 ? (unsigned)GUI_RF_FAMILY_COUNT : 3u));
             assert(overlay_draw.seen==expected);
             assert(d->overlay.tape_rect.y < d->overlay.format_rect.y &&
                    d->overlay.format_rect.y < d->overlay.ld_audio_rect.y);
@@ -178,10 +182,12 @@ static void test_rf_overlay_short_panes(void) {
     vhs_fm_decoder_t *decoder = &panel.vhs_fm.decoder;
     assert(gui_vhs_fm_init(decoder));
     const float heights[] = {150, 96};
-    for (int mode = 0; mode < 3; ++mode) {
-        decoder->overlay.selected_tape = mode == 2 ? GUI_RF_FAMILY_LASERDISC : GUI_RF_FAMILY_VHS;
+    for (int mode = 0; mode < 4; ++mode) {
+        decoder->overlay.selected_tape = mode == 2 ? GUI_RF_FAMILY_LASERDISC
+            : mode == 3 ? GUI_RF_FAMILY_8MM : GUI_RF_FAMILY_VHS;
         gui_vhs_fm_set_format(decoder, 1);
         gui_vhs_fm_set_vhs_preset(decoder, mode == 1 ? GUI_VHS_PRESET_HIFI : GUI_VHS_PRESET_SVHS);
+        gui_vhs_fm_set_8mm_preset(decoder, GUI_8MM_PRESET_HI8);
         for (size_t h = 0; h < sizeof(heights) / sizeof(heights[0]); ++h) {
             Rectangle bounds = {48, 12, 260, heights[h]};
             for (int menu = 0; menu < 2; ++menu) {
@@ -195,12 +201,17 @@ static void test_rf_overlay_short_panes(void) {
                 Rectangle osd = decoder->overlay.stats_btn_rect;
                 Vector2 osd_center = {osd.x + osd.width / 2, osd.y + osd.height / 2};
                 assert(decoder->overlay.is_visible && CheckCollisionPointRec(osd_center, bounds));
-                if (mode != 2) {
+                if (mode == 3) {
+                    assert(decoder->overlay.mm8_preset_rect.width > 0 &&
+                           decoder->overlay.mm8_preset_rect.y < decoder->overlay.format_rect.y);
+                } else if (mode != 2) {
                     assert(decoder->overlay.vhs_preset_rect.y < decoder->overlay.format_rect.y);
                 } else {
                     assert(decoder->overlay.format_rect.y < decoder->overlay.ld_audio_rect.y);
                 }
-                assert(!overlay_draw.awaiting_label && overlay_draw.labels == (mode == 1 ? 9 : 11));   /* picture modes: +View */
+                /* picture modes: +View; the open Format menu lists 4 families */
+                assert(!overlay_draw.awaiting_label &&
+                       overlay_draw.labels == (mode == 1 ? 9 : 11) + (menu == 1 ? 1 : 0));
                 assert(overlay_draw.seen & (menu == 0 ? OVERLAY_OSD_OPTION : OVERLAY_LD_OPTION));
             }
         }
@@ -215,12 +226,14 @@ gui_rf_preview_worker_t *gui_rf_preview_worker_create(gui_rf_format_t format) {
 }
 bool gui_rf_profile_has_hifi(gui_rf_profile_t profile) {
     return profile==GUI_RF_PROFILE_NTSC_BETAMAX_HIFI || profile==GUI_RF_PROFILE_NTSC_SUPERBETA_HIFI ||
-        profile==GUI_RF_PROFILE_NTSC_ED_BETA || gui_rf_profile_is_audio_only(profile);
+        profile==GUI_RF_PROFILE_NTSC_ED_BETA || gui_rf_profile_is_audio_only(profile) ||
+        gui_rf_profile_is_8mm(profile);
 }
 gui_rf_format_t gui_rf_profile_format(gui_rf_profile_t p) {
     return p==GUI_RF_PROFILE_PAL_VHS || p==GUI_RF_PROFILE_SECAM_VHS ||
         p==GUI_RF_PROFILE_MESECAM_VHS || p==GUI_RF_PROFILE_PAL_SVHS ||
-        p==GUI_RF_PROFILE_PAL_LASERDISC || p==GUI_RF_PROFILE_PAL_VHS_HIFI ? GUI_RF_PAL : GUI_RF_NTSC;
+        p==GUI_RF_PROFILE_PAL_LASERDISC || p==GUI_RF_PROFILE_PAL_VHS_HIFI ||
+        p==GUI_RF_PROFILE_PAL_VIDEO8 || p==GUI_RF_PROFILE_PAL_HI8 ? GUI_RF_PAL : GUI_RF_NTSC;
 }
 gui_rf_preview_worker_t *gui_rf_preview_worker_create_profile(gui_rf_profile_t profile) {
     gui_rf_preview_worker_t *worker=gui_rf_preview_worker_create(gui_rf_profile_format(profile));
@@ -390,6 +403,8 @@ void gui_rf_preview_worker_set_paused(gui_rf_preview_worker_t *worker,bool pause
     atomic_store(&((route_worker_t*)worker)->paused,paused);
 }
 void gui_rf_preview_worker_reset(gui_rf_preview_worker_t *worker) { assert(worker); atomic_fetch_add(&resets,1); }
+/* Panel restore applies a saved Frame mode; the route tests bind no frames. */
+void gui_rf_preview_worker_set_frame_mode(gui_rf_preview_worker_t *worker, bool full_frame) { (void)worker; (void)full_frame; }
 bool gui_vhs_fm_bind_worker(vhs_fm_decoder_t *decoder,gui_rf_preview_worker_t *worker) {
     atomic_fetch_add(&binds,1); decoder->worker=worker; return true;
 }
@@ -459,7 +474,9 @@ static void test_secam_vhs_routes(bool mesecam,gui_rf_profile_t profile,
         GUI_RF_PROFILE_NTSC_ED_BETA==8 && GUI_RF_PROFILE_PAL_SVHS==9 &&
         GUI_RF_PROFILE_NTSC_SVHS==10 && GUI_RF_PROFILE_PAL_LASERDISC==11 &&
         GUI_RF_PROFILE_NTSC_LASERDISC==12 && GUI_RF_PROFILE_NTSC_VHS_HIFI==13 &&
-        GUI_RF_PROFILE_PAL_VHS_HIFI==14 && GUI_RF_PROFILE_COUNT==15,
+        GUI_RF_PROFILE_PAL_VHS_HIFI==14 && GUI_RF_PROFILE_PAL_VIDEO8==15 &&
+        GUI_RF_PROFILE_NTSC_VIDEO8==16 && GUI_RF_PROFILE_PAL_HI8==17 &&
+        GUI_RF_PROFILE_NTSC_HI8==18 && GUI_RF_PROFILE_COUNT==19,
         "append RF profiles without renumbering existing IDs");
     video_panel_state_t left={0},right={0};
     assert(gui_vhs_fm_init(&left.vhs_fm.decoder));
@@ -867,8 +884,8 @@ static void test_laserdisc_routes(void) {
     ld_dts_available = true;
 
     _Static_assert(GUI_RF_FAMILY_VHS==0 && GUI_RF_FAMILY_BETAMAX==1 &&
-        GUI_RF_FAMILY_LASERDISC==2 && GUI_RF_FAMILY_COUNT==3,
-        "append LaserDisc to the existing Format choices");
+        GUI_RF_FAMILY_LASERDISC==2 && GUI_RF_FAMILY_8MM==3 && GUI_RF_FAMILY_COUNT==4,
+        "append LaserDisc and 8mm to the existing Format choices");
     video_panel_state_t left={0},right={0};
     vhs_fm_decoder_t *a=&left.vhs_fm.decoder,*b=&right.vhs_fm.decoder;
     assert(gui_vhs_fm_init(a) && gui_vhs_fm_init(b));
@@ -1322,7 +1339,58 @@ static void test_cvbs_generator_follow_50ohms(void) {
     free(panel);
 }
 
+/* 8mm family (Video8 / Hi8, PAL and NTSC): profile mapping, the System
+ * limit, the saved spec, --video and filename hints. No worker is bound. */
+static void test_8mm_family(void) {
+    video_panel_state_t *panel=new_panel();
+    vhs_fm_decoder_t *v=&panel->vhs_fm.decoder;
+    v->overlay.selected_tape=GUI_RF_FAMILY_8MM;
+    gui_vhs_fm_set_format(v,1);
+    assert(gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_NTSC_VIDEO8 && gui_vhs_fm_get_format(v)==VHS_FM_FORMAT_NTSC);
+    assert(!strcmp(gui_vhs_fm_get_8mm_preset_name(v),"Video8"));
+    gui_vhs_fm_set_8mm_preset(v,GUI_8MM_PRESET_HI8);
+    assert(gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_NTSC_HI8 && !strcmp(gui_vhs_fm_get_8mm_preset_name(v),"Hi8"));
+    gui_vhs_fm_set_format(v,3);  /* no SECAM 8mm profile: PAL */
+    assert(v->overlay.selected_system==0 && gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_PAL_HI8);
+    gui_vhs_fm_cycle_system(v); assert(v->overlay.selected_system==1);
+    gui_vhs_fm_cycle_system(v); assert(v->overlay.selected_system==0);
+    gui_vhs_fm_set_8mm_preset(v,7); assert(v->overlay.mm8_preset==GUI_8MM_PRESET_VIDEO8);
+    for (int p=GUI_RF_PROFILE_PAL_VIDEO8;p<=GUI_RF_PROFILE_NTSC_HI8;++p)
+        assert(gui_rf_profile_is_8mm((gui_rf_profile_t)p) && gui_rf_profile_has_audio((gui_rf_profile_t)p) &&
+               !gui_rf_profile_is_audio_only((gui_rf_profile_t)p));
+    assert(gui_rf_profile_is_hi8(GUI_RF_PROFILE_PAL_HI8) && !gui_rf_profile_is_hi8(GUI_RF_PROFILE_PAL_VIDEO8));
+    assert(!gui_rf_profile_is_8mm(GUI_RF_PROFILE_PAL_VHS_HIFI) && !gui_rf_profile_is_8mm(GUI_RF_PROFILE_COUNT));
+    /* Saved spec: the 8mm token carries the preset. */
+    char buf[64];
+    atomic_store(&panel->active_plugin,VIDEO_PLUGIN_VHS_FM);
+    gui_vhs_fm_set_8mm_preset(v,GUI_8MM_PRESET_HI8);
+    gui_video_panel_describe(panel,buf,sizeof(buf));
+    assert(!strncmp(buf,"rf:pal:hi8:",11));
+    assert(gui_video_panel_restore(panel,"rf:ntsc:video8",14));
+    assert(gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_NTSC_VIDEO8);
+    gui_video_panel_describe(panel,buf,sizeof(buf));
+    assert(!strncmp(buf,"rf:ntsc:video8:",15));
+    assert(gui_video_panel_restore(panel,"rf:-:hi8",8) && gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_NTSC_HI8);
+    assert(gui_video_panel_restore(panel,"rf:pal:vhs",10) && gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_PAL_VHS);
+    assert(gui_video_panel_restore(panel,"rf:-:8mm",8) && gui_vhs_fm_get_profile(v)==GUI_RF_PROFILE_PAL_HI8);
+    /* --video and filename hints. */
+    assert(gui_video_apply_decoder_arg("decoder=rf,system=ntsc,format=hi8"));
+    assert(s_video_launch.family==GUI_RF_FAMILY_8MM && s_video_launch.mm8_preset==GUI_8MM_PRESET_HI8);
+    assert(gui_video_apply_decoder_arg("format=video8") && s_video_launch.mm8_preset==GUI_8MM_PRESET_VIDEO8);
+    assert(!gui_video_apply_decoder_arg("format=hi9"));
+    s_video_launch.set=false; s_video_launch.decoder=s_video_launch.system=s_video_launch.family=-1;
+    s_video_launch.mm8_preset=-1;
+    int dec,sys,fam,mm8;
+    assert(video_name_hint("/x/tape_hi8_ntsc.u8",&dec,&sys,&fam,&mm8));
+    assert(dec==VIDEO_PLUGIN_VHS_FM && sys==1 && fam==GUI_RF_FAMILY_8MM && mm8==GUI_8MM_PRESET_HI8);
+    assert(gui_video_name_hint("/x/Video8-pal.flac",&dec,&sys,&fam));
+    assert(dec==VIDEO_PLUGIN_VHS_FM && sys==0 && fam==GUI_RF_FAMILY_8MM);
+    free(panel);
+    puts("8mm family: Video8/Hi8 profiles, System limit, saved spec, --video and name hints OK");
+}
+
 int main(void) {
+    test_8mm_family();
     test_cvbs_generator_follow_50ohms();
     route_app.settings.audio_monitor_ch34=true;   // Decoded audio is monitored on CH3/4 only.
     atomic_store(&route_app.rf_source_rate_hz[0], 40000000);
