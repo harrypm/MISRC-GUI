@@ -404,6 +404,7 @@ void gui_hifi34_update(gui_app_t *app) {
         st->fmt = c->cur_fmt >= 0 ? (gui_hifi_fmt_t)c->cur_fmt : GUI_HIFI_FMT_VHS_NTSC;
         st->owns_ch34 = owns_ch34;
         st->real_ch34 = real_ch34;
+        st->monitor_source = monitor_ch;
         st->monitored = st->running && owns_ch34 && ch34_selected && ch == monitor_ch;
         st->rate_unsupported = c->rate_unsupported;
         if (w) {

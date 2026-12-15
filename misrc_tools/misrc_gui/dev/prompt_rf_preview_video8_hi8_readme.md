@@ -150,6 +150,16 @@ The GUI and hifi-decode outputs of the Hi8 clip correlate at 0.994 with the
 same spectrum shape. Both captures lock video and colour in RF Preview, and
 the HiFi panel shows `8mm NTSC` / `8mm PAL` Locked on them live.
 
+### HiFi panel Source label (bug fix, 2026-12-15)
+
+harrypm: "fix the labeling of A/B issue". With Source Auto and CH3/4 not
+being listened to, a lone decode on RF A showed `Source: Auto (B)`: the
+label assumed "the other channel" whenever this one was not monitored.
+gui_hifi34 now publishes the CH3/4 monitor pick itself
+(`gui_hifi34_status_t.monitor_source`, set whether or not CH3/4 is
+selected) and the label shows that channel. Checked live on the PAL Hi8
+capture: `Source: Auto (A)`, 8mm PAL Locked.
+
 ## Open
 
 - In the same Test Gen harness, S-VHS decodes its 75% white bar at 0.75

@@ -123,10 +123,11 @@ static void hp_button_label(const hifi_panel_t *s, const gui_app_t *app, const g
         case HP_BTN_SOURCE:
             if (app->settings.hifi34_source == 0 && st->running) {
                 // Auto: the CH3/4 monitor follows the better-scoring decode;
-                // show which one that currently is ('-' while none is).
-                char pick = '-';
-                if (st->monitored) pick = channel ? 'B' : 'A';
-                else if (st->owns_ch34) pick = channel ? 'A' : 'B';
+                // show which one that currently is ('-' while none is). It is
+                // the pick itself, not "this channel unless monitored": with
+                // CH3/4 not being listened to, a lone decode on A read "(B)".
+                const char pick = st->monitor_source == 0 ? 'A' : st->monitor_source == 1 ? 'B' : '-';
+                (void)channel;
                 snprintf(out, n, "Source: Auto (%c)", pick);
             } else {
                 snprintf(out, n, "Source: %s", gui_hifi34_source_name(app->settings.hifi34_source));

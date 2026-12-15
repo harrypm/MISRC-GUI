@@ -45,6 +45,8 @@ typedef struct {
     bool locked;            // Decoder reports carrier lock
     bool rate_unsupported;  // The channel's RF rate cannot feed the decoder
     int channel;            // Decoded RF channel (0 = A, 1 = B), -1 none
+    int monitor_source;     // RF channel the CH3/4 monitor follows (0 = A, 1 = B, -1 none),
+                            // whether or not CH3/4 is being listened to
     gui_hifi_fmt_t fmt;     // Decoded format (valid while running)
     float score[2][GUI_HIFI_FMT_COUNT];  // Smoothed probe scores per channel
     double cpu_percent;     // Worker CPU (100 = one core)
