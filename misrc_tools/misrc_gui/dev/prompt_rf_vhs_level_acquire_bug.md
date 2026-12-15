@@ -60,6 +60,12 @@ that decodes (3.328 / 3.664 MHz) is inside the window; this one (3.892 /
   SECAM already print their own prefix). This wording is a visible change and
   needs maintainer sign-off (HARD RULE 0); it can fall back to an existing
   string if declined.
+- Signed off by harrypm 2026-12-15 ("merge and mark fixed"); merged as #36
+  (c149934), closing #35. Follow-up on main: the PR predates the Video8 / Hi8
+  profiles (e0c28d7), which its gate also covers, so those print `8mm RF levels
+  acquired; waiting for field sync` instead of `VHS …`. The full
+  `gui_rf_preview_test` run, Video8 / Hi8 contracts included, passes merged.
+  The issue's 1 s sample locks in colour in FLAC playback on the merged build.
 
 ## Verification
 

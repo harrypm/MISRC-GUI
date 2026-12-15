@@ -360,6 +360,11 @@ static bool rf_laserdisc(const gui_rf_decoder_t *d) {
     return d->profile==GUI_RF_PROFILE_PAL_LASERDISC || d->profile==GUI_RF_PROFILE_NTSC_LASERDISC;
 }
 
+static bool rf_8mm(const gui_rf_decoder_t *d) {
+    return d->profile==GUI_RF_PROFILE_PAL_VIDEO8 || d->profile==GUI_RF_PROFILE_NTSC_VIDEO8
+        || d->profile==GUI_RF_PROFILE_PAL_HI8 || d->profile==GUI_RF_PROFILE_NTSC_HI8;
+}
+
 static bool rf_native_secam(const gui_rf_decoder_t *d) {
     return d->profile==GUI_RF_PROFILE_SECAM_VHS;
 }
@@ -2521,7 +2526,7 @@ static void rf_acquire_levels(gui_rf_decoder_t *d) {
         d->blank_est=d->blank_anchor=blank_level;
         d->previous_sync=d->sync_y;
         snprintf(d->status.reason,sizeof(d->status.reason),"%s RF levels acquired; waiting for field sync",
-                 rf_secam_fm(d) ? "SECAM" : vhs ? "VHS" : "Beta");
+                 rf_secam_fm(d) ? "SECAM" : rf_8mm(d) ? "8mm" : vhs ? "VHS" : "Beta");
         return;
     }
 }

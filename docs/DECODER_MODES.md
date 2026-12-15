@@ -131,7 +131,7 @@ See the [RTL-SDR recording and playback guide](RTL-SDR.md#record-a-single-hi-fi-
   outside roughly ±0.14 MHz of nominal — the decoder searches for the tape's
   real sync-tip and porch levels and reacquires. While it waits for field
   sync the OSD shows `VHS RF levels acquired; waiting for field sync`
-  (`Beta …` / `SECAM …` on those profiles). Once locked, normal tracking
+  (`Beta …` / `SECAM …` / `8mm …` on those profiles). Once locked, normal tracking
   follows drift.
 
 ## CVBS decoder modes
