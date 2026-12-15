@@ -146,13 +146,20 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
         if snippet in workflow_text:
             return fail(f"Workflow contains non-conditional brew install that emits warning annotations: {snippet}")
     required_snippets = [
-        "for formula in cmake fftw flac libusb libuvc meson nasm ninja pkgconf libsoxr opus; do",
+        "for formula in cmake fftw flac libusb libuvc nasm ninja pkgconf libsoxr opus; do",
         "if ! brew list --versions \"$formula\" >/dev/null 2>&1; then",
         "brew install \"$formula\"",
+        # meson from PyPI, not brew: brew's meson pulls python@3.15, which has
+        # no Intel bottle (source build) and fails to link over python.org's
+        # /usr/local/bin files on macos-15-intel.
+        "python3 -m venv \"$RUNNER_TEMP/meson-venv\"",
+        "echo \"$RUNNER_TEMP/meson-venv/bin\" >> \"$GITHUB_PATH\"",
     ]
     for snippet in required_snippets:
         if snippet not in workflow_text:
             return fail(f"Workflow is missing macOS conditional brew install snippet: {snippet}")
+    if "libuvc meson nasm" in workflow_text:
+        return fail("macOS brew formula list must not install meson (use the PyPI venv)")
     return 0
 def check_windows_mwadc_bundle_policy(workflow_path: Path) -> int:
     """Both Windows jobs bundle the prebuilt Magewell driver DLL inside MISRC.exe.
@@ -229,7 +236,7 @@ def check_workflow_fft_dependency_policy(workflow_path: Path) -> int:
         "libfftw3-dev",
         "mingw-w64-ucrt-x86_64-fftw",
         "mingw-w64-clang-aarch64-fftw",
-        "for formula in cmake fftw flac libusb libuvc meson nasm ninja pkgconf libsoxr opus; do",
+        "for formula in cmake fftw flac libusb libuvc nasm ninja pkgconf libsoxr opus; do",
     ]
     for snippet in required_snippets:
         if snippet not in workflow_text:
