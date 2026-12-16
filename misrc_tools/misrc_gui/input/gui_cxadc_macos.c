@@ -48,6 +48,15 @@ static int failed(void) {
     snprintf(last_error,sizeof(last_error),"%s",api ? api->error() : "Install libcxadc-client.dylib beside misrc_gui (or set CXADC_CLIENT_LIBRARY)");
     fprintf(stderr,"[CXADC macOS] %s\n",last_error); return -1;
 }
+/* Release builds are signed without the DriverKit user-client entitlement
+ * (macOS kills an unprovisioned app that claims it), so opening the card
+ * fails there until the user re-signs the app with it. Say so. */
+static int open_failed(void) {
+    char detail[160];
+    snprintf(detail,sizeof(detail),"%s",api ? api->error() : "no client");
+    snprintf(last_error,sizeof(last_error),"Cannot open CXADC (%s). App needs the DriverKit entitlement: see docs/MACOS-CXADC-RECORDING.md",detail);
+    fprintf(stderr,"[CXADC macOS] %s\n",last_error); return -1;
+}
 static bool load_api(void) {
     if(api)return true;
     const char *override=getenv("CXADC_CLIENT_LIBRARY");
@@ -136,7 +145,7 @@ int gui_cxadc_macos_set(const char *name,int value) {
     if(!p || value<0)return -1;
     *p=(uint32_t)value;
     cxadc_client *c=NULL;
-    if(api->open(devices[selected].registry_id,&c))return failed();
+    if(api->open(devices[selected].registry_id,&c))return open_failed();
     int rc=api->configure(c,&next);
     if(rc)failed();
     cxadc_client_state state;
@@ -218,7 +227,7 @@ int gui_cxadc_macos_prepare(int count, bool use_clockgen) {
         /* Do not change the shared clock while any enumerated card runs. */
         for(int i=0;i<device_count;i++) {
             cxadc_client *c=NULL;cxadc_client_state state;
-            if(api->open(devices[i].registry_id,&c))return failed();
+            if(api->open(devices[i].registry_id,&c))return open_failed();
             int rc=api->status(c,&state);api->close(c);
             if(rc)return failed();
             if(state.running){snprintf(last_error,sizeof(last_error),"Stop other CXADC captures before configuring ClockGen");return -1;}
@@ -235,7 +244,7 @@ int gui_cxadc_macos_prepare(int count, bool use_clockgen) {
 int gui_cxadc_macos_open(int card) {
     if(card<0 || card>=capture_count || !load_api() || clients[card])return -1;
     int index=capture_devices[card];
-    if(api->open(devices[index].registry_id,&clients[card]))return failed();
+    if(api->open(devices[index].registry_id,&clients[card]))return open_failed();
     int rc=api->configure(clients[card],&settings[index]);
     if(!rc && api2)rc=api2->set_nominal_rate(clients[card],native_rate);
     if(rc){failed();api->close(clients[card]);clients[card]=NULL;return -1;}

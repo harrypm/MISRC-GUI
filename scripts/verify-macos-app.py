@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check the packaged artifacts, not just the build-script text."""
+import os
 import pathlib
 import plistlib
 import subprocess
@@ -16,7 +17,13 @@ assert info['CFBundleExecutable'] == exe.name
 assert info['NSMicrophoneUsageDescription']
 entitlements = plistlib.loads(subprocess.check_output(
     ['codesign', '--display', '--entitlements', ':-', str(app)], stderr=subprocess.DEVNULL))
-assert entitlements['com.apple.developer.driverkit.userclient-access'] == ['com.example.CXADC.Driver']
+# The DriverKit entitlement is opt-in (MISRC_CXADC_ENTITLEMENT=1): an
+# unprovisioned signature claiming it is killed at launch under SIP.
+if os.environ.get('MISRC_CXADC_ENTITLEMENT') == '1':
+    assert entitlements['com.apple.developer.driverkit.userclient-access'] == ['com.example.CXADC.Driver']
+else:
+    assert 'com.apple.developer.driverkit.userclient-access' not in entitlements, \
+        'default build must not claim the restricted DriverKit entitlement'
 assert entitlements['com.apple.security.device.audio-input'] is True
 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
 archs = lambda p: set(subprocess.check_output(['lipo', '-archs', str(p)], text=True).split())

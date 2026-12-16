@@ -78,17 +78,19 @@ Run `misrc_gui --smoke-test` to verify the binary is functional (same assertion 
 
 ## Native macOS CXADC app
 
-With the cxadc-macos DriverKit extension separately installed and approved,
-macOS builds include the pinned optional client library and driver-access
-entitlement. Build a standalone app with:
+macOS builds include the pinned optional client library. The DriverKit
+driver-access entitlement is opt-in (`MISRC_CXADC_ENTITLEMENT=1`), because
+macOS kills an ad-hoc signed app that claims it unless SIP is off. With the
+cxadc-macos DriverKit extension separately installed and approved, build a
+standalone app with:
 
 ```sh
-scripts/build-local.sh --all
-scripts/package-macos-app.sh build-local dist/MISRC.app
+MISRC_CXADC_ENTITLEMENT=1 scripts/build-local.sh --all
+MISRC_CXADC_ENTITLEMENT=1 scripts/package-macos-app.sh build-local dist/MISRC.app
 open dist/MISRC.app
 ```
 
-The release workflow uses the same packager. No separate library-copying or
+The release workflow uses the same packager, without the entitlement. No separate library-copying or
 launcher script is required by this app. See
 [macOS CXADC recording](docs/MACOS-CXADC-RECORDING.md) for signing limitations,
 requirements, RF rates and file interpretation. These instructions describe this

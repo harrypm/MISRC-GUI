@@ -161,6 +161,30 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
     if "libuvc meson nasm" in workflow_text:
         return fail("macOS brew formula list must not install meson (use the PyPI venv)")
     return 0
+def check_macos_entitlement_policy(repo_root: Path, workflow_path: Path) -> int:
+    """Release macOS apps must not claim the restricted DriverKit entitlement.
+
+    An ad-hoc (unprovisioned) signature that claims
+    com.apple.developer.driverkit.userclient-access is killed at launch
+    (SIGKILL) on every Mac with SIP on. GitHub's macOS runners do not enforce
+    this, so only real Macs caught it (2026-12-15). The entitlement is opt-in
+    via MISRC_CXADC_ENTITLEMENT=1 and the release workflow must not set it.
+    """
+    driverkit = "com.apple.developer.driverkit.userclient-access"
+    default = read_text(repo_root / "assets/macos/MISRC.entitlements")
+    if driverkit in default:
+        return fail("assets/macos/MISRC.entitlements must not contain the DriverKit entitlement")
+    if "com.apple.security.device.audio-input" not in default:
+        return fail("assets/macos/MISRC.entitlements must keep the microphone entitlement")
+    for rel in ("scripts/sign-macos-app.sh", "scripts/build-local.sh"):
+        text = read_text(repo_root / rel)
+        if 'MISRC_CXADC_ENTITLEMENT:-0}" == 1' not in text or "assets/macos/MISRC.entitlements" not in text:
+            return fail(f"{rel} must sign with MISRC.entitlements unless MISRC_CXADC_ENTITLEMENT=1")
+    if "MISRC_CXADC_ENTITLEMENT" in read_text(workflow_path):
+        return fail("Release workflow must not set MISRC_CXADC_ENTITLEMENT (apps would be killed at launch under SIP)")
+    if "'com.apple.developer.driverkit.userclient-access' not in entitlements" not in read_text(repo_root / "scripts/verify-macos-app.py"):
+        return fail("scripts/verify-macos-app.py must reject the DriverKit entitlement in default builds")
+    return 0
 def check_windows_mwadc_bundle_policy(workflow_path: Path) -> int:
     """Both Windows jobs bundle the prebuilt Magewell driver DLL inside MISRC.exe.
 
@@ -3199,6 +3223,7 @@ def main() -> int:
         ("shell script Git executable modes", lambda: check_shell_script_git_modes(repo_root)),
         ("actions runtime policy", lambda: check_actions_runtime_policy(workflow_path)),
         ("macOS brew install policy", lambda: check_macos_brew_install_policy(workflow_path)),
+        ("macOS entitlement policy", lambda: check_macos_entitlement_policy(repo_root, workflow_path)),
         ("Windows mwadc_ffi.dll bundle policy", lambda: check_windows_mwadc_bundle_policy(workflow_path)),
         ("workflow FFT dependency policy", lambda: check_workflow_fft_dependency_policy(workflow_path)),
         ("MSYS2 toolchain policy", lambda: check_msys2_toolchain_policy(workflow_path)),

@@ -13,10 +13,13 @@ An older official download does not acquire these fixes by installing a driver.
 From this GUI checkout, using the prerequisites in INSTALLATION.md:
 
 ```sh
-scripts/build-local.sh --all
-scripts/package-macos-app.sh build-local dist/MISRC.app
+MISRC_CXADC_ENTITLEMENT=1 scripts/build-local.sh --all
+MISRC_CXADC_ENTITLEMENT=1 scripts/package-macos-app.sh build-local dist/MISRC.app
 open dist/MISRC.app
 ```
+
+`MISRC_CXADC_ENTITLEMENT=1` is needed for CXADC access and only works with SIP
+off; see [the entitlement is opt-in](#the-driverkit-entitlement-is-opt-in).
 
 The macOS build downloads the optional cxadc-macos client at pinned public
 commit `464cf587c8399df95368ec097032fbd4810e944e`, builds it for the target
@@ -26,14 +29,41 @@ its client/common sources must match that pin. The package includes correspondin
 source, license and provenance under Contents/Resources. No entire driver checkout
 is embedded. This is a user-space dependency, not an installed DriverKit extension.
 
-The CI architecture jobs use the same packager. The universal merge signs again
-with the driver-user-client entitlement and includes both client architectures.
-Local builds also sign the bare executable. Default signing is ad hoc, matching
-the existing experimental distribution workflow; notarization and installation on
-a fresh Mac under normal security settings have not been established. Including
-an entitlement does not grant unavailable Apple signing/provisioning capabilities.
-The driver identifier currently authorized is `com.example.CXADC.Driver`; changing
-that identifier requires updating the entitlement and driver together.
+The CI architecture jobs use the same packager, and the universal merge includes
+both client architectures. Default signing is ad hoc.
+
+### The DriverKit entitlement is opt-in
+
+Opening the CXADC driver needs the DriverKit user-client entitlement
+(`assets/macos/CXADC.entitlements`). Apple restricts it: an app that claims it
+without a matching provisioning profile is killed the moment it starts
+(`Killed: 9`) on any Mac with System Integrity Protection (SIP) on. Release
+downloads are ad-hoc signed, so they are signed **without** it and start
+normally on every Mac. In that build the other devices work, and choosing a
+macOS CXADC card reports that the entitlement is missing.
+
+To use CXADC on a Mac set up for DriverKit development (SIP off), either build
+with the entitlement:
+
+```sh
+MISRC_CXADC_ENTITLEMENT=1 scripts/build-local.sh --all
+MISRC_CXADC_ENTITLEMENT=1 scripts/package-macos-app.sh build-local dist/MISRC.app
+```
+
+or add it to a downloaded app (run from a MISRC-GUI checkout):
+
+```sh
+codesign --force --sign - --timestamp=none \
+  --entitlements assets/macos/CXADC.entitlements /Applications/MISRC.app
+```
+
+Do not do this on a Mac with SIP on: the app will no longer start. Re-download
+or re-sign without `--entitlements` to undo it. GitHub's macOS runners do not
+enforce the restriction, which is why CI passed with the entitlement on; real
+Macs (the local Forgejo runners) killed the app. Notarization and a provisioned
+Developer ID build have not been established. The driver identifier currently
+authorized is `com.example.CXADC.Driver`; changing that identifier requires
+updating the entitlement and driver together.
 
 Install and approve the cxadc-macos DriverKit extension separately, following its
 README. This package never installs a driver or changes security settings. Once

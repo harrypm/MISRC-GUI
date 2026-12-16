@@ -175,8 +175,12 @@ fi
 
 if [[ "$(uname -s)" == Darwin ]]; then
   "$SCRIPT_DIR/build-cxadc-client-macos.sh" "$BUILD_PATH/libcxadc-client.dylib"
+  # CXADC.entitlements (DriverKit) only on request: SIP kills an ad-hoc
+  # binary that claims it. See scripts/sign-macos-app.sh.
+  entitlements="$REPO_ROOT/assets/macos/MISRC.entitlements"
+  [[ "${MISRC_CXADC_ENTITLEMENT:-0}" == 1 ]] && entitlements="$REPO_ROOT/assets/macos/CXADC.entitlements"
   codesign --force --sign - --timestamp=none --entitlements \
-    "$REPO_ROOT/assets/macos/CXADC.entitlements" "$BUILD_PATH/misrc_gui"
+    "$entitlements" "$BUILD_PATH/misrc_gui"
 fi
 
 log "Smoke test"
