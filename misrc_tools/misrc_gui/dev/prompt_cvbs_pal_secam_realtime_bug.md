@@ -549,3 +549,35 @@ and 4.
   Tape Decode table under "Quality check of the fix", Verification).
 - Not run at all: Windows, macOS, arm64; a live capture device; a real tape through Tape Decode; Levels:
   Fixed in the GUI on a capture.
+
+## 2026-12-17 — Second internal test build for Windows
+
+- harrypm 2026-12-17: "commit and push and lets make a test build"
+- Done: commit 239ab1e on `main` (the quality check's three fixes and the follow-up's items 1-3), pushed with
+  ff11268 only to the private CI copy `harrypm/MISRC-GUI-ci` on the local Forgejo. Nothing was pushed to
+  GitHub.
+- Run #2 built it on the local runners:
+  - Windows x64 (windows-pc, MSYS2 GCC 16.2, 4 min 46 s; the vendored dependencies came from run #1's
+    cache): passed, smoke tests included. The log has `Compiler for C supports arguments
+    -Wa,-mbranches-within-32B-boundaries: YES` and `Branch padding (Intel JCC erratum): on`, so the MSYS2
+    assembler takes the option. No new warning; the one in `gui_cvbs.c` is the old unused `draw_w`.
+  - Linux arm64 (rockpro64-arm, GCC 11.4), Android arm64-v8a (NDK 25 clang) and macOS x86_64 (Apple clang
+    17): passed, with `Branch padding (Intel JCC erratum): not used for this target` and the same single
+    warning in `gui_cvbs.c`. The two arm64 jobs compile the plain C paths.
+  - Linux x86_64 (decode-station): `meson test` 76 OK and 2 skipped, the same two as in run #1
+    (`gui_polyline_ab`, `thread_rtkit`); `gui_cvbs_baseband` took 146 s against its CI budget of 720 s
+    (360 s, multiplier 2). All guard tests passed. The AppImage step after them failed: `curl` could not
+    resolve github.com (exit 6) when fetching linuxdeploy. Not the code: the host resolved it at the same
+    time, and run #1 fetched the same file.
+  - macOS arm64: mbp-m1 took the job and its log stops in the checkout step (the MacBook went back to sleep
+    holding it). Windows arm64 has no runner. The run was cancelled once the other jobs had ended.
+  - Annotations: both Linux AppImage jobs carry `appstreamcli command is missing` and `AppStream upstream
+    metadata is missing` from appimagetool, in run #1 as well. Older than this change; not fixed here.
+- Pre-release `dev-2026-12-17-239ab1e` in `MISRC-GUI-ci` carries
+  `Windows_MISRC_GUI_dev-2026-12-17-239ab1e_x86.zip` (SHA-256 `038d5e33...85be43ff`, compared again after
+  the upload). It replaces `dev-2026-12-17-4c7e9e1` for testing; its text lists what changed and what to
+  test.
+- What to test on Windows: the PAL / SECAM / NTSC stability check of the first build, and Levels: Fixed (the
+  Auto levels for a moment after a start, then held, with black as in Auto; PAL and NTSC with 50 ohm on as
+  well; switching from Auto to Fixed holds at once).
+- Waiting for: the Windows test result.
