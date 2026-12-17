@@ -213,8 +213,11 @@ static uint64_t s_rf_timeline, s_rf_written, s_line_written;
 static void *s_pump_lock; // SRWLOCK
 static void line_pump(gui_app_t *app);
 
-// Last FPGA temperature read (NAN = none) and when (get_time_ms), for gui_mwadc_temperature.
-static double s_temp_c = NAN;
+// Last FPGA temperature read (s_temp_valid false = none) and when (get_time_ms), for
+// gui_mwadc_temperature. No NAN sentinel: the GUI builds with -ffast-math, where
+// isnan() folds to false and a failed read showed as "nan".
+static double s_temp_c;
+static bool s_temp_valid;
 static uint64_t s_temp_ms;
 
 static void lock(void) { AcquireSRWLockExclusive(&s_lock); }
@@ -537,7 +540,7 @@ static int open_card(gui_app_t *app, int key) {
 
 // Stops the stream and line-in, puts the card back to normal video use and frees it. Lock held.
 static void close_card(void) {
-    s_temp_c = NAN;
+    s_temp_valid = false;
     if (!s_dev) return;
     mw.close(s_dev);
     s_dev = NULL;
@@ -1219,11 +1222,12 @@ bool gui_mwadc_temperature(double *celsius) {
     // Once a second; never wait for s_lock (held for seconds while the card arms): keep the last value.
     if (now - s_temp_ms >= 1000u && TryAcquireSRWLockExclusive(&s_lock)) {
         double t;
-        s_temp_c = (s_dev && mw.temperature(s_dev, &t) == 0) ? t : NAN;
+        s_temp_valid = s_dev && mw.temperature(s_dev, &t) == 0;
+        if (s_temp_valid) s_temp_c = t;
         s_temp_ms = now;
         unlock();
     }
-    if (isnan(s_temp_c)) return false;
+    if (!s_temp_valid) return false;
     *celsius = s_temp_c;
     return true;
 }
