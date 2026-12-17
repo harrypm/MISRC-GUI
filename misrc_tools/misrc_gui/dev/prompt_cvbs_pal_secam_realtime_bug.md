@@ -110,3 +110,13 @@ every core; repeated on the idle machine they are the 0 % rows above.
   SECAM for more than a minute, live and playback, with `--debug-view` if the picture breaks up
   (`[BUFMGR] ... DISP:` must stay at 0 %). The AVX2 paths are compiled by the same UCRT64 GCC route the
   NTSC vector path already used.
+- Done: commit 4c7e9e1 on `main`, pushed only to the private CI copy `harrypm/MISRC-GUI-ci` on the local
+  Forgejo (the `MISRC-GUI` repository there is a read-only mirror of GitHub). Nothing was pushed to GitHub.
+  Run #1 built it on the local runners: Windows x64 (windows-pc, 9 min, smoke test passed, no new
+  warnings), Linux x86_64, macOS x86_64 and Android arm64-v8a passed. The Android job is the first arm64
+  compile of the plain C paths.
+- Pre-release `dev-2026-12-17-4c7e9e1` in `MISRC-GUI-ci` carries
+  `Windows_MISRC_GUI_dev-2026-12-17-4c7e9e1_x86.zip` (SHA-256 `3439507d...53f765fe`). The workflow's own
+  release job cannot run on Forgejo (it waits for a Windows arm64 runner), so the release was made through
+  the API from the job's artifact.
+- Waiting for: the Windows test result.
