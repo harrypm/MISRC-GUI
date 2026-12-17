@@ -436,11 +436,12 @@ bool gui_spectrogram_apply_launch_arg(const char *arg) {
 
 // Set the readout direction (no GL: the render re-creates the texture). The
 // history buffer holds the same pixel count either way; it is cleared (the
-// rolling history is laid out per direction).
+// rolling history is laid out per direction). Only the layout drawn: the
+// Dir pick (dir_horizontal) stays, so a paused field / frame span drawn
+// Vertical goes back to Horizontal with a span in seconds.
 static void spectro_set_time_on_x(spectro_engine_t *e, bool time_on_x) {
     if (!e || e->time_on_x == time_on_x) return;
     e->time_on_x = time_on_x;
-    e->dir_horizontal = time_on_x;
     e->tex_w = time_on_x ? e->time_bins : e->freq_bins;
     e->tex_h = time_on_x ? e->freq_bins : e->time_bins;
     if (e->pixels) memset(e->pixels, 0, (size_t)e->tex_w * e->tex_h * 4);
@@ -499,6 +500,7 @@ static void *spectro_create(bool time_on_x) {
     if (!e) return NULL;
 
     e->time_on_x = time_on_x;
+    e->dir_horizontal = time_on_x;   // the Dir pick the panel is created with
     e->freq_bins = SPEC_FREQ_BINS;
     e->time_bins = SPEC_TIME_BINS;
     e->tex_w = time_on_x ? e->time_bins : e->freq_bins;
