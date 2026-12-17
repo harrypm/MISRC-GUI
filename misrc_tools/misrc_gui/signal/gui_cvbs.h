@@ -89,6 +89,14 @@ typedef enum {
 
 // Video level mode controls whether black/white/sync levels keep adapting
 // each field (AUTO) or are held fixed after lock (FIXED).
+// "After lock" is literal: Fixed shows the adapting levels until
+// CVBS_FIXED_FIELDS whole fields in a row have measured the same reference
+// with the line timing and the decoder's own levels settled, takes its levels
+// from the last of them, and holds them from then on (through a signal loss
+// too). If no such run comes within CVBS_FIXED_MAX_WAIT whole fields, it
+// holds what Auto shows then. Switching to Fixed while a picture is up holds
+// what is on screen. The rule and what it was measured against: "LEVELS:
+// FIXED LATCHES AFTER LOCK" in gui_cvbs.c.
 typedef enum {
     CVBS_LEVEL_MODE_AUTO  = 0,
     CVBS_LEVEL_MODE_FIXED = 1,
@@ -303,6 +311,17 @@ typedef struct {
 // Histogram-based level detection buffer size
 #define CVBS_LEVEL_SAMPLE_BUFFER_SIZE  16384  // ~0.4ms of samples at 40 MSPS
 
+// Levels: Fixed waiting to latch: what the last whole, settled fields measured
+// (the back porch level on the direct path, the mean sync span on the 50 ohm
+// receiver) and how many whole fields have gone by. One rule for both latches:
+// cvbs_fixed_wait_field in gui_cvbs.c.
+#define CVBS_FIXED_FIELDS 3
+typedef struct {
+    double ref[CVBS_FIXED_FIELDS - 1]; // The fields before this one, oldest first
+    int count;                     // How many of them are there (consecutive)
+    int waited;                    // Whole fields seen since the wait began
+} cvbs_fixed_wait_t;
+
 // Adaptive threshold state (histogram-based)
 typedef struct {
     int16_t sync_tip;              // Estimated sync tip level (lowest ~5%)
@@ -314,9 +333,17 @@ typedef struct {
     // porch is flat, chroma-free and ramp-free, so its mean is the most
     // robust blanking estimate on colour signals (the histogram's
     // second-lowest peak runs below true blank on saturated chroma).
-    // Gated on PLL lock so misaligned acquisition lines never pollute it.
+    // Gated on PLL lock, which keeps acquisition lines out of it. The first
+    // fields after lock can still read high: the line period is converging
+    // and the window sits a few samples late (porch_settled_lines).
     int64_t porch_sum;             // Per-field porch sample sum
     int porch_count;               // Per-field porch sample count
+    int porch_lines;               // Per-field count of the lines behind porch_sum (lines
+                                   // decoded under PLL lock): tells a whole locked field
+                                   // from a partial one for the Levels: Fixed latch
+    int porch_settled_lines;       // Those of them whose porch window was where it belongs
+                                   // (line start within the window's trim of the sync)
+    cvbs_fixed_wait_t fixed_wait;  // Levels: Fixed waiting to latch (commit_adaptive_levels)
     int64_t porch_sum_clean;       // Same, lines within ~4 IRE of the committed
     int porch_count_clean;         // blanking (excludes a post-VBI baseline sag)
     int16_t porch_level;           // Committed porch estimate (EMA-smoothed)
@@ -364,6 +391,7 @@ typedef struct cvbs_decoder {
     cvbs_level_mode_t level_mode;       // Auto-adaptive vs fixed video levels
     cvbs_sync_mode_t sync_mode;         // Auto-adaptive vs fixed H/V sync behavior
     bool fixed_levels_valid;            // Fixed mode has latched levels from signal
+                                        // (false in Fixed = not locked yet: adapting levels shown)
     int16_t fixed_black_level;          // Latched black level used in fixed mode
     int16_t fixed_white_level;          // Latched white level used in fixed mode
     bool fixed_sync_locked;             // FIXED mode has acquired lock and frozen line period

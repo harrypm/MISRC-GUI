@@ -143,11 +143,11 @@ plugin and the hidden Tape Decode plugin):
 |---|---|---|
 | System (`cvbs_format_t`) | PAL, NTSC, SECAM (auto-detected; manual dropdown persists in `video_system`) | Working. MESECAM is RF-only: a persisted MESECAM pick maps composite/tape decoders to SECAM |
 | Decoder mode | CVBS (baseband) / TAPE (tape-tuned luma kernel + PLL) | CVBS working; TAPE compiled but hidden with the Tape Decode plugin |
-| Tape family (`cvbs_tape_format_t`) | VHS, S-VHS, Betamax, Video8, Hi8, U-matic | Selectable; biases luma kernel sharpness and PLL lock thresholds (S-VHS/Hi8 sharper, U-matic softer). Baseband decode only — these are not RF demodulation profiles |
+| Tape family (`cvbs_tape_format_t`) | VHS, S-VHS, Betamax, Video8, Hi8, U-matic | Selectable; biases luma kernel sharpness and PLL lock thresholds (S-VHS/Hi8 sharper, U-matic softer), and sets Tape Decode's working rate: 20 MSPS (VHS, Betamax, Video8) or 24 MSPS (S-VHS, Hi8, U-matic). A capture more than 2 % faster than that is converted to it before decoding; any other is decoded as it comes. Baseband decode only — these are not RF demodulation profiles |
 | Tape speed (`cvbs_tape_mode_t`) | SP, LP, ELP | Selectable; PLL tuning + smoothing presets |
 | Colour (`cvbs_colour_mode_t`) | OFF (grayscale) / AUTO | Working — burst-gated baseband chroma; SECAM uses the FM-chroma port below |
 | 50 Ω | Off (default) / On | Software correction for PAL and NTSC CVBS captured with the Domesday Duplicator. Enabling it on SECAM selects PAL. SECAM is available again when correction is off. |
-| Levels (`cvbs_level_mode_t`) | AUTO (per-field adaptive) / FIXED (latched after lock) | Working |
+| Levels (`cvbs_level_mode_t`) | AUTO (per-field adaptive) / FIXED (held once the signal has settled) | Working. FIXED shows the Auto levels until the decoder has settled: three whole fields in a row, after lock, that read the same back-porch level as each other and as the decoder's own running level (with 50 Ω on, also the same sync amplitude, for the gain). It then holds that field's levels. If that does not happen within 25 whole fields it holds the Auto levels of that moment. Switching to FIXED while a picture is up holds what is on screen at once |
 | Sync (`cvbs_sync_mode_t`) | AUTO / FIXED (frozen line period after lock) | Working — default is FIXED |
 | OSD (`cvbs_osd_mode_t`) | OFF / MINIMAL / STATS | Working |
 | Frame view (`cvbs_frame_view_t`) | ACTIVE (720×576/486) / FULL (4fsc width, 625/525 lines) | Working |

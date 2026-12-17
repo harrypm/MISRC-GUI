@@ -62,7 +62,7 @@ Use lowercase with underscores:
 | `docs_folder_rules.md` | HARD rule: user-facing sub-docs live in docs/ (root keeps only README/CONTRIBUTING/INSTALLATION/TECHNICAL/UPDATE/LICENSE*); enforced by the docs layout CI guard |
 | `prompt_linux_player_dragdrop_bug.md` | Linux player drag-and-drop: stale saved channel file vetoed every drop (kept-slot self-heal), threading.h sysfs open convention, suite/CI repairs, 77/77 |
 | `prompt_hifi_monitor_cycle_isolation_bug.md` | HiFi decode: monitor-cycle kill (audio-enable invariant + route-ownership guard) and per-channel decoders (panel decodes its own channel); live-verified |
-| [`prompt_cvbs_pal_secam_realtime_bug.md`](prompt_cvbs_pal_secam_realtime_bug.md) | CVBS decoder unstable after 5-10 s in PAL / SECAM (v1.3.0): panel decode slower than real time since v1.2.8; vector pixel loop, polyphase panel resampler, SECAM chroma stages; before / after profile lines for all three standards |
+| [`prompt_cvbs_pal_secam_realtime_bug.md`](prompt_cvbs_pal_secam_realtime_bug.md) | CVBS decoder unstable after 5-10 s in PAL / SECAM (v1.3.0): panel decode slower than real time since v1.2.8; vector pixel loop, polyphase panel resampler, SECAM chroma stages; before / after profile lines for all three standards; quality check of the fix (capture-rate decode, slow inputs, SECAM carrier table, branch placement) and the older weaknesses it turned up; follow-up on the user's answers: Tape Decode at 20 / 24 MSPS, branch padding build option, Levels: Fixed latched after lock (hard rule 11), the suite under clang |
 
 ### When starting a new prompt
 

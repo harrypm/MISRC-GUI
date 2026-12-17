@@ -120,3 +120,432 @@ every core; repeated on the idle machine they are the 0 % rows above.
   release job cannot run on Forgejo (it waits for a Windows arm64 runner), so the release was made through
   the API from the job's artifact.
 - Waiting for: the Windows test result.
+
+## 2026-12-17 — Quality check of the fix: three faults off the panel path, fixed (not user-verified yet)
+
+- harrypm 2026-12-17: "lets do a poor quality code check and see if there is any room for improvements be
+  slow and mythodical"
+- What was checked: all of commit 4c7e9e1, read twice, plus an independent review; GCC and clang with
+  strict warnings, clang-tidy and `gcc -fanalyzer` on the added lines; the harness suite under the address,
+  undefined-behaviour and leak sanitizers (GCC) and under MemorySanitizer (clang); time AND executed
+  instructions on the panel path and at the capture rate, all three standards; input rates from 8 to
+  140 MSPS through the panel plugin; the GUI with the CVBS decoder and with Tape Decode, against v1.3.0
+  built here with the same compiler.
+- Outcome: the fix does what it was made for (40 MSPS through the Video panel) and had three faults
+  everywhere else, none of which the first round measured. The internal Windows build
+  `dev-2026-12-17-4c7e9e1` carries all three. Five older weaknesses turned up on the way; they are at the
+  end of this section and nothing about them is changed.
+
+### Found and fixed (`signal/gui_cvbs.c`, `test/gui_cvbs_test.c`)
+
+1. Capture-rate decode slower than v1.3.0. Tape Decode, and the CVBS feed when no resampler exists, run
+   the same pixel loop at the input rate. `vector4` had no scale test, so `cvbs_pixels4` was called for
+   every pixel and returned 0 every time: a group of four needs three steps of exactly one sample, and
+   40 MSPS is 2.26 samples per PAL pixel. Line decode 38.9 -> 52.6 us per PAL line (+35 %, table below).
+   It is now offered only within 25 % of one
+   sample per pixel (`cvbs_pixels4_scale_ok`). Line decode with / without the vector path, PAL colour, by
+   scale: 0.77 at 0.81 samples per pixel, 0.45 at 1.00, 0.55 at 1.13, 0.53 at 1.24, then 1.05 at 1.30
+   and 1.41 at 1.35.
+2. Slow inputs lost their colour through the new resampler. For an input below the panel rate the lower
+   Nyquist frequency is the input's, and 0.75 of it ends inside the subcarrier: PAL at 10 MSPS kept 0.37
+   of the 4.43 MHz carrier, NTSC at 8 MSPS 0.29 of 3.58 MHz, and NTSC bars at 8 MSPS decoded red with
+   0.47 blue (0.05 in v1.3.0). `cvbs_poly_create` now takes rate reductions only; a slower input uses
+   soxr as in v1.3.0 (pass band 0.95).
+3. SECAM carrier table rebuilt on most lines of a direct feed. Its key was `2 pi f / rate`, compared
+   exactly, and on a direct feed the rate is the self-calibrated one: 1,564 builds in 12 fields (59 % of
+   the lines). The table now steps at the filter set's rate and is keyed on the block centre and the
+   filter generation; the discriminators add back the frequency the table really removed
+   (`mix_centre`), so the decoded frequencies stay exact. 12 builds in 12 fields. On the panel path both
+   rates are the same number and the output is unchanged.
+4. Leaks in the harness. Two hand-written plugin teardowns in the test did not free the new resampler
+   (LeakSanitizer: 323,536 bytes in 6 allocations). There is now one `video_cvbs_plugin_destroy` for the
+   panel, the vector feed and the tests, and `video_cvbs_plugin_init` zeroes the whole plugin.
+5. Smaller: `g_secam_coeffs_valid` was declared `double`; `CVBS_NTSC_AVX2` / `cvbs_ntsc_vector_supported`
+   are now `CVBS_AVX2` / `cvbs_vector_supported` (they gate every kernel, not NTSC), with `-DCVBS_AVX2=0`
+   to build the plain C paths on x86; three timing comments that quoted three different line totals now
+   share one baseline; `gen_secam` asserts its 16-field limit; a shadowed variable in the test.
+
+### Before / after (i9-7980XE, quiet machine)
+
+Work done. Instructions executed by the decoding thread for 8 synthetic fields at 40 MSPS (callgrind). It
+does not depend on how a build happens to be laid out, which time on this CPU does (next section):
+
+| Path | v1.3.0 | 4c7e9e1 | Now |
+|---|---|---|---|
+| Video panel, PAL | 1,542 M | 867 M | 867 M |
+| Video panel, NTSC | 868 M | 631 M | 631 M |
+| Video panel, SECAM | 1,797 M | 972 M | 972 M |
+| Tape Decode, PAL | 1,582 M | 1,939 M | 1,584 M |
+| Tape Decode, NTSC | 1,233 M | 1,473 M | 1,235 M |
+| CVBS at the capture rate, SECAM | 2,220 M | 1,870 M | 1,472 M |
+
+On the panel path the count is the same as 4c7e9e1 (+0.01 %, +0.06 %, 0.00 %). In Tape Decode it is
+v1.3.0's again (+0.2 %); 4c7e9e1 ran 23 % and 19 % more.
+
+Time, capture-rate decode: 10 s of signal at 40 MSPS, `--full` without `--panel` (CVBS mode), best of 3,
+the builds side by side on separate cores. "Placed" is the same source built with
+`-Wa,-mbranches-within-32B-boundaries` (next section):
+
+| Signal | v1.3.0 | 4c7e9e1 | Now | Now placed |
+|---|---|---|---|---|
+| PAL | 1.12x (38.9 us/line) | 1.30x (52.6) | 1.11x (38.5) | 0.97x (38.3) |
+| NTSC | 2.02x (94.9 us/line) | 1.98x (94.9) | 2.02x (95.3) | 1.86x (94.3) |
+| SECAM | 1.33x (56.0 us/line) | 1.30x (52.7) | 1.09x (37.1) | 0.95x (37.1) |
+
+Time, Tape Decode and other rates: 16 synthetic fields, one core, best of 3:
+
+| Case | v1.3.0 | 4c7e9e1 | Now | v1.3.0 placed | 4c7e9e1 placed | Now placed |
+|---|---|---|---|---|---|---|
+| PAL 40 MSPS, Tape Decode | 1.07x | 1.30x | 1.14x | 1.01x | 1.23x | 1.02x |
+| NTSC 40 MSPS, Tape Decode | 1.00x | 1.24x | 1.06x | 0.93x | 1.12x | 0.93x |
+| PAL 40 MSPS, CVBS direct | 1.09x | 1.31x | 1.14x | 1.02x | 1.28x | 1.05x |
+| PAL 28.636 MSPS, CVBS direct | 0.88x | 1.12x | 0.94x | 0.83x | 1.09x | 0.85x |
+| SECAM 40 MSPS, CVBS direct | 1.33x | 1.36x | 1.12x | 1.32x | 1.22x | 1.00x |
+| SECAM 28.636 MSPS, CVBS direct | 1.04x | 1.11x | 0.91x | 1.04x | 1.03x | 0.82x |
+| NTSC 40 MSPS, CVBS direct | 1.53x | 1.59x | 1.65x | 1.51x | 1.48x | 1.46x |
+
+Time, panel path: 10 s at 40 MSPS, `--panel --full`, one core, one build after the other, best of 3
+(resample, process, line cost):
+
+| Signal | 4c7e9e1 | Now | 4c7e9e1 placed | Now placed |
+|---|---|---|---|---|
+| PAL | 0.58x (1.25 s, 4.59 s, 15.1 us/line) | 0.60x (1.24, 4.71, 15.0) | 0.53x (1.10, 4.19, 15.0) | 0.52x (1.10, 4.10, 15.0) |
+| NTSC | 0.56x (1.18 s, 4.43 s, 16.5 us/line) | 0.57x (1.18, 4.51, 16.5) | 0.52x (1.08, 4.08, 16.4) | 0.51x (1.08, 4.01, 16.3) |
+| SECAM | 0.67x (1.24 s, 5.48 s, 20.4 us/line) | 0.68x (1.24, 5.58, 20.4) | 0.62x (1.10, 5.07, 20.3) | 0.61x (1.10, 5.01, 20.5) |
+
+On the same core v1.3.0 measures PAL 1.02x, NTSC 0.73x, SECAM 1.22x, and the plain C build of the present
+tree (`-DCVBS_AVX2=0`, what arm64 runs) PAL 0.87x, NTSC 0.75x, SECAM 0.87x.
+
+Input rates through the panel plugin, colour bars, 8 to 140 MSPS: at every rate the present tree decodes
+the bars as v1.3.0 does (every bar within 0.01). 4c7e9e1 differed below 20 MSPS: NTSC at 8 MSPS (green bar 0.28 red, red bar 0.47
+blue) and PAL at 10 MSPS (green bar 0.20 blue). PAL at 8 MSPS is wrong in all three, as it must be: the
+subcarrier is above that input's Nyquist frequency.
+
+The picture: 2 s of each capture, final frame, 4c7e9e1 against now. Panel path: byte-identical for PAL,
+NTSC and SECAM. Capture rate: byte-identical for PAL and NTSC; SECAM differs by one code value in 836 of
+2,128,125 bytes (the carrier table now steps at the filter set's rate).
+
+### Branch placement: why a few percent appear in code nobody touched
+
+- Builds of the same panel-path source do not time the same: 0.58x for 4c7e9e1, 0.60x now, and 0.62x for
+  an earlier build of the present tree that differed in comments and one test. The instruction counts are
+  equal (first table). Resampler, sync pass and line decode all move, including the sync pass, which this
+  change does not touch.
+- Cause: this CPU (Skylake-X) is one of the Intel models where a jump that crosses or ends on a 32-byte
+  boundary is kept out of the decoded-instruction cache (Intel notice 000055650, the "Jump Conditional
+  Code" erratum; Skylake to Cascade Lake). Which jumps land there changes with any edit to the file, and
+  to the test file, which the harness compiles as one unit with the decoder.
+- Check: with `-Wa,-mbranches-within-32B-boundaries` on the compile and link line the builds agree
+  ("placed" columns), and both are faster than either without it. The resampler alone goes from 1.01 s
+  to 0.90 s per 10 s (AVX2) and from 1.17 s to 0.95 s (SSE2).
+- The same in `misrc_gui` (Tape Decode table under "Verification"): with the option NTSC Tape Decode
+  keeps up at 40 MSPS on this machine and without it does not, for v1.3.0 and for the present tree.
+- What follows: on these CPUs every build is a draw of about 5 % either way, in the harness and,
+  separately, in `misrc_gui`; a harness delta under 10 % means nothing until both sides are built placed
+  or their instructions are counted (rule 1 of the rules file); and the option is worth 10-13 % on the
+  panel path on such CPUs. It is not in the build: see "Open after the 2026-12-17 quality check" in the
+  rules file.
+
+### A wrong turn, kept as a warning
+
+The resampler's hand-written SSE2 dot product (the path of x86 CPUs without AVX2) first measured no
+faster than the plain C loop, 1.18 s against 1.17 s per 10 s, and was removed. Those two numbers came from
+two different builds. Inside one build the plain loop took 1.40 s. With placement controlled the three
+forms measure 0.90 s (AVX2), 0.95 s (SSE2) and 1.09 s (plain C, vectorised by the compiler) at 17.9 MSPS.
+The SSE2 loop is back, with that written beside it.
+
+### Tests added (`test/gui_cvbs_test.c`)
+
+- `check_vector_paths_match`: four more cases (PAL colour at 16 and 20 MSPS, SECAM at 20 and 40 MSPS) and
+  the scale gate itself (offered at 17.9 and 20 MSPS, not at 28.636 and 40). 0 bytes differ in all nine.
+- `check_panel_resampler`: declines 10 -> 17.9, 8 -> 14.3 and 16 -> 17.9 MSPS; the largest absolute
+  coefficient row sum is 1.94 / 1.97 against the int32 limit of 4.00; a full-scale square wave clips at
+  the rails in both dot products (with the clip taken out the test fails).
+- `check_secam_carrier_table`: 12 fields at 40 MSPS with the self-calibrated rate, at most two table
+  builds per field. Measured 12; with the old key the same test counts 1,564 and fails.
+
+### Verification (Linux x86-64, this workstation)
+
+- Harness suite, GCC 11.4: passes in the default build, in the `-DCVBS_AVX2=0` build and in a build
+  without libsoxr, same output apart from the timings.
+- Address, undefined-behaviour and leak sanitizers (GCC) over the whole suite: no report. On 4c7e9e1 the
+  same run reports the leak of item 4 and nothing else.
+- MemorySanitizer (clang 14, build without libsoxr): no report through every test up to
+  `run_cold_field_end_offset`, where the clang build stops on an assertion that is older than this work
+  (item 3 of the last list).
+- `scripts/build-local.sh` (static guards, build, smoke test) and `meson test -C build-local`: 78 / 78.
+- No new compiler warning in `gui_cvbs.c`: GCC 11.4 and clang 14, with and without libsoxr, with and
+  without `-DCVBS_AVX2=0`. The one warning is the old unused `draw_w`.
+- GUI, `build-local/misrc_gui`, simulated 40 MSPS source, CVBS decoder, 70 s each,
+  `[BUFMGR] DISP:fill%/waits/drops`, one reading per ~2 s:
+
+| Run | Readings |
+|---|---|
+| PAL | 33 at 0 %, 0 drops |
+| SECAM, first run | 31 at 0 %, one at 7 %, one at 1 %, 0 drops |
+| SECAM, second run | 32 at 0 %, one at 1 %, 0 drops |
+| NTSC | 33 at 0 %, 0 drops |
+
+- GUI, Tape Decode on the same source, 70 s each. Fill change per reading until the display buffer is
+  full, then blocks dropped per reading (about 1,250 blocks of 65,536 samples arrive per reading):
+
+| Build | PAL | NTSC |
+|---|---|---|
+| v1.3.0 AppImage (built by CI) | +13.8 %, then 121 drops | +6.0 %, then 58 drops |
+| v1.3.0, built here | +12.0 %, then 106 drops | +5.9 %, then 60 drops |
+| Now, built here (two runs) | +15.7 % and +18.5 %, then 143 and 145 drops | +8.0 % and +10.2 %, then 83 and 104 drops |
+| v1.3.0, built here, placed | +4.3 %, then 41 drops | drains to 0 %, no drops |
+| Now, built here, placed | +6.8 %, then 59 drops | drains to 0 %, no drops |
+
+  Read with the instruction counts: the present tree does v1.3.0's work in Tape Decode and its builds here
+  run 1.5 to 4 % behind v1.3.0's, which is inside what placement and run-to-run load move (the two runs
+  of one binary in the NTSC column differ by as much). Not separated further.
+
+Not run: Windows, macOS, arm64, a live capture device, a real tape through Tape Decode.
+
+### Older than this work, found on the way, not changed
+
+1. TAPE DECODE DOES NOT KEEP UP AT 40 MSPS ON THIS CPU, IN v1.3.0 EITHER (table above): PAL fills the
+   display buffer in about 12 s and then drops roughly one block in twelve, NTSC in about 28 s. It decodes
+   at the capture rate, 2.26 samples per PAL pixel, where the CVBS decoder resamples to 17.9 MSPS first.
+   This is the mechanism of the bug this file is about, in the other decoder.
+2. FIXED LEVEL MODE TAKES ITS LEVELS ONCE, AT THE START. `fixed_black_level` / `fixed_white_level` come
+   from the minimum and maximum of the first buffer after a cold start (or the first field's adaptive
+   levels, whichever runs first), the receiver's `fixed_gain_span` from the first valid gain, and they are
+   held from then on, by design also across a loss of sync. On an AC-coupled input the first buffer's
+   extremes depend on where it starts. Measured with the scenario of `run_cold_field_end_offset` (50 ohm
+   mode, Fixed levels, 6 kHz corner, offset stripe at each field end), started from 960 random positions
+   within one frame; "wrong" is the suite's own check (yellow bar not 0.35 brighter than the black bar at
+   row 240) after 12 fields:
+   - NTSC: 217 wrong in v1.3.0, 216 now. PAL: 97 and 87 (17 and 19 of them no picture at all).
+   - By input block size, NTSC, v1.3.0 / now: 228 / 229 at 16,384 samples, 242 / 240 at 32,768,
+     217 / 216 at 65,536 (the display block), 102 / 99 at 131,072, 59 / 60 at 262,144. The levels come
+     from the first buffer, and a longer one sees more of the signal.
+   - They stay wrong: on a grid of 480 starts, 96 are wrong at field 12 and 93 at field 60 (v1.3.0), 123
+     and 122 (now).
+   - With Auto levels on the same signal no picture is wrong (240 starts; 1 NTSC and 7 or 8 PAL starts
+     show no picture within 12 fields), in v1.3.0, 4c7e9e1 and now.
+   - A caution about the method. The first runs used a regular grid of starts, 11 lines apart, and showed
+     the present tree worse than v1.3.0: 252 wrong against 199. That was the grid. The bad starts lie in
+     bands narrower than its step, and the two resamplers cut the stream into blocks about one line apart
+     (libsoxr holds some 1,100 output samples back at the start), so one grid sampled the bands
+     differently for each. The present tree with libsoxr put back reproduced v1.3.0 start for start, a
+     wider pass band or no start-up hold changed nothing, and with random starts the two trees are equal
+     at every block size (numbers above).
+3. THE SUITE PASSES ONLY WHEN BUILT WITH GCC. Built with clang 14 and the project's flags it stops in
+   `run_cold_field_end_offset`: v1.3.0 in the PAL 8 kHz case, 4c7e9e1 and the present tree in the NTSC
+   6 kHz case, where the first displayed frame is wrong. Adding a print to that test makes the clang build
+   pass it. It is item 2 at start position 0: the fixture differs by a few counts between compilers and
+   builds (`-ffast-math`), and over the same 120 start positions the clang and GCC builds of one tree fail
+   equally often (NTSC first frame: 33 and 33 for v1.3.0, 44 and 44 for the present tree). The sanitizers
+   find no undefined behaviour and no uninitialised read. CI runs the suite in the Linux x86-64 job only
+   (GCC); the Windows x86-64 build is GCC too (UCRT64), Windows arm64 and macOS are built with clang, the
+   Windows jobs run one FLAC test and the macOS jobs none.
+4. COLD START WITH DEFAULT SETTINGS, clean signal, 480 start positions: the first displayed frame is wrong
+   in 20 (NTSC) and 40 (PAL) of them, in v1.3.0 and now alike; none is wrong after 30 fields.
+5. NTSC HUE BY INPUT RATE: through the panel the green bar of the NTSC fixture carries 0.11-0.18 blue at
+   16, 50, 64, 100, 120 and 140 MSPS, against 0.00-0.07 at 8, 10, 12, 20, 28.636, 40 and 80, in v1.3.0
+   and now, with either resampler. Untraced; the fixture generator has not been ruled out.
+
+### Left open
+
+- In the rules file ("Open after the 2026-12-17 quality check"): the five items above, the branch
+  placement option and the plain C margin.
+- The panel path is still above the 0.5x target of rule 1.
+- Structure, not touched: `decode_line_to_pixels`, `gui_cvbs_process_buffer` and
+  `cvbs_secam_decode_line` are several hundred lines each in a file of 11,900; the resampler's two run
+  loops repeat the output stepping, because the AVX2 one has to be compiled whole under its target
+  attribute; an unused `draw_w` parameter (the one warning the file has) and a dead store
+  (`luma_body_done`), both older than this work.
+- The synthetic fixtures are not bit-stable from build to build under `-ffast-math` (noted in the first
+  round): numbers printed by the suite can move by a few counts when the test file changes, and item 3
+  above is what that costs.
+
+## 2026-12-17 — Follow-up: the user's answers to the quality check (not user-verified yet)
+
+- harrypm 2026-12-17, answering the five points of the check: "1 all formats should be 20/24msps
+  downsampling", "2 if it does not cost anything this seems useful for Win/Linux", "3 I see the value here
+  it would need key dev notes and regresson testing", "4 ? expand on the value of this", "5 let's tab and go
+  over later".
+- Read as: (1) Tape Decode converts a faster capture to its tape family's rate before decoding, every
+  family; (2) branch padding as a build option for Windows and Linux, with its cost measured, because it is
+  not free; (3) Levels: Fixed takes its levels after lock instead of at the start, with dev notes and
+  regression tests; (4) an answer, no change; (5) the plain C margin, the NTSC hue by input rate and the
+  long functions stay as they are.
+
+### 1. Tape Decode at 20 / 24 MSPS (`signal/gui_cvbs.c`)
+
+- `video_tape_target_rate`: 20 MSPS for VHS / Betamax / Video8, 24 MSPS for S-VHS / Hi8 / U-matic, the
+  table the low-rate warning already shows. `video_tape_wants_resample`: only a capture more than 2 % faster
+  than that is converted; one at or below it is decoded as it comes, as before.
+- The conversion is the CVBS plugin's (`cvbs_resampler_t`, now shared): the polyphase filter where the rates
+  reduce to a short ratio (40 -> 20 is 1/2, 40 -> 24 is 3/5), libsoxr otherwise. A CX card's 28,636,363 Hz
+  shares no factor with 20 MSPS, and through libsoxr the conversion alone cost 0.31-0.37x of real time and
+  put NTSC at 1.00x. Tape Decode therefore takes the nearest short ratio within 1 ppm
+  (`VIDEO_TAPE_RATE_TOLERANCE`; 44/63 from 28.636 MSPS). That is allowed here and not in the CVBS plugin:
+  Tape Decode's rate stays untrusted (a tape's line rate is the deck's, and the decoder measures it), the
+  CVBS plugin's output rate is trusted and must be exact.
+- Time, 16 synthetic fields at 40 MSPS in, one core: PAL 1.14x -> 0.59x, NTSC 1.06x -> 0.75-0.77x, SECAM
+  0.69-0.70x at 20 MSPS; at 24 MSPS PAL 0.89-0.91x, NTSC 0.82-0.83x, SECAM 0.85-0.86x. The 24 MSPS
+  families keep up here with little to spare.
+- Test: `check_tape_decode_rate` (family table, ratios, the 2 % margin, nine decodes; rules file,
+  Contracts).
+
+### 2. Branch padding as a build option (`meson.build`, `meson_options.txt`)
+
+- `branch_padding` (feature, `auto`): GCC release builds for x86 Linux and Windows get
+  `-Wa,-mbranches-within-32B-boundaries` on the compile and link lines when the compiler accepts it.
+  Debug builds, clang (macOS, Android) and other CPUs are unchanged; `enabled` fails where it cannot apply,
+  `disabled` turns it off. The build log says which (`Branch padding (Intel JCC erratum): on`).
+- It is not free: `misrc_gui` text 6,960,162 -> 7,025,482 bytes (+0.94 %), and on the CVBS panel path
+  +0.75 % (PAL), +1.09 % (NTSC), +0.78 % (SECAM) instructions executed, all of them padding, on every CPU.
+  The gain is on Skylake-family Intel only: 10-13 % on that path here. Not timed on a CPU without the
+  erratum; not built on Windows (the same GCC and assembler option there).
+
+### 3. Levels: Fixed after lock (`signal/gui_cvbs.c`, `gui_cvbs.h`, `test/gui_cvbs_test.c`)
+
+The rule, its reasons and the numbers are in the rules file (incident 6, hard rule 11) and above
+`CVBS_FIXED_AGREE` in `gui_cvbs.c`. How it was arrived at:
+
+1. Before: Fixed held the cold-start seed of one buffer (direct path) and the span of the first line that
+   had one (50 ohm receiver). Measured over random start positions, synthetic and real (tables below).
+2. First rule: latch from three whole fields in a row whose line timing has settled and whose readings
+   agree within 1.5 % of the sync depth; at the 25th whole field, latch anyway from that field. Every
+   synthetic case passed. The clang build of the suite now passed too (its one failure was this bug).
+3. The same rule on the real HackDAC captures (48 random starts per path, 40 fields, Fixed against Auto
+   from the same start): 1 to 13 starts per path still held black more than 1 IRE off, one 2.10 IRE (PAL
+   start 420,973). A per-field trace of that start showed why: a partial first field seeded the committed
+   porch level 6 IRE high; the porch reading's clean subset (the lines within about 4 IRE of the committed
+   level) then held the lines of the post-VBI rise, and the reading walked down from +3 IRE by 30 to 50
+   counts a field while the all-lines mean stayed put. Three fields agreed on the way down.
+4. Offline, on recorded per-field traces of the real and synthetic starts, four variants of the rule were
+   replayed (`porch_now` or the committed level as the reading; the end of the wait holding the field's
+   reading or Auto's levels). The one kept: a field counts only when the committed level before it agrees
+   with its reading as well, and the end of the wait holds what Auto shows. On the real CVBS and Tape
+   Decode traces it held -0.13 to +0.36 IRE off the true porch, where the first rule held up to +2.16. On
+   an AC-coupled synthetic input whose picture level alternates by field, where every start reaches the
+   end of the wait, the committed porch level (which Auto's black follows) was -0.78 to +0.16 IRE off and
+   the field's own reading up to 3 IRE either way.
+5. Built, and measured again as built (below). The cost is time: the real captures latch after 6.9 to
+   10.5 fields on average instead of 4.9 to 7.8 (CVBS and Tape Decode paths).
+
+Real captures, held black minus Auto's settled porch after 40 fields, 48 random starts per path (HackDAC
+PAL and NTSC test patterns through the MISRC v1.5, 10 s at 40 MSPS each):
+
+| Path | Before | First rule | As built |
+|---|---|---|---|
+| PAL, CVBS | -10.04..-0.27 IRE (46 starts > 2 IRE) | +0.08..+2.10 (4 > 1 IRE) | +0.08..+0.32 |
+| PAL, Tape Decode | -10.12..-0.15 (46 > 2) | -0.13..+2.01 (6 > 1) | -0.13..+0.32 |
+| PAL, 50 ohm | -10.36..-0.96 (46 > 2) | -0.07..+1.61 (12 > 1) | -0.01..+0.28 |
+| NTSC, CVBS | -21.35..+0.59 (44 > 2) | -0.23..+1.59 (1 > 1) | -0.06..+0.22 |
+| NTSC, Tape Decode | -7.58..+0.92 (44 > 2) | +0.08..+1.69 (13 > 1) | +0.03..+0.25 |
+| NTSC, 50 ohm | -13.50..+0.09 (44 > 2) | -4.37..+1.00 (2 > 2) | -0.39..+0.17 |
+
+- Before, every start of the CVBS and Tape Decode paths ended with a 32x32 block of the final picture more
+  than 8 code values from Auto's (up to 86); now none does, on any path, except two NTSC 50 ohm starts
+  whose rows tear in Auto as well (rules file, open item 8).
+- Latched by field 40: all 48 starts on the PAL CVBS and Tape Decode paths and NTSC Tape Decode; 46 on PAL
+  50 ohm; 41 on NTSC CVBS and on NTSC 50 ohm. Each start that had not latched had accepted 0 to 18 fields
+  by then, in Auto as well (open items 7 to 9).
+- Auto's final frames are byte-identical before and after the change (36 of 36 compared).
+
+Synthetic bars (the suite's fixtures at 40 MSPS), as built, 480 random starts per case, 40 fields (SECAM
+14, the fixture's limit). Held values as the spread around their median over the starts, 32 counts per
+IRE; for 50 ohm the receiver's gain:
+
+| Case | Latched | After field (mean) | Held |
+|---|---|---|---|
+| PAL CVBS | 480 | 4-20 (6.7) | black -4..+0, white -1..+2 counts |
+| NTSC CVBS | 480 | 4-26 (7.9) | black -1..+1, white -2..+3 |
+| SECAM CVBS, 14 fields | 368 | 4-14 (6.5) | black -5..+13, white -1..+2 |
+| PAL Tape Decode | 480 | 4-20 (6.5) | black -5..+0, white -4..+1 |
+| NTSC Tape Decode | 479 | 4-21 (7.3) | black +0..+3, white -2..+7 |
+| SECAM Tape Decode, 14 fields | 463 | 4-14 (6.3) | black -5..+1, white -2..+2 |
+| PAL 50 ohm, DC-coupled | 480 | 5-6 (5.4) | gain -0.02..+0.02 % |
+| NTSC 50 ohm, DC-coupled | 480 | 5-6 (5.7) | -0.02..+0.11 % |
+| PAL 50 ohm, 100 Hz corner | 480 | 5-8 (5.6) | -0.08..+0.02 % |
+| NTSC 50 ohm, 100 Hz | 480 | 5-10 (6.1) | -0.02..+0.05 % |
+| PAL 50 ohm, 6 kHz | 465 | 5-13 (6.5) | -0.03..+0.11 % |
+| NTSC 50 ohm, 6 kHz | 480 | 6-18 (6.9) | -0.15..+0.30 % |
+| PAL 50 ohm, 8 kHz | 354 | 5-23 (8.0) | -0.59..+0.31 % |
+| NTSC 50 ohm, 8 kHz | 480 | 6-14 (7.1) | -0.05..+0.14 % |
+| PAL CVBS, 160 Hz corner and a dark stripe at each field end | 260 | 26-40 (27.9) | black -10..+16 |
+| NTSC CVBS, the same | 0 | | |
+
+Starts whose final picture is more than 0.10 off the settled one, Fixed / Auto from the same starts: PAL
+50 ohm 6 kHz 5 / 5, 8 kHz 124 / 128; SECAM CVBS 32 / 32, Tape Decode 10 / 10; NTSC Tape Decode 1 / 1 (the
+same start: 2 fields accepted, 8 rejected); 160 Hz and stripe, PAL 95 / 95, NTSC 342 / 342; 0 in every other
+case. None of them comes from Fixed: Auto shows the same (rules file, open items 10, 11 and 13).
+
+- The known start positions in `run_fixed_cold_starts` (40 MSPS samples into the suite's fixtures) and
+  what an earlier version of the rule held there (two fields within 3 %, no settled condition):
+  SECAM direct (settled porch 8,180 counts, 32 counts per IRE) 738,592: +208 counts; 1,545,188: +169;
+  899,895: +79. 50 ohm, NTSC 6 kHz corner (settled span 1,277.2) 1,005,496: -1.95 %; 1,003,461: -1.71 %.
+  NTSC 8 kHz 982,913: -2.17 %. PAL 6 kHz 635,205: -1.71 %. PAL 8 kHz 669,373: +4.14 %; 599,081: +3.98 %;
+  366,667: -2.37 %.
+- The suite's liveness check was "at least half of each case's starts latch within 14 fields". With the
+  committed-level condition two cases latch 71 % (PAL 50 ohm, 8 kHz corner) and 77 % (SECAM direct) of the
+  time per start, and two GCC builds of the same tree latched 4 and 6 of the 7 SECAM starts: one more lost
+  start and some build would fail. It is now "every case latches somewhere, and three quarters of all 48
+  starts do" (45 to 47 of 48 in the builds tried).
+
+### 4. What running the suite beyond GCC on x86-64 is worth (an answer; nothing changed)
+
+- Today CI runs `meson test` in the Linux x86-64 job only (GCC). The Linux arm64 job builds everything and
+  skips the tests (`if: matrix.arch == 'x86_64'`), the Windows jobs run one FLAC test, macOS none. So the
+  decoder code that arm64 users run (Apple Silicon, Linux arm64, Windows arm64), the plain C path, never
+  runs in CI; on x86 it runs only in a hand-made `-DCVBS_AVX2=0` build.
+- When tried, it found a real bug. The clang 14 build of the suite failed `run_cold_field_end_offset`; that
+  failure was incident 6 (Levels: Fixed held the start of the stream, in every release). The GCC build
+  passed the same test because its fixture came out a few counts differently under `-ffast-math`.
+- What such runs would catch: build-dependent float differences (fragile tests, and real bugs that hide
+  behind them, as above); faults in the plain C kernels that only arm64 runs; compiler-specific undefined
+  behaviour (the sanitizers find none today).
+- Cost: CI minutes and runner queues. The decoder suite takes 2 min 16 s (GCC) to 2 min 35 s (clang) on
+  this desktop, more on CI runners (`--timeout-multiplier 2`). The macOS and Windows arm64 runners are
+  scarce; the Linux arm64 runner already builds everything.
+- Cheapest first step: run the suite in the Linux arm64 job too (GCC on arm64, the plain C paths). Next: a
+  clang build of the suite in the Linux x86-64 job (a second compiler without a macOS runner). Not done: a
+  CI change is the user's call.
+
+### 5. Tabled by the user ("let's tab and go over later")
+
+The plain C margin and a NEON twin for the pixel loop, the NTSC hue by input rate, and the length of
+`decode_line_to_pixels`, `gui_cvbs_process_buffer` and `cvbs_secam_decode_line`. Rules file, open items 3
+and 4.
+
+### Verification of the follow-up (Linux x86-64, this workstation)
+
+- Harness suite, final tree, built by hand with the project's `-O3 -ffast-math` flags and LTO, five builds
+  run side by side while another long job was running: GCC 11.4 190 s; clang 14 198 s; GCC with
+  `-DCVBS_AVX2=0` (the plain C paths) 210 s; GCC without libsoxr 198 s; GCC with ASan, UBSan and
+  LeakSanitizer 630 s. All five pass, with no sanitizer report. `Levels Fixed cold starts:` 46, 47, 46, 46
+  and 46 of 48. Each build also prints about 20 `FAIL <case> bar N ch N` lines; those are messages, not
+  failed tests, with the same values as a run from before the follow-up (rules file, open item 14).
+- `scripts/build-local.sh` (static guards, build, smoke test): OK, the log shows
+  `Branch padding (Intel JCC erratum): on`. No new compiler warning in `gui_cvbs.c` or the test (the one
+  warning is the old unused `draw_w`).
+- `meson test -C build-local`: 78 / 78; `gui_cvbs_baseband` 169 s with another job running (the budget is
+  360 s). A first run under `nice -n 10` failed `gui_rf_preview_worker`, which checks that the RF preview
+  worker lowers its own scheduling priority; without `nice` it passes. Run the suite without `nice`.
+- The new tests were mutation-checked (rules file, Contracts): without the committed-level condition the
+  real-capture replay holds +68 counts (2.12 IRE) and fails; with the end of the wait holding the field's
+  own reading, the drift case fails and the wandering case holds +55 counts (1.7 IRE) and fails.
+- Instruction counts (callgrind, 8 synthetic fields at 40 MSPS, decoding thread). Panel path: PAL 867.5 M,
+  NTSC 632.4 M, SECAM 971.8 M, against 867.2 M, 631.3 M, 971.5 M before items 1-3 (+0.04 %, +0.18 %,
+  +0.03 %; the NTSC difference is all in `decode_line_to_pixels`, where item 3 added two per-line
+  counters, and the rest of it is code layout). Tape Decode through its plugin, 40 MSPS in: at 20 MSPS
+  (VHS) PAL 975 M, NTSC 1,028 M, SECAM 1,062 M; at 24 MSPS (S-VHS) 1,474 M, 1,143 M, 1,318 M; decoded at
+  40 MSPS as before, 1,613 M, 1,255 M, 1,437 M. PAL costs half as much again at 24 MSPS as at 20 MSPS: at
+  20 MSPS a PAL line is 1.13 samples per pixel and the vector pixel loop runs, at 24 MSPS it is 1.35 and
+  the loop is not offered (it would be slower there, quality check item 1).
+- Auto is unchanged: 36 final frames of the real captures in Auto (six starts on each of the six paths)
+  are byte-identical before and after item 3.
+- Not re-run on the final tree, because the machine was busy with another long job: the `LIVE profile:`
+  timings, the Tape Decode timings of item 1 and the GUI checks. Those were measured with item 1 in place
+  and before item 3, whose code runs once per field (the instruction counts above). The GUI check then:
+  `build-local/misrc_gui`, simulated 40 MSPS source, Tape Decode (VHS family, so 20 MSPS), 70 s per
+  standard; 34 `[BUFMGR] DISP:` readings each, all 0 % or 1 %, no waits, no drops (before item 1: the
+  Tape Decode table under "Quality check of the fix", Verification).
+- Not run at all: Windows, macOS, arm64; a live capture device; a real tape through Tape Decode; Levels:
+  Fixed in the GUI on a capture.

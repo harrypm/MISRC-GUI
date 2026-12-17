@@ -575,6 +575,33 @@ Recent capture regressions showed that small callback-gating changes can silentl
   stages, not the vector pixel loop. Not measured there.
 - Rule added to `cvbs_decoder_realtime_sync_rules.md`: profile lines for PAL, NTSC and SECAM with every
   change to shared decoder code, and a simulated-source GUI check per standard (step 7).
+- Quality check of that fix, same day: it was right for 40 MSPS through the Video panel and wrong in three
+  places it had not been measured. Tape Decode (and any capture-rate decode) got 20-25 % slower because the
+  vector pixel loop was offered where it cannot form a group; inputs slower than the panel rate lost colour
+  through the new resampler; the SECAM carrier table was rebuilt on most lines of a direct feed. All three
+  fixed, with tests. Rules added: measure the panel path AND the capture-rate path; nothing kept between
+  lines is keyed on the measured rate.
+- The check also turned up older weaknesses. The user answered it point by point the same day, and the
+  follow-up (prompt log, section "Follow-up") did this:
+  - Tape Decode converts a faster capture to its tape family's rate before decoding: 20 MSPS for VHS /
+    Video8 / Betamax, 24 MSPS for S-VHS / Hi8 / U-matic. At 40 MSPS in it ran above real time on one core
+    here, in v1.3.0 too, and the display buffer overflowed after 12 to 28 s; it now runs at 0.59x (PAL)
+    to 0.77x (NTSC) at 20 MSPS. The 24 MSPS families leave little headroom (0.82x to 0.91x).
+  - Branch padding is a build option (`branch_padding`), on by default in GCC release builds for x86 Linux
+    and Windows. It is not free: about 1 % more code and instructions on every CPU, for 10-13 % on
+    Skylake-family Intel.
+  - Levels: Fixed latches after lock, from three whole, settled fields that agree, and only once the
+    decoder's own committed porch level agrees as well. That last condition was found on a real capture:
+    without it Fixed held black 2.1 IRE high. On the HackDAC PAL and NTSC captures the held black is now
+    within 0.4 IRE of Auto's on every path; before, it was up to 10 IRE (PAL) and 21 IRE (NTSC) off. Hard
+    rule 11 in the rules file; regression tests mutation-checked.
+  - The suite passes when built with clang 14: its one failing test was that Fixed bug. CI still runs the
+    suite in GCC builds only.
+  - Tabled by the user: the plain C margin (arm64), NTSC hue by input rate, the longest functions.
+- Still true: timing deltas of a few percent between two builds on this workstation are branch placement
+  (Skylake-family Intel), not code. The rules file says how to tell: count instructions, or build both
+  sides with the placement option. New findings, all older than this work, are in the rules file's open
+  list (items 7 to 14).
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)

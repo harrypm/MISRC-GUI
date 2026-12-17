@@ -125,6 +125,41 @@ if host_system != 'windows' and host_system != 'cygwin'
   cflags += ['-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE']
 endif
 
+# Branch padding for Intel's Skylake family (Skylake to Cascade Lake; Intel
+# notice 000055650, the "Jump Conditional Code" erratum). On those CPUs a jump
+# that crosses or ends on a 32-byte boundary is kept out of the
+# decoded-instruction cache, and which jumps do so changes with every edit to
+# a source file. The assembler option pads the code so that none does.
+# Measured 2026-12-17, i9-7980XE, GCC 11.4 on Linux:
+# - gain there: CVBS panel decode 10-13 % faster (PAL 0.60x -> 0.52x of real
+#   time, NTSC 0.57x -> 0.51x, SECAM 0.68x -> 0.61x), and two builds of the
+#   same source time the same again (they differed by about 5 % either way);
+# - cost everywhere: misrc_gui 0.9 % larger (64 KB), and 0.8-1.1 % more
+#   instructions executed on that path, all of them padding. Not timed on a
+#   CPU without the erratum.
+# The link line needs the option too: with LTO the code is generated there.
+# GCC on x86 Linux and Windows only. clang spells the option differently and
+# is left alone, so macOS and Android builds are unchanged.
+# -Dbranch_padding=disabled builds without it.
+branch_padding = get_option('branch_padding')
+branch_padding_arg = '-Wa,-mbranches-within-32B-boundaries'
+branch_padding_target = ((host_cpu_family == 'x86_64' or host_cpu_family == 'x86') and
+                         (host_system == 'linux' or host_system == 'windows' or host_system == 'cygwin') and
+                         meson.get_compiler('c').get_id() == 'gcc')
+if branch_padding.disabled()
+  message('Branch padding (Intel JCC erratum): disabled by option')
+elif debug_build and not branch_padding.enabled()
+  message('Branch padding (Intel JCC erratum): off in debug builds')
+elif branch_padding_target and meson.get_compiler('c').has_argument(branch_padding_arg)
+  add_project_arguments(branch_padding_arg, language: 'c')
+  add_project_link_arguments(branch_padding_arg, language: 'c')
+  message('Branch padding (Intel JCC erratum): on')
+elif branch_padding.enabled()
+  error('branch_padding=enabled needs GCC on x86 Linux or Windows and an assembler that accepts ' + branch_padding_arg)
+else
+  message('Branch padding (Intel JCC erratum): not used for this target')
+endif
+
 if host_cpu_family == 'x86_64'
   nasm_flags = []
   if host_system == 'windows' or host_system == 'cygwin'
@@ -1232,7 +1267,10 @@ if raylib_dep.found()
       override_options: ['b_lto=true', 'optimization=2'],
     )
         # Measured ~142 s on an 18-core desktop (over the old 120 s budget).
-        test('gui_cvbs_baseband', cvbs_baseband_test, timeout: 300)
+        # 2026-12-17, i9-7980XE, idle: 136 s built with GCC 11.4, 155 s with
+        # clang 14 (the Levels: Fixed cold-start cases added ~17 s). The
+        # budget keeps more than twice the slower of the two.
+        test('gui_cvbs_baseband', cvbs_baseband_test, timeout: 360)
     cvbs_field_order_test = executable('gui_cvbs_field_order_test',
       ['test/gui_cvbs_field_order_test.c', 'common/rb_event.c', 'misrc_gui/signal/gui_trigger.c', 'misrc_gui/signal/gui_hs_trigger.c',
        'misrc_gui/signal/gui_vectorscope.c', 'misrc_gui/signal/gui_wfm.c',
