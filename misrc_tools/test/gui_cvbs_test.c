@@ -2806,6 +2806,184 @@ static void check_ntsc_temporal_rgb(void) {
     free(dec);
 }
 
+// Decode a fixture at the panel's rate and return a copy of the displayed
+// frame. system: 0 PAL, 1 NTSC, 2 SECAM.
+static uint8_t *decode_kernel_frame(int system, bool with_burst, size_t *bytes) {
+    const double rate = system == 1 ? 14300000.0 : 17900000.0;
+    cvbs_decoder_t decoder;
+    assert(gui_cvbs_init(&decoder));
+    gui_cvbs_set_format(&decoder, system);
+    decoder.colour_mode = CVBS_COLOUR_AUTO;
+    size_t length = 0;
+    int16_t *sig;
+    if (system == 2) {
+        gen_secam_cfg_t cfg = {8, rate, 0.0, true};
+        sig = gen_secam(&cfg, &length);
+    } else {
+        gen_cfg_t cfg = {system == 0, rate, 8, with_burst, -1, &length};
+        sig = gen_baseband(&cfg);
+    }
+    assert(sig && length > 0);
+    run_decoder(&decoder, sig, length, rate, false);
+    gui_cvbs_swap_buffers(&decoder);
+    assert(decoder.pll.locked && decoder.state.frames_decoded >= 3);
+    *bytes = (size_t)decoder.frame_width * (size_t)decoder.frame_height * 3u;
+    uint8_t *frame = malloc(*bytes);
+    assert(frame && decoder.display_front);
+    memcpy(frame, decoder.display_front, *bytes);
+    gui_cvbs_cleanup(&decoder);
+    free(sig);
+    return frame;
+}
+
+// The AVX2 kernels (pixel loop, SECAM band filter, discriminator, luma
+// notch) against the plain C loops every other CPU runs, and the SECAM
+// notch's look-ahead forms against its reference biquad: the same picture
+// to one code value.
+static void check_vector_paths_match(void) {
+    static const struct { int system; bool burst; const char *name; } cases[] = {
+        {0, true, "PAL colour"}, {0, false, "PAL no-burst"}, {1, true, "NTSC colour"},
+        {1, false, "NTSC no-burst"}, {2, true, "SECAM"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        size_t bytes[3] = {0};
+        uint8_t *frame[3] = {NULL};
+        for (int mode = 0; mode < 3; mode++) {
+            if (mode == 2 && cases[c].system != 2) continue;
+            g_cvbs_vector = mode == 0;
+            g_cvbs_secam_notch_ahead = mode != 2;
+            frame[mode] = decode_kernel_frame(cases[c].system, cases[c].burst, &bytes[mode]);
+        }
+        g_cvbs_vector = true;
+        g_cvbs_secam_notch_ahead = true;
+        for (int mode = 1; mode < 3; mode++) {
+            if (!frame[mode]) continue;
+            assert(bytes[mode] == bytes[0]);
+            size_t differing = 0;
+            for (size_t k = 0; k < bytes[0]; k++) {
+                const int delta = abs((int)frame[0][k] - (int)frame[mode][k]);
+                assert(delta <= 1);
+                differing += delta != 0;
+            }
+            printf("%s: %s differs from the vector path in %zu of %zu bytes (by 1)\n", cases[c].name,
+                   mode == 1 ? "plain C" : "reference notch", differing, bytes[0]);
+            assert(differing * 1000u < bytes[0]);
+        }
+        for (int mode = 0; mode < 3; mode++) free(frame[mode]);
+    }
+}
+
+// Run a tone through the panel resampler in uneven blocks; returns its
+// output amplitude at the frequency the tone lands on.
+static double poly_tone_amplitude(uint32_t in_rate, uint32_t out_rate, double tone_hz, double out_hz) {
+    enum { IN = 400000 };
+    cvbs_poly_t *p = cvbs_poly_create(in_rate, out_rate);
+    assert(p);
+    int16_t *in = malloc(IN * sizeof(int16_t)), *out = malloc(IN * sizeof(int16_t));
+    assert(in && out);
+    for (int k = 0; k < IN; k++)
+        in[k] = (int16_t)lrint(10000.0 * sin(2.0 * TEST_PI * tone_hz * k / in_rate));
+    size_t total = 0, pos = 0;
+    while (pos < IN) {
+        size_t chunk = (pos & 1) ? 4093u : 8191u, made = 0;
+        if (chunk > IN - pos) chunk = IN - pos;
+        assert(cvbs_poly_process(p, in + pos, chunk, out + total, IN - total, &made));
+        total += made;
+        pos += chunk;
+    }
+    // Amplitude by projection on the tone, past the start-up.
+    double re = 0.0, im = 0.0;
+    size_t used = 0;
+    for (size_t k = 2000; k < total; k++, used++) {
+        const double ph = 2.0 * TEST_PI * out_hz * (double)k / out_rate;
+        re += out[k] * cos(ph);
+        im += out[k] * sin(ph);
+    }
+    cvbs_poly_destroy(p);
+    free(in);
+    free(out);
+    return 2.0 * sqrt(re * re + im * im) / (double)used;
+}
+
+// The panel's 40 MSPS -> 17.9 / 14.3 MSPS resampler: exact rate, level and
+// video band kept, everything that would alias removed, and the same
+// output however the stream is cut into blocks.
+static void check_panel_resampler(void) {
+    for (int system = 0; system < 2; system++) {
+        const uint32_t in_rate = 40000000u, out_rate = system ? 14300000u : 17900000u;
+        enum { IN = 300000 };
+        int16_t *in = malloc(IN * sizeof(int16_t));
+        int16_t *whole = malloc(IN * sizeof(int16_t)), *parts = malloc(IN * sizeof(int16_t));
+        assert(in && whole && parts);
+        uint32_t seed = 7;
+        for (int k = 0; k < IN; k++) {
+            seed = seed * 1664525u + 1013904223u;
+            in[k] = (int16_t)(12000 + (int)((seed >> 20) & 1023) - 512);
+        }
+        for (int vector = 1; vector >= 0; vector--) {
+            g_cvbs_vector = vector != 0;
+            cvbs_poly_t *one = cvbs_poly_create(in_rate, out_rate);
+            cvbs_poly_t *cut = cvbs_poly_create(in_rate, out_rate);
+            assert(one && cut);
+            size_t n_whole = 0, n_parts = 0, pos = 0;
+            assert(cvbs_poly_process(one, in, IN, whole, IN, &n_whole));
+            while (pos < IN) {
+                size_t chunk = 1 + (pos * 7 + 13) % 5000, made = 0;
+                if (chunk > IN - pos) chunk = IN - pos;
+                assert(cvbs_poly_process(cut, in + pos, chunk, parts + n_parts, IN - n_parts, &made));
+                n_parts += made;
+                pos += chunk;
+            }
+            // Exact rate: the output count follows the input count to the
+            // filter's latency, and block boundaries change nothing.
+            const double expected = (double)IN * out_rate / in_rate;
+            assert(fabs((double)n_whole - expected) < 0.5 * one->taps * out_rate / in_rate + 2.0);
+            assert(n_parts == n_whole && !memcmp(whole, parts, n_whole * sizeof(int16_t)));
+            // Level: noise around 12000 stays around 12000 from the first
+            // output (the start is primed, not stepped up from zero).
+            double mean = 0.0;
+            for (size_t k = 0; k < n_whole; k++) {
+                assert(whole[k] > 11000 && whole[k] < 13000);
+                mean += whole[k];
+            }
+            mean /= (double)n_whole;
+            assert(fabs(mean - 12000.0) < 2.0);
+            // The plain C path gives the vector path's output exactly.
+            if (!vector) {
+                g_cvbs_vector = true;
+                cvbs_poly_t *ref = cvbs_poly_create(in_rate, out_rate);
+                size_t n_ref = 0;
+                assert(ref && cvbs_poly_process(ref, in, IN, parts, IN, &n_ref));
+                assert(n_ref == n_whole && !memcmp(whole, parts, n_whole * sizeof(int16_t)));
+                cvbs_poly_destroy(ref);
+            }
+            cvbs_poly_destroy(one);
+            cvbs_poly_destroy(cut);
+        }
+        g_cvbs_vector = true;
+        free(in);
+        free(whole);
+        free(parts);
+
+        // Video band flat to the colour carrier and beyond; a tone above the
+        // output's Nyquist frequency must not come back as an alias.
+        const double fsc = system ? 3579545.0 : 4433618.75;
+        const double gain_1 = poly_tone_amplitude(in_rate, out_rate, 1000000.0, 1000000.0) / 10000.0;
+        const double gain_c = poly_tone_amplitude(in_rate, out_rate, fsc, fsc) / 10000.0;
+        const double gain_5 = poly_tone_amplitude(in_rate, out_rate, fsc + 1000000.0, fsc + 1000000.0) / 10000.0;
+        const double stop_hz = 0.5 * out_rate + 1500000.0;
+        const double alias = poly_tone_amplitude(in_rate, out_rate, stop_hz, out_rate - stop_hz) / 10000.0;
+        printf("panel resampler %.1f MSPS: gain 1 MHz %.4f, fsc %.4f, fsc + 1 MHz %.4f, alias of %.2f MHz %.1f dB\n",
+               out_rate / 1e6, gain_1, gain_c, gain_5, stop_hz / 1e6, 20.0 * log10(alias + 1e-9));
+        assert(fabs(gain_1 - 1.0) < 0.005 && fabs(gain_c - 1.0) < 0.005 && fabs(gain_5 - 1.0) < 0.005);
+        assert(alias < 0.002);   // -54 dB
+    }
+    // Rates without a small ratio (CX cards at 28.636 MSPS) are not this
+    // resampler's: the plugin then uses soxr.
+    assert(!cvbs_poly_create(28636363u, 17900000u));
+    assert(!cvbs_poly_create(40000000u, 40000000u));
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--raw-h-replay")) {
         run_raw_h_replay(argv[2]);
@@ -2856,6 +3034,8 @@ int main(int argc, char **argv) {
     check_ntsc_frame_comb_motion();
     check_ntsc_luma_aperture();
     check_ntsc_rgb_kernels();
+    check_panel_resampler();
+    check_vector_paths_match();
     // Rate awareness: the SAME geometry decodes at 40 MSPS and 25 MSPS
     // (the legacy decoder only worked at exactly 40 MSPS).
     run_format(true, 40000000.0, true);

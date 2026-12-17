@@ -559,6 +559,24 @@ Recent capture regressions showed that small callback-gating changes can silentl
   - Audio monitor: `Audio Mon` audible and `BUF_CAPTURE_AUDIO` no longer pinned at 0%.
 - Prefer minimal, isolated fixes in `frame_parser`, `gui_capture`, `gui_extract`, and `gui_audio`; avoid unrelated UI/settings churn during capture debugging.
 
+
+## 2026-12-17 CVBS decoder: PAL / SECAM slower than real time again (v1.3.0)
+
+- Symptom: "PAL/SECAM decoder is unstable after 5~10 seconds, NTSC is dead stable" (v1.3.0, live and
+  playback). Same mechanism as 2026-10-19: the panel decode cost more than real time, `BUF_DISPLAY`
+  overran and every dropped block was a jump in the stream.
+- Measured (harness, i9-7980XE, 10 s at 40 MSPS): PAL 1.05x, SECAM 1.23x, NTSC 0.75x of real time. The
+  cost had crept up release by release (v1.2.6 0.81x, v1.2.7 0.86x, v1.2.8 1.02x); only NTSC had a
+  vector pixel path.
+- Fix (`signal/gui_cvbs.c` only, sync logic untouched): vector pixel loop for PAL / SECAM / gray lines,
+  a polyphase FIR panel resampler in place of soxr for 40 MSPS, cheaper SECAM chroma stages. Now PAL
+  0.59x, NTSC 0.58x, SECAM 0.69x; GUI display buffer at 0 % with 0 drops in all three for 70-150 s.
+- arm64 (Apple Silicon, Linux arm64) runs the plain C loops: it gets the resampler and the SECAM
+  stages, not the vector pixel loop. Not measured there.
+- Rule added to `cvbs_decoder_realtime_sync_rules.md`: profile lines for PAL, NTSC and SECAM with every
+  change to shared decoder code, and a simulated-source GUI check per standard (step 7).
+- Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
+
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
 
 - Report: bottom status bar dynamic scaling does not correctly preserve variable spacing once UI scale/window constraints tighten.

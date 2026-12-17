@@ -855,6 +855,11 @@ static bool g_cvbs_subsample_line = true;   // Tests compare against whole-sampl
 // The burst goes through the same chain, so the burst-referenced gain
 // cancels the chain's gain. Luma keeps the raw line's box mean.
 static bool g_cvbs_pic_comb = true;   // Tests compare against bandpass alone
+// The generic pixel loop's vector path (cvbs_pixels4: PAL / SECAM / gray
+// lines, four pixels per AVX2 vector). Off = the scalar loop for every pixel.
+// Tests clear this to run the plain C loops, as a CPU without AVX2 does,
+// and compare the two (see cvbs_ntsc_vector_supported).
+static bool g_cvbs_vector = true;
 #define CVBS_H_REFINE_OFFSET ((double)CVBS_SYNC_EDGE_DELAY_SAMPLES)
 
 static double cvbs_h_box(const int16_t *ring, int64_t k, int h) {
@@ -1056,6 +1061,24 @@ static bool cvbs_refine_h_edge(const cvbs_vsync_state_t *vs, double rate_hz,
 #define CVBS_SECAM_CLICK_LEVEL  1.0         // concealment level (reference default)
 #define CVBS_SECAM_PORCH_TAIL_HZ_GATE 78125.0 // porch median plausibility vs pair
 
+// Vector kernels: x86 built with GCC or clang gets AVX2 versions of the hot
+// loops, compiled by function attribute and chosen at run time
+// (cvbs_ntsc_vector_supported). Every other target (ARM, MSVC) runs the
+// plain C loops beside them, which stay the reference the harness compares
+// against.
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#define CVBS_NTSC_AVX2 1
+#else
+#define CVBS_NTSC_AVX2 0
+#endif
+#if CVBS_NTSC_AVX2
+#include <immintrin.h>
+#define CVBS_AVX2_TARGET __attribute__((target("avx2,no-fma")))
+#endif
+static bool cvbs_ntsc_vector_supported(void);
+// Tests clear this to run the luma notch in its reference form.
+static bool g_cvbs_secam_notch_ahead = true;
+
 // Discriminator taps: maximally-flat central difference (K=4), the
 // reference's exact coefficients.
 static const double g_secam_diff_taps[9] = {
@@ -1066,7 +1089,14 @@ static const double g_secam_diff_taps[9] = {
 // Per-line scratch (display-thread-owned, like g_filtered_line):
 static double g_secam_mix_re[FILTERED_LINE_MAX];     // mixed-down full rate
 static double g_secam_mix_im[FILTERED_LINE_MAX];
+// Mix-down carrier e^{-jwk}, kept between lines: it only depends on the
+// block centre and the rate, which move at field commits at most.
+static double g_secam_car_re[FILTERED_LINE_MAX];     // cos(w k)
+static double g_secam_car_im[FILTERED_LINE_MAX];     // -sin(w k)
+static double g_secam_car_dphase = -1.0;             // w the table was built for
+static int    g_secam_car_n = 0;                     // entries built
 static double g_secam_lpre[CVBS_SECAM_MAX_DEC];      // band-only analytic (porch path)
+static double g_secam_env[CVBS_SECAM_MAX_DEC];       // its envelope (bell-free)
 static double g_secam_lpim[CVBS_SECAM_MAX_DEC];
 static double g_secam_ire[CVBS_SECAM_MAX_DEC];       // band x bell analytic
 static double g_secam_iim[CVBS_SECAM_MAX_DEC];
@@ -1317,15 +1347,119 @@ static void cvbs_secam_build_filters(double rate, double block_centre_hz) {
     g_secam_coeffs_valid = true;
 }
 
-// In-place SECAM luma notch on the filtered line.
+// In-place SECAM luma notch on the filtered line: the biquad
+//   y[n] = t[n] - a1 y[n-1] - a2 y[n-2],  t[n] = b0 x[n] + b1 x[n-1] + b2 x[n-2].
+// Evaluated directly (the reference form, last in the function), every
+// sample waits on the one before it: 6 us of a 32 us SECAM line
+// (2026-12-17). Both fast forms are the same filter with the feedback moved
+// further back, by multiplying numerator and denominator with the same
+// polynomial.
+#if CVBS_NTSC_AVX2
+// Four samples per vector. With D(z) = 1 + a1 z^-1 + a2 z^-2:
+//   D(z) D(-z)                 = 1 + p z^-2 + q z^-4,   p = 2 a2 - a1^2, q = a2^2
+//   (that) (1 - p z^-2 + q z^-4) = 1 + P z^-4 + Q z^-8, P = 2 q - p^2,   Q = q^2
+// so y[n] = u[n] - P y[n-4] - Q y[n-8], with u the input through the 9-tap
+// numerator g = N(z) D(-z) (1 - p z^-2 + q z^-4). The added poles sit on the
+// original pole radius, so their cancellation is numerically safe at any
+// notch frequency. The start state is the reference's: input and output
+// held at the first sample (exact for the unity DC gain the design sets).
+static double g_secam_notch_x[FILTERED_LINE_MAX + 8];
+CVBS_AVX2_TARGET static void cvbs_secam_notch_line_avx2(int16_t *line, int n) {
+    const double a1 = g_secam_notch_a1, a2 = g_secam_notch_a2;
+    const double p = 2.0 * a2 - a1 * a1, q = a2 * a2;
+    const double P = 2.0 * q - p * p, Q = q * q;
+    const double nb[3] = { g_secam_notch_b0, g_secam_notch_b1, g_secam_notch_b2 };
+    const double dm[3] = { 1.0, -a1, a2 };
+    const double d2[5] = { 1.0, 0.0, -p, 0.0, q };
+    double nd[5] = { 0.0 }, g[9] = { 0.0 };
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) nd[i + j] += nb[i] * dm[j];
+    for (int i = 0; i < 5; i++)
+        for (int j = 0; j < 5; j++) g[i + j] += nd[i] * d2[j];
+
+    double *x = g_secam_notch_x;
+    const double first = (double)line[0];
+    for (int k = 0; k < 8; k++) x[k] = first;
+    int i = 0;
+    for (; i + 4 <= n; i += 4)
+        _mm256_storeu_pd(x + 8 + i,
+                         _mm256_cvtepi32_pd(_mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i *)(line + i)))));
+    for (; i < n; i++) x[8 + i] = (double)line[i];
+
+    __m256d gk[9];
+    for (int k = 0; k < 9; k++) gk[k] = _mm256_set1_pd(g[k]);
+    const __m256d vP = _mm256_set1_pd(P), vQ = _mm256_set1_pd(Q);
+    const __m256d lo = _mm256_set1_pd(-32768.0), hi = _mm256_set1_pd(32767.0);
+    const __m256d sign = _mm256_set1_pd(-0.0), half = _mm256_set1_pd(0.5);
+    __m256d y4 = _mm256_set1_pd(first), y8 = y4;   // y[n-4..n-1], y[n-8..n-5]
+    for (i = 0; i + 4 <= n; i += 4) {
+        const double *xi = x + 8 + i;
+        __m256d u = _mm256_mul_pd(gk[0], _mm256_loadu_pd(xi));
+        for (int k = 1; k < 9; k++) u = _mm256_add_pd(u, _mm256_mul_pd(gk[k], _mm256_loadu_pd(xi - k)));
+        __m256d y = _mm256_sub_pd(_mm256_sub_pd(u, _mm256_mul_pd(vQ, y8)), _mm256_mul_pd(vP, y4));
+        y8 = y4;
+        y4 = y;
+        // Clamp, then round half away from zero by add-and-truncate, like
+        // the reference.
+        y = _mm256_min_pd(_mm256_max_pd(y, lo), hi);
+        y = _mm256_add_pd(y, _mm256_or_pd(_mm256_and_pd(y, sign), half));
+        const __m128i v = _mm256_cvttpd_epi32(y);
+        _mm_storel_epi64((__m128i *)(line + i), _mm_packs_epi32(v, v));
+    }
+    double h4[4], h8[4];
+    _mm256_storeu_pd(h4, y4);
+    _mm256_storeu_pd(h8, y8);
+    for (int j = 0; i < n; i++, j++) {
+        double u = 0.0;
+        for (int k = 0; k < 9; k++) u += g[k] * x[8 + i - k];
+        double y0 = u - Q * h8[j] - P * h4[j];
+        if (y0 > 32767.0) y0 = 32767.0;
+        if (y0 < -32768.0) y0 = -32768.0;
+        line[i] = (int16_t)(y0 + (y0 >= 0.0 ? 0.5 : -0.5));
+    }
+}
+#endif
+
 static void cvbs_secam_notch_line(int16_t *line, int n) {
+    const double b0 = g_secam_notch_b0, b1 = g_secam_notch_b1, b2 = g_secam_notch_b2;
+    const double a1 = g_secam_notch_a1, a2 = g_secam_notch_a2;
+    // Both fast forms start from "everything before the line sat at its
+    // first sample", which is the reference's start state only at unity DC
+    // gain.
+    const bool unity_dc = fabs((b0 + b1 + b2) - (1.0 + a1 + a2)) < 1e-9;
+#if CVBS_NTSC_AVX2
+    if (g_cvbs_secam_notch_ahead && unity_dc && n >= 8 && n <= FILTERED_LINE_MAX &&
+        cvbs_ntsc_vector_supported()) {
+        cvbs_secam_notch_line_avx2(line, n);
+        return;
+    }
+#endif
     double x1 = line[0], x2 = line[0];
     double y1 = line[0], y2 = line[0];
+    if (g_cvbs_secam_notch_ahead && unity_dc && fabs(a1) < 0.5) {
+        // Plain C, two steps ahead: substituting y[n-1] gives
+        //   y[n] = t[n] - a1 t[n-1] + (a1^2 - a2) y[n-2] + a1 a2 y[n-3].
+        // This adds a pole at z = a1, safe to cancel only while |a1| is well
+        // inside the unit circle (-0.12 at the panel's 17.9 MSPS); other
+        // rates keep the reference form.
+        const double c2 = a1 * a1 - a2, c3 = a1 * a2;
+        double y3 = line[0];
+        double t1 = y1 + a1 * y2 + a2 * y3;   // t[-1] of the held start state
+        for (int i = 0; i < n; i++) {
+            double x0 = (double)line[i];
+            double t0 = b0 * x0 + b1 * x1 + b2 * x2;
+            double y0 = (t0 - a1 * t1 + c3 * y3) + c2 * y2;
+            x2 = x1; x1 = x0; t1 = t0;
+            y3 = y2; y2 = y1; y1 = y0;
+            if (y0 > 32767.0) y0 = 32767.0;
+            if (y0 < -32768.0) y0 = -32768.0;
+            line[i] = (int16_t)(y0 + (y0 >= 0.0 ? 0.5 : -0.5));
+        }
+        return;
+    }
     for (int i = 0; i < n; i++) {
         double x0 = (double)line[i];
-        double y0 = g_secam_notch_b0 * x0 + g_secam_notch_b1 * x1
-                    + g_secam_notch_b2 * x2
-                    - g_secam_notch_a1 * y1 - g_secam_notch_a2 * y2;
+        double y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
         x2 = x1; x1 = x0;
         y2 = y1; y1 = y0;
         // Round half away from zero by add-and-truncate (no libm call per
@@ -1336,16 +1470,127 @@ static void cvbs_secam_notch_line(int16_t *line, int n) {
     }
 }
 
-// Median of a small double array (insertion sort; porch windows are ~10).
+// Median of a double array: the element a full sort would leave at
+// count / 2, found by selection (the array is left partly ordered). The
+// per-line envelope median runs this over ~115 values; the insertion sort
+// it replaced was 3.5 us of every SECAM line (2026-12-17).
 static double cvbs_secam_median(double *v, int count) {
     if (count <= 0) return 0.0;
-    for (int i = 1; i < count; i++) {
-        double x = v[i];
-        int j = i - 1;
-        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; }
-        v[j + 1] = x;
+    const int k = count / 2;
+    int lo = 0, hi = count - 1;
+    while (lo < hi) {
+        const double pivot = v[lo + (hi - lo) / 2];
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (v[i] < pivot) i++;
+            while (v[j] > pivot) j--;
+            if (i <= j) {
+                double t = v[i];
+                v[i] = v[j];
+                v[j] = t;
+                i++;
+                j--;
+            }
+        }
+        if (k <= j) hi = j;
+        else if (k >= i) lo = i;
+        else break;
     }
-    return v[count / 2];
+    return v[k];
+}
+
+// Band low-pass of one decimated output: the taps against the mixed-down
+// line, both components.
+#if CVBS_NTSC_AVX2
+CVBS_AVX2_TARGET static void cvbs_secam_band_fir_avx2(const double *re, const double *im, const double *taps,
+                                                      int ntaps, double *out_re, double *out_im) {
+    __m256d ar0 = _mm256_setzero_pd(), ar1 = ar0, ai0 = ar0, ai1 = ar0;
+    int t = 0;
+    for (; t + 8 <= ntaps; t += 8) {
+        const __m256d k0 = _mm256_loadu_pd(taps + t), k1 = _mm256_loadu_pd(taps + t + 4);
+        ar0 = _mm256_add_pd(ar0, _mm256_mul_pd(k0, _mm256_loadu_pd(re + t)));
+        ar1 = _mm256_add_pd(ar1, _mm256_mul_pd(k1, _mm256_loadu_pd(re + t + 4)));
+        ai0 = _mm256_add_pd(ai0, _mm256_mul_pd(k0, _mm256_loadu_pd(im + t)));
+        ai1 = _mm256_add_pd(ai1, _mm256_mul_pd(k1, _mm256_loadu_pd(im + t + 4)));
+    }
+    ar0 = _mm256_add_pd(ar0, ar1);
+    ai0 = _mm256_add_pd(ai0, ai1);
+    const __m128d r2 = _mm_add_pd(_mm256_castpd256_pd128(ar0), _mm256_extractf128_pd(ar0, 1));
+    const __m128d i2 = _mm_add_pd(_mm256_castpd256_pd128(ai0), _mm256_extractf128_pd(ai0, 1));
+    double ar = _mm_cvtsd_f64(_mm_add_sd(r2, _mm_unpackhi_pd(r2, r2)));
+    double ai = _mm_cvtsd_f64(_mm_add_sd(i2, _mm_unpackhi_pd(i2, i2)));
+    for (; t < ntaps; t++) {
+        ar += taps[t] * re[t];
+        ai += taps[t] * im[t];
+    }
+    *out_re = ar;
+    *out_im = ai;
+}
+#endif
+
+// FM discriminator over [i0, i1) of a decimated analytic line: the 9-tap
+// maximally-flat central difference gives the phase derivative,
+// f = centre + scale * Im(conj(a) a') / |a|^2. Edge-clamped; the reference
+// form, and the line edges of the vector path.
+static void cvbs_secam_discriminate_span(const double *re, const double *im, double *f, int i0, int i1,
+                                         int count, double centre, double scale) {
+    for (int i = i0; i < i1; i++) {
+        double ar = re[i], ai = im[i];
+        double mag2 = ar * ar + ai * ai;
+        if (mag2 < 1e-9) {
+            f[i] = centre;
+            continue;
+        }
+        double dr = 0.0, di = 0.0;
+        for (int m = -4; m <= 4; m++) {
+            if (m == 0) continue;
+            int j = i - m;
+            if (j < 0) j = 0;
+            if (j >= count) j = count - 1;
+            double tap = g_secam_diff_taps[m + 4];
+            dr += tap * re[j];
+            di += tap * im[j];
+        }
+        // Im(conj(a) * a') = ar*di - ai*dr
+        f[i] = centre + scale * (ar * di - ai * dr) / mag2;
+    }
+}
+
+#if CVBS_NTSC_AVX2
+// The interior four at a time: the caller keeps i - 4 and i + 7 inside the
+// line. Returns the first index not done.
+CVBS_AVX2_TARGET static int cvbs_secam_discriminate4(const double *re, const double *im, double *f, int i, int end,
+                                                     double centre, double scale) {
+    const __m256d vcentre = _mm256_set1_pd(centre), vscale = _mm256_set1_pd(scale);
+    const __m256d tiny = _mm256_set1_pd(1e-9);
+    for (; i + 4 <= end; i += 4) {
+        __m256d dr = _mm256_setzero_pd(), di = dr;
+        for (int m = -4; m <= 4; m++) {
+            if (m == 0) continue;
+            const __m256d tap = _mm256_set1_pd(g_secam_diff_taps[m + 4]);
+            dr = _mm256_add_pd(dr, _mm256_mul_pd(tap, _mm256_loadu_pd(re + i - m)));
+            di = _mm256_add_pd(di, _mm256_mul_pd(tap, _mm256_loadu_pd(im + i - m)));
+        }
+        const __m256d ar = _mm256_loadu_pd(re + i), ai = _mm256_loadu_pd(im + i);
+        const __m256d mag2 = _mm256_add_pd(_mm256_mul_pd(ar, ar), _mm256_mul_pd(ai, ai));
+        const __m256d cross = _mm256_sub_pd(_mm256_mul_pd(ar, di), _mm256_mul_pd(ai, dr));
+        const __m256d fv = _mm256_add_pd(vcentre, _mm256_div_pd(_mm256_mul_pd(vscale, cross), mag2));
+        _mm256_storeu_pd(f + i, _mm256_blendv_pd(fv, vcentre, _mm256_cmp_pd(mag2, tiny, _CMP_LT_OQ)));
+    }
+    return i;
+}
+#endif
+
+static void cvbs_secam_discriminate(const double *re, const double *im, double *f, int count,
+                                    double centre, double scale) {
+    int i = 0;
+#if CVBS_NTSC_AVX2
+    if (count >= 16 && cvbs_ntsc_vector_supported()) {
+        cvbs_secam_discriminate_span(re, im, f, 0, 4, count, centre, scale);
+        i = cvbs_secam_discriminate4(re, im, f, 4, count - 4, centre, scale);
+    }
+#endif
+    cvbs_secam_discriminate_span(re, im, f, i, count, count, centre, scale);
 }
 
 // Field-boundary commit: vote the identification + lock the calibration
@@ -1585,21 +1830,37 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
     // every 256 samples like the PAL carrier tables). Per-line phase reset
     // is exact for FM: the discriminator measures phase differences within
     // the line only.
+    //
+    // The carrier comes from a table kept between lines. Running the NCO
+    // recurrence inside this loop made every sample wait on the one before
+    // (3.5 us of a 32 us line, 2026-12-17); the table is rebuilt, by that
+    // same recurrence, only when the carrier moves or a longer line arrives.
     const double dphase = 2.0 * M_PI * block_centre / rate;
-    double cd = cos(dphase), sd = sin(dphase);
-    double c = 1.0, sn = 0.0;
-    for (int k = 0; k < n; k++) {
-        if ((k & 255) == 0) {
-            double ph = (double)(k & ~255) * dphase;
-            c = cos(ph);
-            sn = sin(ph);
+    if (n > FILTERED_LINE_MAX) n = FILTERED_LINE_MAX;
+    if (dphase != g_secam_car_dphase || n > g_secam_car_n) {
+        int build = n + 64;
+        if (build > FILTERED_LINE_MAX) build = FILTERED_LINE_MAX;
+        double cd = cos(dphase), sd = sin(dphase);
+        double c = 1.0, sn = 0.0;
+        for (int k = 0; k < build; k++) {
+            if ((k & 255) == 0) {
+                double ph = (double)(k & ~255) * dphase;
+                c = cos(ph);
+                sn = sin(ph);
+            }
+            g_secam_car_re[k] = c;
+            g_secam_car_im[k] = -sn;   // e^{-jw t}
+            double nc = c * cd - sn * sd;
+            sn = sn * cd + c * sd;
+            c = nc;
         }
+        g_secam_car_dphase = dphase;
+        g_secam_car_n = build;
+    }
+    for (int k = 0; k < n; k++) {
         double v = (double)src[k];
-        g_secam_mix_re[k] = v * c;
-        g_secam_mix_im[k] = -v * sn;   // e^{-jw t} * x
-        double nc = c * cd - sn * sd;
-        sn = sn * cd + c * sd;
-        c = nc;
+        g_secam_mix_re[k] = v * g_secam_car_re[k];
+        g_secam_mix_im[k] = v * g_secam_car_im[k];
     }
 
     // ---- Band low-pass + decimate (real symmetric FIR on re/im), keeping
@@ -1607,20 +1868,56 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
     // analytic. Edge-clamped history: the settle lands in the sync region.
     const int decim = g_secam_decim;
     const int half = g_secam_lp_taps / 2;
+    const int lp_taps = g_secam_lp_taps;
+#if CVBS_NTSC_AVX2
+    const bool fir_avx2 = cvbs_ntsc_vector_supported();
+#endif
     int dec_count = 0;
     for (int out = 0; out * decim < n; out++) {
+        if (out >= CVBS_SECAM_MAX_DEC) break;
         int centre_idx = out * decim + decim / 2;
         double ar = 0.0, ai = 0.0;
-        for (int t = 0; t < g_secam_lp_taps; t++) {
-            int idx = centre_idx - half + t;
-            if (idx < 0) idx = 0;
-            if (idx >= n) idx = n - 1;
-            ar += g_secam_lp[t] * g_secam_mix_re[idx];
-            ai += g_secam_lp[t] * g_secam_mix_im[idx];
+        const int first = centre_idx - half;
+        if (first >= 0 && first + lp_taps <= n) {
+            // Interior (all but the first / last few outputs of a line): no
+            // edge clamp. The clamped form below ran one add chain per
+            // component; splitting it took 3 us off a 36 us SECAM line
+            // (2026-12-17), and the vector form little more: this stage is
+            // bound by its loads (lp_taps x 2 per output).
+            const double *re = g_secam_mix_re + first, *im = g_secam_mix_im + first;
+#if CVBS_NTSC_AVX2
+            if (fir_avx2) {
+                cvbs_secam_band_fir_avx2(re, im, g_secam_lp, lp_taps, &ar, &ai);
+            } else
+#endif
+            {
+                double ar1 = 0.0, ai1 = 0.0;
+                int t = 0;
+                for (; t + 2 <= lp_taps; t += 2) {
+                    ar += g_secam_lp[t] * re[t];
+                    ar1 += g_secam_lp[t + 1] * re[t + 1];
+                    ai += g_secam_lp[t] * im[t];
+                    ai1 += g_secam_lp[t + 1] * im[t + 1];
+                }
+                for (; t < lp_taps; t++) {
+                    ar += g_secam_lp[t] * re[t];
+                    ai += g_secam_lp[t] * im[t];
+                }
+                ar += ar1;
+                ai += ai1;
+            }
+        } else {
+            for (int t = 0; t < lp_taps; t++) {
+                int idx = first + t;
+                if (idx < 0) idx = 0;
+                if (idx >= n) idx = n - 1;
+                ar += g_secam_lp[t] * g_secam_mix_re[idx];
+                ai += g_secam_lp[t] * g_secam_mix_im[idx];
+            }
         }
-        if (out >= CVBS_SECAM_MAX_DEC) break;
         g_secam_lpre[out] = ar;
         g_secam_lpim[out] = ai;
+        g_secam_env[out] = sqrt(ar * ar + ai * ai);
         dec_count++;
     }
 
@@ -1639,45 +1936,8 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
     // bell-free reference path).
     {
         const double freq_scale = rate / (2.0 * M_PI * (double)decim);
-        for (int i = 0; i < dec_count; i++) {
-            double ar = g_secam_ire[i], ai = g_secam_iim[i];
-            double mag2 = ar * ar + ai * ai;
-            if (mag2 < 1e-9) {
-                g_secam_f[i] = block_centre;
-            } else {
-                double dr = 0.0, di = 0.0;
-                for (int m = -4; m <= 4; m++) {
-                    if (m == 0) continue;
-                    int j = i - m;
-                    if (j < 0) j = 0;
-                    if (j >= dec_count) j = dec_count - 1;
-                    double tap = g_secam_diff_taps[m + 4];
-                    dr += tap * g_secam_ire[j];
-                    di += tap * g_secam_iim[j];
-                }
-                // Im(conj(a) * a') = ar*di - ai*dr
-                g_secam_f[i] = block_centre
-                               + freq_scale * (ar * di - ai * dr) / mag2;
-            }
-            double br = g_secam_lpre[i], bi = g_secam_lpim[i];
-            double bmag2 = br * br + bi * bi;
-            if (bmag2 < 1e-9) {
-                g_secam_fref[i] = block_centre;
-            } else {
-                double dr = 0.0, di = 0.0;
-                for (int m = -4; m <= 4; m++) {
-                    if (m == 0) continue;
-                    int j = i - m;
-                    if (j < 0) j = 0;
-                    if (j >= dec_count) j = dec_count - 1;
-                    double tap = g_secam_diff_taps[m + 4];
-                    dr += tap * g_secam_lpre[j];
-                    di += tap * g_secam_lpim[j];
-                }
-                g_secam_fref[i] = block_centre
-                                  + freq_scale * (br * di - bi * dr) / bmag2;
-            }
-        }
+        cvbs_secam_discriminate(g_secam_ire, g_secam_iim, g_secam_f, dec_count, block_centre, freq_scale);
+        cvbs_secam_discriminate(g_secam_lpre, g_secam_lpim, g_secam_fref, dec_count, block_centre, freq_scale);
     }
 
     // ---- Porch measurement (bell-free path): median discriminated Hz +
@@ -1701,8 +1961,7 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
             if (di < 0) di = 0;
             if (di >= dec_count) break;
             g_secam_porch_f[nf++] = g_secam_fref[di];
-            env_sum += sqrt(g_secam_lpre[di] * g_secam_lpre[di]
-                            + g_secam_lpim[di] * g_secam_lpim[di]);
+            env_sum += g_secam_env[di];
             env_n++;
         }
         if (nf >= 5) {
@@ -1785,8 +2044,7 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
     for (int i = 0; i < dec_count; i++) {
         double d = 0.0;
         if (picture_line && i >= a0 && i < a1 && killer_level > 0.0) {
-            double env = sqrt(g_secam_lpre[i] * g_secam_lpre[i]
-                              + g_secam_lpim[i] * g_secam_lpim[i]);
+            double env = g_secam_env[i];
             if (env >= killer_level) {
                 d = (g_secam_f[i] - zero) / deviation;
             }
@@ -1815,8 +2073,7 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
         double envs[CVBS_SECAM_MAX_DEC];
         int nenv = 0;
         for (int i = a0; i < a1 && i < dec_count; i++) {
-            envs[nenv++] = sqrt(g_secam_lpre[i] * g_secam_lpre[i]
-                                + g_secam_lpim[i] * g_secam_lpim[i]);
+            envs[nenv++] = g_secam_env[i];
         }
         double env_ref = cvbs_secam_median(envs, nenv);
         if (env_ref > 0.0) {
@@ -1824,8 +2081,7 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
             bool flagged[CVBS_SECAM_MAX_DEC] = {false};
             bool any = false;
             for (int i = a0; i < a1 && i < dec_count; i++) {
-                double env = sqrt(g_secam_lpre[i] * g_secam_lpre[i]
-                                  + g_secam_lpim[i] * g_secam_lpim[i]);
+                double env = g_secam_env[i];
                 if (g_secam_demod[i] < flag_lo || g_secam_demod[i] > flag_hi
                     || env < floor_env) {
                     flagged[i] = true;
@@ -1958,8 +2214,7 @@ static void cvbs_secam_decode_line(cvbs_decoder_t *decoder,
         int c0 = a0 + 2, c1 = a1 - 2;
         for (int i = c0; i < c1 && i < dec_count; i++) {
             fsum += g_secam_fref[i];   // bell-free: the ident's fInstRef
-            esum += sqrt(g_secam_lpre[i] * g_secam_lpre[i]
-                         + g_secam_lpim[i] * g_secam_lpim[i]);
+            esum += g_secam_env[i];
             cn++;
         }
         s->centre_freq[r] = cn > 0 ? fsum / (double)cn : 0.0;
@@ -3824,15 +4079,7 @@ static inline double cvbs_ntsc_settle_y(double y, int16_t *history, bool station
 // At the panel's NTSC rate, consecutive display pixels normally advance
 // one sample each. Split at the occasional repeated/skipped sample, so the
 // active-picture filter and RGB matrix can read contiguous vectors.
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-#define CVBS_NTSC_AVX2 1
-#else
-#define CVBS_NTSC_AVX2 0
-#endif
-
 #if CVBS_NTSC_AVX2
-#include <immintrin.h>
-#define CVBS_AVX2_TARGET __attribute__((target("avx2,no-fma")))
 CVBS_AVX2_TARGET static inline __m256d cvbs_window4(const double *prefix, int width) {
     return _mm256_loadu_pd(prefix + width) - _mm256_loadu_pd(prefix);
 }
@@ -3896,8 +4143,9 @@ CVBS_AVX2_TARGET static int cvbs_ntsc_rgb4(uint8_t *pixels, int run, int ix, int
 
 static bool cvbs_ntsc_vector_supported(void) {
 #if CVBS_NTSC_AVX2
-    return __builtin_cpu_supports("avx2") != 0;
+    return g_cvbs_vector && __builtin_cpu_supports("avx2") != 0;
 #else
+    (void)g_cvbs_vector;
     return false;
 #endif
 }
@@ -3954,6 +4202,139 @@ static void cvbs_ntsc_active_rgb(uint8_t *restrict pixels, int count, int32_t po
         center += run * spp;
     }
 }
+
+// The generic pixel loop's per-line constants, for cvbs_pixels4 below.
+typedef struct {
+    int n;                              // line samples (read bound)
+    bool picture_line;
+    int ax0, ax1;                       // leveled (active) pixel window
+    double black, ire_per_count;        // luma -> IRE
+    double hybrid_black_ire, inv_hybrid_span;
+    bool colour;                        // burst-locked quadrature line (PAL, NTSC outside CVBS mode)
+    int chroma_half, luma_width, wl;    // windows: I/Q half width, luma box, snapped I/Q length
+    double luma_inv, norm, ca, sa, gain, vsw_gain;
+    bool secam;                         // SECAM FM chroma line
+    int secam_dec_count, secam_decim;
+} cvbs_pixel_run_t;
+
+#if CVBS_NTSC_AVX2
+// The generic pixel loop, four pixels per vector, for every line the NTSC
+// path above does not take: PAL colour, SECAM and gray lines, full width
+// (leveled active window and hybrid background alike). Same arithmetic as
+// the scalar loop in decode_line_to_pixels, operation for operation.
+//
+// WHY (2026-12-17): the scalar loop measured 75% of the PAL line decode
+// (~53 cycles per pixel, 3.6 s of every 10 s of signal on an i9-7980XE).
+// With it the PAL panel decode cost 1.05x real time and SECAM 1.23x, the
+// display thread fell behind and BUF_DISPLAY overran after 7 s (SECAM) /
+// 20 s (PAL): the "unstable after 5-10 seconds" report. NTSC, which got
+// its vector path on 2026-11-23, stayed at 0.73x.
+//
+// Handles whole groups of four interior pixels: consecutive pixels one
+// sample apart with every window unclamped. Returns the pixels written
+// (0 when the group at px is not eligible: a line edge, or the sample the
+// nominal scale skips about every 107 pixels); the caller's scalar loop
+// does that pixel and calls again. *xcf advances in colour mode only, as
+// in the scalar loop.
+CVBS_AVX2_TARGET static int cvbs_pixels4(uint8_t *pixels, int px, int px_end, int32_t pos, int32_t step,
+                                         double *xcf, double spp, const cvbs_pixel_run_t *r) {
+    const int n = r->n;
+    const __m256d zero = _mm256_setzero_pd(), one = _mm256_set1_pd(1.0);
+    const __m256d black = _mm256_set1_pd(r->black), ire_per_count = _mm256_set1_pd(r->ire_per_count);
+    const __m256d ax0 = _mm256_set1_pd(r->ax0), ax1 = _mm256_set1_pd(r->ax1);
+    const __m128i pack = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+    const int lw = r->luma_width, half = r->chroma_half;
+    double x = *xcf;
+    int done = 0;
+    for (; px + done + 4 <= px_end; done += 4) {
+        __m256d ire, u01 = zero, v01 = zero;
+        const __m256d pxd = _mm256_add_pd(_mm256_set1_pd(px + done), _mm256_setr_pd(0, 1, 2, 3));
+        __m256d leveled = zero;
+        if (r->picture_line)
+            leveled = _mm256_and_pd(_mm256_cmp_pd(pxd, ax0, _CMP_GE_OQ), _mm256_cmp_pd(pxd, ax1, _CMP_LT_OQ));
+        if (r->colour) {
+            // The scalar loop adds spp once per pixel: keep its exact values.
+            const double x1 = x + spp, x2 = x1 + spp, x3 = x2 + spp;
+            const int cx = (int)x;
+            if ((int)x3 != cx + 3 || cx - half < 1 || cx + 3 + half > n || cx - lw / 2 < 0 ||
+                cx + 3 - lw / 2 >= n - lw)
+                break;
+            const __m256d f = _mm256_sub_pd(_mm256_setr_pd(x, x1, x2, x3),
+                                            _mm256_add_pd(_mm256_set1_pd(cx), _mm256_setr_pd(0, 1, 2, 3)));
+            const double *left = g_pf_y + cx - lw / 2;
+            const __m256d mean = cvbs_window4(left, lw), next = cvbs_window4(left + 1, lw);
+            const __m256d y = (mean + f * (next - mean)) * _mm256_set1_pd(r->luma_inv);
+            ire = (y - black) * ire_per_count;
+            const __m256d norm = _mm256_set1_pd(r->norm);
+            const __m256d ic = cvbs_window4(g_pf_i + cx - half, r->wl) * norm;
+            const __m256d qc = cvbs_window4(g_pf_q + cx - half, r->wl) * norm;
+            const __m256d ca = _mm256_set1_pd(r->ca), sa = _mm256_set1_pd(r->sa);
+            const __m256d uc = ic * ca - qc * sa, vc = ic * sa + qc * ca;
+            u01 = vc * _mm256_set1_pd(r->gain);
+            v01 = uc * _mm256_set1_pd(r->vsw_gain);
+            x = x3 + spp;
+        } else {
+            const int32_t p = pos + done * step;
+            const int idx = p >> 16;
+            if (idx < 0 || ((p + 3 * step) >> 16) != idx + 3 || idx + 4 > n - 1) break;
+            const __m128i a = _mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i *)(g_filtered_line + idx)));
+            const __m128i b = _mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i *)(g_filtered_line + idx + 1)));
+            const __m128i frac = _mm_and_si128(
+                _mm_add_epi32(_mm_set1_epi32(p), _mm_mullo_epi32(_mm_set1_epi32(step), _mm_setr_epi32(0, 1, 2, 3))),
+                _mm_set1_epi32(0xFFFF));
+            const __m256d ft = _mm256_cvtepi32_pd(frac) * _mm256_set1_pd(1.0 / 65536.0);
+            ire = (_mm256_cvtepi32_pd(a) + ft * _mm256_cvtepi32_pd(_mm_sub_epi32(b, a)) - black) * ire_per_count;
+            if (r->secam && r->picture_line && r->secam_dec_count > 0 && px + done + 3 >= r->ax0 &&
+                px + done < r->ax1) {
+                // Nearest decimated sample per pixel, active window only.
+                double u4[4] = {0, 0, 0, 0}, v4[4] = {0, 0, 0, 0};
+                int dec = idx / r->secam_decim, rem = idx % r->secam_decim;
+                for (int j = 0; j < 4; j++) {
+                    if (px + done + j >= r->ax0 && px + done + j < r->ax1) {
+                        const int d = dec < r->secam_dec_count ? dec : r->secam_dec_count - 1;
+                        u4[j] = g_secam_u[d];
+                        v4[j] = g_secam_v[d];
+                    }
+                    if (++rem == r->secam_decim) {
+                        rem = 0;
+                        dec++;
+                    }
+                }
+                u01 = _mm256_loadu_pd(u4);
+                v01 = _mm256_loadu_pd(v4);
+            }
+        }
+        // Hybrid split: studio-swing mapping in the leveled window
+        // (rf_display_level), the IRE-domain background mapping elsewhere.
+        __m256d lev = _mm256_max_pd(ire * _mm256_set1_pd(0.01), zero);
+        lev = _mm256_div_pd(_mm256_set1_pd(RF_DISPLAY_BLACK_255) +
+                                _mm256_set1_pd(RF_DISPLAY_WHITE_255 - RF_DISPLAY_BLACK_255) * lev,
+                            _mm256_set1_pd(255.0));
+        lev = _mm256_min_pd(lev, one);
+        const __m256d bg = (ire - _mm256_set1_pd(r->hybrid_black_ire)) * _mm256_set1_pd(r->inv_hybrid_span);
+        __m256d dy = _mm256_blendv_pd(bg, lev, leveled);
+        dy = _mm256_min_pd(_mm256_max_pd(dy, zero), one);
+        __m256d r01 = dy + _mm256_set1_pd(1.140) * v01;
+        __m256d g01 = dy - _mm256_set1_pd(0.395) * u01 - _mm256_set1_pd(0.581) * v01;
+        __m256d b01 = dy + _mm256_set1_pd(2.032) * u01;
+        r01 = _mm256_min_pd(_mm256_max_pd(r01, zero), one);
+        g01 = _mm256_min_pd(_mm256_max_pd(g01, zero), one);
+        b01 = _mm256_min_pd(_mm256_max_pd(b01, zero), one);
+        const __m256d scale = _mm256_set1_pd(255.0), round = _mm256_set1_pd(0.5);
+        const __m128i ri = _mm256_cvttpd_epi32(r01 * scale + round);
+        const __m128i gi = _mm256_cvttpd_epi32(g01 * scale + round);
+        const __m128i bi = _mm256_cvttpd_epi32(b01 * scale + round);
+        __m128i rgb = _mm_or_si128(ri, _mm_or_si128(_mm_slli_epi32(gi, 8), _mm_slli_epi32(bi, 16)));
+        rgb = _mm_shuffle_epi8(rgb, pack);
+        uint8_t *out = pixels + 3 * (px + done);
+        _mm_storel_epi64((__m128i *)out, rgb);
+        const int tail = _mm_extract_epi32(rgb, 2);
+        memcpy(out + 8, &tail, 4);
+    }
+    if (r->colour) *xcf = x;
+    return done;
+}
+#endif
 
 static void decode_line_to_pixels(cvbs_decoder_t *decoder,
                                   const int16_t *samples, size_t sample_count,
@@ -4564,7 +4945,34 @@ static void decode_line_to_pixels(cvbs_decoder_t *decoder,
     bool contiguous_ntsc = ntsc_cvbs && colour && picture_line && fabs(spp - 1.0) < 0.02 && ax1 > ax0 &&
                            xcf + ax0 * spp >= 2 * chroma_half + 2 &&
                            xcf + ax1 * spp < n - 2 * chroma_half - 2 && snap_len[win_nominal] > 0;
+#if CVBS_NTSC_AVX2
+    // Every other line (PAL colour, SECAM, gray): the interior pixels four
+    // per vector (cvbs_pixels4); this loop keeps the line edges and the
+    // occasional skipped sample. NTSC colour lines in CVBS mode keep their
+    // own path (text luma, settle history).
+    cvbs_pixel_run_t run4 = {
+        .n = n, .picture_line = picture_line, .ax0 = ax0, .ax1 = ax1,
+        .black = (double)black, .ire_per_count = ire_per_count,
+        .hybrid_black_ire = hybrid_black_ire, .inv_hybrid_span = inv_hybrid_span,
+        .colour = colour, .chroma_half = chroma_half, .luma_width = luma_width,
+        .wl = colour ? snap_len[win_nominal] : 0, .luma_inv = luma_inv,
+        .norm = colour ? snap_norm[win_nominal] : 0.0, .ca = ca, .sa = sa, .gain = gain, .vsw_gain = vsw_gain,
+        .secam = secam_active, .secam_dec_count = secam_dec_count, .secam_decim = g_secam_decim,
+    };
+    const bool vector4 = cvbs_ntsc_vector_supported() &&
+        (!colour || (!ntsc_cvbs && win_nominal == 2 * chroma_half && run4.wl > 0 && luma_width >= 2));
+#endif
     for (int px = 0; px < pixel_width; px++) {
+#if CVBS_NTSC_AVX2
+        if (vector4) {
+            const int done = cvbs_pixels4(pixels, px, pixel_width, pos, step, &xcf, spp, &run4);
+            if (done > 0) {
+                pos += done * step;
+                px += done - 1;
+                continue;
+            }
+        }
+#endif
         if (contiguous_ntsc && px == ax0) {
             int count = ax1 - ax0;
             cvbs_ntsc_active_rgb(pixels + 3 * px, count, pos, step, xcf, spp, chroma_half,
@@ -8712,6 +9120,261 @@ static void render_cvbs_system_overlay(cvbs_decoder_t *decoder,
 }
 
 //=============================================================================
+// Panel input resampler: rational polyphase FIR
+//=============================================================================
+// The Video panel decodes at a fixed rate just above 4x fsc (17.9 / 14.3
+// MSPS, cvbs_panel_target_rate). libsoxr did that conversion at ~28 CPU
+// cycles per INPUT sample whatever its quality setting (measured
+// 2026-12-17, i9-7980XE: 3.1 s of every 10 s of 40 MSPS signal, 30% of the
+// PAL decode and the largest single share of the display thread's field
+// budget; HQ, MQ and LQ, passband 0.95 to 0.70: 3.1 to 2.6 s). When the two
+// rates reduce to a small ratio (40 MSPS -> 17.9 MSPS is 179 / 400) the
+// conversion is one FIR per OUTPUT sample from a table of out/gcd phases:
+// int16 samples x Q14 coefficients, 8 (SSE2) or 16 (AVX2) taps per
+// multiply-add. Other ratios keep libsoxr.
+//
+// - Output k sits at input time k * M / L (L = out / gcd, M = in / gcd),
+//   stepped in integers: the output rate is exact by construction, the
+//   property the decoder's trusted-rate carrier frame depends on.
+// - Kaiser-windowed sinc, linear phase (symmetric about each output's own
+//   time, so sync edges keep their shape): flat to CVBS_POLY_PASS of the
+//   lower Nyquist (6.7 MHz at 17.9 MSPS, 5.4 MHz at 14.3 MSPS), stopband
+//   from that Nyquist (no aliasing), CVBS_POLY_ATTEN_DB down. libsoxr ran
+//   to 0.95; composite video ends at 6 MHz (PAL D/K) / 4.2 MHz (NTSC).
+// - Every phase is normalised to unity DC gain after rounding, so a flat
+//   level reads the same on every output sample (no phase-rate ripple).
+// - Deterministic: integer arithmetic only.
+#define CVBS_POLY_MAX_PHASES 1024
+#define CVBS_POLY_MAX_TAPS 256
+#define CVBS_POLY_PASS 0.75
+#define CVBS_POLY_ATTEN_DB 70.0
+#define CVBS_POLY_Q 14
+
+typedef struct {
+    uint32_t L, M;       // output k sits at input time k * M / L
+    int taps;            // per phase, a multiple of 16
+    int16_t *coef;       // L rows of taps, Q14, each row sums to 1 << CVBS_POLY_Q;
+                         // in the order the outputs use them (row r = phase r * M mod L),
+                         // so the filter walks the table front to back
+    int16_t *buf;        // input window: the samples outputs still need + the new block
+    size_t buf_cap, fill;
+    size_t ipos;         // buf index of the next output's first tap
+    uint32_t num;        // the next output's phase, 0 .. L - 1
+    uint32_t row;        // and its coefficient row
+    bool primed;         // false: the next block starts a new stream
+} cvbs_poly_t;
+
+static uint32_t cvbs_gcd_u32(uint32_t a, uint32_t b) {
+    while (b) {
+        const uint32_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+// Modified Bessel function of the first kind, order 0 (Kaiser window).
+static double cvbs_bessel_i0(double x) {
+    double sum = 1.0, term = 1.0;
+    const double q = 0.25 * x * x;
+    for (int k = 1; k < 64; k++) {
+        term *= q / ((double)k * (double)k);
+        sum += term;
+        if (term < 1e-14 * sum) break;
+    }
+    return sum;
+}
+
+static void cvbs_poly_destroy(cvbs_poly_t *p) {
+    if (!p) return;
+    free(p->coef);
+    free(p->buf);
+    free(p);
+}
+
+// NULL when the ratio does not reduce to CVBS_POLY_MAX_PHASES phases or the
+// filter would be longer than CVBS_POLY_MAX_TAPS (the caller keeps libsoxr).
+static cvbs_poly_t *cvbs_poly_create(uint32_t in_rate, uint32_t out_rate) {
+    if (!in_rate || !out_rate || in_rate == out_rate) return NULL;
+    const uint32_t g = cvbs_gcd_u32(in_rate, out_rate);
+    const uint32_t L = out_rate / g, M = in_rate / g;
+    if (L > CVBS_POLY_MAX_PHASES || M > 8u * L) return NULL;
+    const double low = 0.5 * (double)(in_rate < out_rate ? in_rate : out_rate);
+    const double pass = CVBS_POLY_PASS * low, stop = low;
+    const double dw = 2.0 * M_PI * (stop - pass) / (double)in_rate;
+    int taps = (int)ceil((CVBS_POLY_ATTEN_DB - 7.95) / (2.285 * dw));
+    taps = (taps + 15) & ~15;
+    if (taps < 16) taps = 16;
+    if (taps > CVBS_POLY_MAX_TAPS) return NULL;
+    cvbs_poly_t *p = (cvbs_poly_t *)calloc(1, sizeof(*p));
+    double *row = (double *)malloc((size_t)taps * sizeof(double));
+    if (p) p->coef = (int16_t *)malloc((size_t)L * (size_t)taps * sizeof(int16_t));
+    if (!p || !row || !p->coef) {
+        free(row);
+        cvbs_poly_destroy(p);
+        return NULL;
+    }
+    p->L = L;
+    p->M = M;
+    p->taps = taps;
+    const double fc = 0.5 * (pass + stop) / (double)in_rate;   // cycles per input sample
+    const double beta = 0.1102 * (CVBS_POLY_ATTEN_DB - 8.7);
+    const double i0_beta = cvbs_bessel_i0(beta);
+    const double half = 0.5 * (double)taps;
+    for (uint32_t r = 0; r < L; r++) {
+        // Tap j weighs the input sample (j - (taps / 2 - 1)) after the
+        // output's base sample; the output itself sits ph / L past it.
+        const uint32_t ph = (uint32_t)(((uint64_t)r * M) % L);
+        const double phi = (double)ph / (double)L;
+        double sum = 0.0;
+        for (int j = 0; j < taps; j++) {
+            const double tau = (double)(j - (taps / 2 - 1)) - phi;
+            const double x = tau / half;
+            const double w = fabs(x) < 1.0 ? cvbs_bessel_i0(beta * sqrt(1.0 - x * x)) / i0_beta : 0.0;
+            const double v = fabs(tau) < 1e-12 ? 2.0 * fc : sin(2.0 * M_PI * fc * tau) / (M_PI * tau);
+            row[j] = v * w;
+            sum += row[j];
+        }
+        int16_t *q = p->coef + (size_t)r * (size_t)taps;
+        int total = 0, peak = 0;
+        for (int j = 0; j < taps; j++) {
+            q[j] = (int16_t)lrint(row[j] / sum * (double)(1 << CVBS_POLY_Q));
+            total += q[j];
+            if (q[j] > q[peak]) peak = j;
+        }
+        q[peak] = (int16_t)(q[peak] + (1 << CVBS_POLY_Q) - total);   // unity DC gain exactly
+    }
+    free(row);
+    return p;
+}
+
+static void cvbs_poly_clear(cvbs_poly_t *p) {
+    if (!p) return;
+    p->primed = false;
+    p->fill = p->ipos = 0;
+    p->num = p->row = 0;
+}
+
+static inline int16_t cvbs_poly_round(int32_t acc) {
+    const int32_t v = (acc + (1 << (CVBS_POLY_Q - 1))) >> CVBS_POLY_Q;
+    return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
+// Every output whose taps are in the window. Returns the count written.
+static size_t cvbs_poly_run(cvbs_poly_t *p, int16_t *out, size_t cap) {
+    const int taps = p->taps;
+    const uint32_t L = p->L, step = p->M / p->L, rem = p->M % p->L;
+    size_t ipos = p->ipos, done = 0;
+    uint32_t num = p->num, row = p->row;
+    while (ipos + (size_t)taps <= p->fill && done < cap) {
+        const int16_t *x = p->buf + ipos, *h = p->coef + (size_t)row * (size_t)taps;
+#if defined(__SSE2__)
+        __m128i a0 = _mm_setzero_si128(), a1 = _mm_setzero_si128();
+        for (int t = 0; t < taps; t += 16) {
+            a0 = _mm_add_epi32(a0, _mm_madd_epi16(_mm_loadu_si128((const __m128i *)(x + t)),
+                                                  _mm_loadu_si128((const __m128i *)(h + t))));
+            a1 = _mm_add_epi32(a1, _mm_madd_epi16(_mm_loadu_si128((const __m128i *)(x + t + 8)),
+                                                  _mm_loadu_si128((const __m128i *)(h + t + 8))));
+        }
+        a0 = _mm_add_epi32(a0, a1);
+        a0 = _mm_add_epi32(a0, _mm_shuffle_epi32(a0, 0x4E));
+        a0 = _mm_add_epi32(a0, _mm_shuffle_epi32(a0, 0xB1));
+        const int32_t acc = _mm_cvtsi128_si32(a0);
+#else
+        int32_t acc = 0;
+        for (int t = 0; t < taps; t++) acc += (int32_t)x[t] * (int32_t)h[t];
+#endif
+        out[done++] = cvbs_poly_round(acc);
+        // Next output: M / L input samples on, in integers (no division
+        // here: two per output cost more than the filter itself).
+        ipos += step;
+        num += rem;
+        if (num >= L) {
+            num -= L;
+            ipos++;
+        }
+        if (++row == L) row = 0;
+    }
+    p->ipos = ipos;
+    p->num = num;
+    p->row = row;
+    return done;
+}
+
+#if CVBS_NTSC_AVX2
+CVBS_AVX2_TARGET static size_t cvbs_poly_run_avx2(cvbs_poly_t *p, int16_t *out, size_t cap) {
+    const int taps = p->taps;
+    const uint32_t L = p->L, step = p->M / p->L, rem = p->M % p->L;
+    size_t ipos = p->ipos, done = 0;
+    uint32_t num = p->num, row = p->row;
+    while (ipos + (size_t)taps <= p->fill && done < cap) {
+        const int16_t *x = p->buf + ipos, *h = p->coef + (size_t)row * (size_t)taps;
+        __m256i a = _mm256_setzero_si256();
+        for (int t = 0; t < taps; t += 16)
+            a = _mm256_add_epi32(a, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)(x + t)),
+                                                      _mm256_loadu_si256((const __m256i *)(h + t))));
+        __m128i s4 = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1));
+        s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, 0x4E));
+        s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, 0xB1));
+        out[done++] = cvbs_poly_round(_mm_cvtsi128_si32(s4));
+        ipos += step;
+        num += rem;
+        if (num >= L) {
+            num -= L;
+            ipos++;
+        }
+        if (++row == L) row = 0;
+    }
+    p->ipos = ipos;
+    p->num = num;
+    p->row = row;
+    return done;
+}
+#endif
+
+// Streaming: every call takes the whole block and writes the outputs that
+// are due. Latency taps / 2 input samples. False on allocation failure or a
+// full output buffer (out_cap below count * L / M + 2).
+static bool cvbs_poly_process(cvbs_poly_t *p, const int16_t *in, size_t count,
+                              int16_t *out, size_t out_cap, size_t *out_count) {
+    *out_count = 0;
+    if (!p || !count) return p != NULL;
+    const size_t lead = (size_t)(p->taps / 2 - 1);
+    if (p->buf_cap < p->fill + count + lead + 1) {
+        const size_t cap = p->fill + count + lead + 1 + (size_t)p->taps;
+        int16_t *grown = (int16_t *)realloc(p->buf, cap * sizeof(int16_t));
+        if (!grown) return false;
+        p->buf = grown;
+        p->buf_cap = cap;
+    }
+    if (!p->primed) {
+        // A new stream: hold its first sample before it, so the filter
+        // starts at the signal's level instead of stepping up from zero.
+        for (size_t k = 0; k < lead; k++) p->buf[k] = in[0];
+        p->fill = lead;
+        p->ipos = 0;
+        p->num = p->row = 0;
+        p->primed = true;
+    }
+    memcpy(p->buf + p->fill, in, count * sizeof(int16_t));
+    p->fill += count;
+#if CVBS_NTSC_AVX2
+    *out_count = cvbs_ntsc_vector_supported() ? cvbs_poly_run_avx2(p, out, out_cap)
+                                              : cvbs_poly_run(p, out, out_cap);
+#else
+    *out_count = cvbs_poly_run(p, out, out_cap);
+#endif
+    const bool full = p->ipos + (size_t)p->taps <= p->fill;   // stopped on out_cap
+    // Drop what no later output reads. M <= 8 L and taps >= 16 keep ipos
+    // inside the window.
+    const size_t drop = p->ipos < p->fill ? p->ipos : p->fill;
+    memmove(p->buf, p->buf + drop, (p->fill - drop) * sizeof(int16_t));
+    p->fill -= drop;
+    p->ipos -= drop;
+    return !full;
+}
+
+//=============================================================================
 // Panel Interface (vtable) Implementation
 //=============================================================================
 typedef enum {
@@ -8727,16 +9390,18 @@ typedef struct {
     uint32_t cut_seq;
     bool cut_seq_synced;
     uint64_t cut_skip;
-#if LIBSOXR_ENABLED
     // Fixed-rate decode input resampler (see cvbs_panel_target_rate and
-    // video_cvbs_plugin_process): streaming soxr state + scratch.
-    soxr_t resample;
+    // video_cvbs_plugin_process): the polyphase FIR when the rate pair
+    // reduces to a small ratio (cvbs_poly_create), else streaming soxr.
+    cvbs_poly_t *poly;
     uint32_t resample_in_rate;
     uint32_t resample_out_rate;
     bool resample_failed;
-    bool resample_stale;      // Skipped own resampling (cache hit): clear soxr before resuming
+    bool resample_stale;      // Skipped own resampling (cache hit): clear the resampler before resuming
     int16_t *resample_scratch;
     size_t resample_scratch_cap;
+#if LIBSOXR_ENABLED
+    soxr_t resample;
     // FLOAT staging for the resampler output: soxr's INT16 output path
     // is NONDETERMINISTIC (its dither differs run to run on identical
     // input - measured on the MSYS2 build 2026-10-21, per-chunk checksums:
@@ -10003,14 +10668,16 @@ static void cvbs_vtable_destroy(void *state) {
     if (!state) return;
     video_panel_state_t *panel = (video_panel_state_t *)state;
     video_detach_rf(&panel->vhs_fm.decoder);
+    cvbs_poly_destroy(panel->cvbs.poly);
+    panel->cvbs.poly = NULL;
+    free(panel->cvbs.resample_scratch);
+    panel->cvbs.resample_scratch = NULL;
+    panel->cvbs.resample_scratch_cap = 0;
 #if LIBSOXR_ENABLED
     if (panel->cvbs.resample) {
         soxr_delete(panel->cvbs.resample);
         panel->cvbs.resample = NULL;
     }
-    free(panel->cvbs.resample_scratch);
-    panel->cvbs.resample_scratch = NULL;
-    panel->cvbs.resample_scratch_cap = 0;
     free(panel->cvbs.resample_f32);
     panel->cvbs.resample_f32 = NULL;
     panel->cvbs.resample_f32_cap = 0;
@@ -10048,23 +10715,37 @@ static uint32_t cvbs_panel_target_rate(const cvbs_decoder_t *decoder) {
                ? 14300000u : 17900000u;
 }
 
+static bool cvbs_plugin_has_resampler(const video_cvbs_plugin_t *plugin) {
 #if LIBSOXR_ENABLED
+    if (plugin->resample) return true;
+#endif
+    return plugin->poly != NULL;
+}
+
 // (Re)create the streaming resampler when either rate changes (a new input
 // rate from the app, or a PAL/NTSC format flip changing the target).
 static bool cvbs_plugin_resampler_ensure(video_cvbs_plugin_t *plugin,
                                          uint32_t in_rate, uint32_t out_rate) {
-    if (plugin->resample && !plugin->resample_failed &&
+    if (cvbs_plugin_has_resampler(plugin) && !plugin->resample_failed &&
         plugin->resample_in_rate == in_rate &&
         plugin->resample_out_rate == out_rate) {
         return true;
     }
+    cvbs_poly_destroy(plugin->poly);
+    plugin->poly = NULL;
+#if LIBSOXR_ENABLED
     if (plugin->resample) {
         soxr_delete(plugin->resample);
         plugin->resample = NULL;
     }
+#endif
     plugin->resample_failed = false;
+    plugin->resample_stale = false;
     plugin->resample_in_rate = in_rate;
     plugin->resample_out_rate = out_rate;
+    plugin->poly = cvbs_poly_create(in_rate, out_rate);
+    if (plugin->poly) return true;
+#if LIBSOXR_ENABLED
     // int16 input keeps the panel path allocation-free; FLOAT32 output
     // (converted to int16 deterministically in resample_block - soxr's
     // INT16 output dithers with a run-varying seed); linear phase (50)
@@ -10084,34 +10765,55 @@ static bool cvbs_plugin_resampler_ensure(video_cvbs_plugin_t *plugin,
         return false;
     }
     return true;
+#else
+    // No polyphase ratio and no libsoxr: the direct feed at the input rate.
+    plugin->resample_failed = true;
+    return false;
+#endif
+}
+
+// A feed that skipped its own resampler (resample-cache hit) restarts it.
+static void cvbs_plugin_resampler_clear(video_cvbs_plugin_t *plugin) {
+    cvbs_poly_clear(plugin->poly);
+#if LIBSOXR_ENABLED
+    if (plugin->resample) soxr_clear(plugin->resample);
+#endif
 }
 
 static bool cvbs_plugin_resample_grow(video_cvbs_plugin_t *plugin, size_t need) {
-    if (plugin->resample_scratch_cap >= need &&
-        plugin->resample_f32_cap >= need) return true;
-    size_t cap = plugin->resample_scratch_cap ? plugin->resample_scratch_cap : 4096;
-    while (cap < need) cap *= 2;
-    int16_t *grown = (int16_t *)realloc(plugin->resample_scratch,
-                                        cap * sizeof(int16_t));
-    float *grown_f = (float *)realloc(plugin->resample_f32,
-                                      cap * sizeof(float));
-    if (!grown || !grown_f) {
+    if (plugin->resample_scratch_cap < need) {
+        size_t cap = plugin->resample_scratch_cap ? plugin->resample_scratch_cap : 4096;
+        while (cap < need) cap *= 2;
         // realloc leaves the original block (and the plugin pointer)
-        // intact on failure; free only what this call allocated.
-        free(grown);
-        free(grown_f);
-        return false;
+        // intact on failure.
+        int16_t *grown = (int16_t *)realloc(plugin->resample_scratch, cap * sizeof(int16_t));
+        if (!grown) return false;
+        plugin->resample_scratch = grown;
+        plugin->resample_scratch_cap = cap;
     }
-    plugin->resample_scratch = grown;
-    plugin->resample_scratch_cap = cap;
-    plugin->resample_f32 = grown_f;
-    plugin->resample_f32_cap = cap;
+#if LIBSOXR_ENABLED
+    if (plugin->resample && plugin->resample_f32_cap < plugin->resample_scratch_cap) {
+        const size_t cap = plugin->resample_scratch_cap;
+        float *grown_f = (float *)realloc(plugin->resample_f32, cap * sizeof(float));
+        if (!grown_f) return false;
+        plugin->resample_f32 = grown_f;
+        plugin->resample_f32_cap = cap;
+    }
+#endif
     return true;
 }
 
 static bool cvbs_plugin_resample_block(video_cvbs_plugin_t *plugin,
                                        const int16_t *input, size_t input_count,
                                        size_t *out_count) {
+    if (plugin->poly) {
+        if (cvbs_poly_process(plugin->poly, input, input_count, plugin->resample_scratch,
+                              plugin->resample_scratch_cap, out_count))
+            return true;
+        plugin->resample_failed = true;
+        return false;
+    }
+#if LIBSOXR_ENABLED
     if (!plugin->resample) return false;
     size_t consumed = 0, produced = 0;
     while (consumed < input_count) {
@@ -10149,8 +10851,13 @@ static bool cvbs_plugin_resample_block(video_cvbs_plugin_t *plugin,
     }
     *out_count = produced;
     return true;
+#else
+    (void)input;
+    (void)input_count;
+    (void)out_count;
+    return false;
+#endif
 }
-#endif  // LIBSOXR_ENABLED
 
 // Per-frame resample cache (display thread only). Two feeds on one channel
 // (Video + Vector) resample the SAME frame to the SAME rate; the second
@@ -10186,12 +10893,8 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
             plugin->cut_seq_synced = true;
         } else if (plugin->cut_seq != g_cvbs_cut_seq) {
             plugin->cut_seq = g_cvbs_cut_seq;
-#if LIBSOXR_ENABLED
             const uint32_t cut_in = (sample_rate > 1000000u) ? sample_rate : 40000000u;
             const uint32_t cut_out = cvbs_panel_target_rate(decoder);
-#else
-            const uint32_t cut_in = sample_rate, cut_out = sample_rate;
-#endif
             plugin->cut_skip = cvbs_cut_extension(decoder, g_cvbs_cut_samples, cut_in, cut_out);
         }
         if (plugin->cut_skip) {
@@ -10202,14 +10905,13 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
             if (!count) return;
         }
     }
-#if LIBSOXR_ENABLED
     uint32_t in_rate = (sample_rate > 1000000u) ? sample_rate : 40000000u;
     uint32_t out_rate = cvbs_panel_target_rate(decoder);
     bool resampled = false;
     if (in_rate != out_rate &&
         cvbs_plugin_resampler_ensure(plugin, in_rate, out_rate)) {
-        // Output bound: the ratio-scaled count plus soxr's delayed-output
-        // headroom (its HQ filter buffers whole DFT blocks).
+        // Output bound: the ratio-scaled count plus the resampler's
+        // delayed-output headroom (soxr's HQ filter buffers whole DFT blocks).
         size_t need = (size_t)((double)count * (double)out_rate /
                                (double)in_rate) + 8192u;
         size_t out_count = 0;
@@ -10226,7 +10928,7 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
             plugin->resample_stale = true;
         } else {
             if (plugin->resample_stale) {
-                soxr_clear(plugin->resample);
+                cvbs_plugin_resampler_clear(plugin);
                 plugin->resample_stale = false;
             }
             rs_ok = cvbs_plugin_resample_grow(plugin, need) &&
@@ -10270,9 +10972,6 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
         gui_cvbs_process_buffer(decoder, samples, count,
                                 in_rate == out_rate ? out_rate : sample_rate);
     }
-#else
-    gui_cvbs_process_buffer(decoder, samples, count, sample_rate);
-#endif
     cvbs_trace_mode_watch(decoder, "process_exit_cvbs");
 }
 
@@ -11247,9 +11946,10 @@ gui_cvbs_feed_t *gui_cvbs_feed_create(void) {
 
 void gui_cvbs_feed_destroy(gui_cvbs_feed_t *feed) {
     if (!feed) return;
+    cvbs_poly_destroy(feed->plugin.poly);
+    free(feed->plugin.resample_scratch);
 #if LIBSOXR_ENABLED
     if (feed->plugin.resample) soxr_delete(feed->plugin.resample);
-    free(feed->plugin.resample_scratch);
     free(feed->plugin.resample_f32);
 #endif
     gui_cvbs_cleanup(&feed->plugin.decoder);
