@@ -449,7 +449,19 @@ typedef struct cvbs_decoder {
     // Vector panel's own feed cost 1.1 ms of the 1.64 ms frame budget at
     // 40 MSPS with the picture pass it never displayed.
     bool pixels_wanted;
-    double prev_burst_phase;         // Previous line's burst phase (PAL V-switch)
+    // Display-thread load shedding (gui_cvbs_set_display_backlog). While
+    // the display FIFO backs up, whole frames (both fields) skip the pixel
+    // decode; the resampler, sync, PLL, VBI, levels and the vectorscope /
+    // WFM taps still see every sample, so the decode is never spliced. The
+    // first field decoded after a shed is held until its pair completes:
+    // every published picture stays a woven pair of adjacent fields.
+    // shed_allowed: set per call by the panel plugin (display thread only).
+    bool shed_allowed;
+    bool shed_frame;                // this frame's fields skip the pixel decode
+    bool shed_hold_publish;         // next decoded field waits for its pair
+    uint8_t shed_phase;             // frame counter for the 1-in-N picture pass
+    uint32_t frames_shed;           // frames without a picture pass (diagnostics)
+    double prev_burst_phase;       // Previous line's burst phase (PAL V-switch)
     int prev_burst_valid;           // Previous line had a usable burst
 
     // Optional composite vectorscope sink (Vectorscope panel only; NULL =
@@ -688,6 +700,17 @@ void gui_cvbs_feed_set_system(gui_cvbs_feed_t *feed, int system_select);
 // Display frame sequence, bumped by panel_process_all once per frame: keys
 // the per-frame resample cache shared by the Video and Vector feeds.
 extern uint64_t g_cvbs_display_frame_seq;
+// Display thread, once per frame: frames queued in the display FIFO
+// (including the one about to be processed). Sets the load-shedding level
+// the Video panel decoders apply at their next frame start (see
+// cvbs_decoder_t.shed_frame). Returns the level (0 = full decode).
+int gui_cvbs_set_display_backlog(unsigned frames);
+int gui_cvbs_display_shed_level(void);   // the current level (diagnostics)
+uint64_t gui_cvbs_display_shed_frames(void);   // display frames processed at level > 0
+// Display thread: it discarded `samples` queued input samples per channel
+// in one cut (backlog bound). The Video panel feeds extend the cut to a
+// whole colour sequence so their decode stays phase-continuous.
+void gui_cvbs_note_display_cut(uint64_t samples);
 // false: the feed drives a vectorscope only (no picture decode, see
 // cvbs_decoder_t.pixels_wanted). Default true.
 void gui_cvbs_feed_set_pixels(gui_cvbs_feed_t *feed, bool wanted);
@@ -758,6 +781,9 @@ uint64_t gui_video_rf_step_ahead(int channel, uint64_t cue_sample, uint32_t rate
 // For gui_playback_set_rf_preview_query (any thread): an RF Preview panel
 // showed the channel in the last drawn frame.
 bool gui_video_rf_preview_shown(int channel);
+// Any thread (the simulated sources' backpressure): the largest input backlog
+// of the routed RF Preview workers in signal us, and their lost input blocks.
+void gui_video_rf_queue_status(uint64_t *queued_us, uint64_t *lost_blocks);
 // Continuous RF input from extraction; samples are copied into bounded workers.
 #include "../processing/gui_rf_preview_worker.h"
 void gui_video_reset_rtlsdr(gui_app_t *app);

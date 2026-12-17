@@ -1,34 +1,31 @@
 /*
- * MISRC GUI - Simulated Device (Test Signal Generator)
+ * MISRC GUI - synthetic sample sources, see gui_simulated.h.
  *
- * Streams the Test Gen signal through the FULL capture pipeline like a live
- * capture (waveform, FFT, Video panel decode, VHS FM preview, recording):
+ * The generator thread streams pre-generated Test Gen frames (or the
+ * RTL-SDR stand-in's I/Q station) into BUF_CAPTURE_RF as raw 32-bit
+ * capture words. Both tape channels follow app->settings.video_system; a
+ * system change regenerates both and restarts both streams together. The
+ * tape format (app->settings.gen_tape_format) parameterizes the RF
+ * modulation only: a format change regenerates and restarts the RF stream
+ * while CH1's composite stream keeps flowing (user request 2026-11-03).
  *
- *   Channel A: hacktv-accurate composite CVBS (gui_testgen_frame)
- *   Channel B: VHS-family tape RF (gui_testgen_rf_frame) - FM luma plus
- *              color-under QAM (PAL/NTSC) or the divided-by-four SECAM
- *              chroma FM, matching the RF preview decoder profiles so the
- *              VHS FM panel decodes it live.
- *
- * Both channels follow app->settings.video_system (0=PAL, 1=NTSC,
- * 2=SECAM, 3=MESECAM); a change detected in the capture loop regenerates
- * the frames and restarts the stream. The tape format
- * (app->settings.gen_tape_format) parameterizes the RF modulation ONLY:
- * a format change regenerates and restarts the RF stream while CH1's
- * composite stream keeps flowing continuously - the format cycle is
- * decoupled from the CVBS channel (user request 2026-11-03). TWO frames
- * per system are pre-generated and streamed alternately: SECAM's D'r/D'b
- * line cadence and ident type alternate every
- * frame (a single repeated frame would hold one cadence and break field
- * identification).
+ * The pacer (gui_sim_pacer_t) is shared with the device simulations in
+ * gui_device_sim.c: wall-clock pacing at the nominal rate as the upper
+ * bound, backpressure from every downstream stage below it, so a synthetic
+ * stream never loses a sample anywhere in the pipeline.
  */
 
 #include "gui_simulated.h"
+#include "gui_device_sim.h"
 #include "../core/gui_app.h"
 #include "../processing/gui_extract.h"
 #include "../processing/gui_display_thread.h"
+#include "../output/gui_record.h"
+#include "../signal/gui_cvbs.h"
+#include "../signal/gui_demod.h"
 #include "../signal/gui_testgen.h"
 #include "../../common/buffer_manager.h"
+#include "../../common/misrc_debug.h"
 #include "../../common/threading.h"
 
 #include <stdio.h>
@@ -40,39 +37,20 @@
 #include <stdatomic.h>
 
 //-----------------------------------------------------------------------------
-// Raw Format Encoding
+// Raw capture words
 //-----------------------------------------------------------------------------
 
-// Encode int16_t samples to the raw 32-bit capture format
-// This mirrors the decoding done in extract.c
-// Raw format:
-//   Bits 0-11:  Channel A (12-bit, stored as 2047 - sample)
-//   Bits 12-19: AUX data (8 bits, we set to 0)
-//   Bits 20-31: Channel B (12-bit, stored as 2047 - sample)
-static inline uint32_t encode_raw_sample(int16_t sample_a, int16_t sample_b) {
-    // Clamp samples to 12-bit signed range
-    if (sample_a > 2047) sample_a = 2047;
-    if (sample_a < -2048) sample_a = -2048;
-    if (sample_b > 2047) sample_b = 2047;
-    if (sample_b < -2048) sample_b = -2048;
-
-    // Encode: store as (2047 - sample) to match extract.c decoding
-    uint32_t ch_a = (uint32_t)((2047 - sample_a) & 0xFFF);
-    uint32_t ch_b = (uint32_t)((2047 - sample_b) & 0xFFF);
-    uint32_t aux = 0;  // No AUX data during simulation
-
-    return ch_a | (aux << 12) | (ch_b << 20);
+// The raw 32-bit capture format the extraction thread decodes:
+//   bits 0-11:  channel A (12-bit, stored as 2047 - sample)
+//   bits 12-19: AUX (0 here)
+//   bits 20-31: channel B (12-bit, stored as 2047 - sample)
+static inline uint32_t encode_raw_sample(int a, int b) {
+    if (a > 2047) a = 2047;
+    if (a < -2048) a = -2048;
+    if (b > 2047) b = 2047;
+    if (b < -2048) b = -2048;
+    return (uint32_t)((2047 - a) & 0xFFF) | ((uint32_t)((2047 - b) & 0xFFF) << 20);
 }
-
-//-----------------------------------------------------------------------------
-// Simulated Capture Thread
-//-----------------------------------------------------------------------------
-
-// Feed and rate of the running generator (gui_simulated_start_feed); the
-// Test Gen device runs TESTGEN at SIM_SAMPLE_RATE with the fixed batch sleep.
-static gui_sim_feed_t s_feed = GUI_SIM_FEED_TESTGEN;
-static uint32_t s_rate = SIM_SAMPLE_RATE;
-static bool s_paced = false;
 
 static uint64_t sim_now_ns(void) {
     struct timespec ts;
@@ -80,267 +58,383 @@ static uint64_t sim_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+//-----------------------------------------------------------------------------
+// Downstream backpressure
+//-----------------------------------------------------------------------------
+
+static _Atomic(gui_app_t *) s_bound_app;
+
+void gui_simulated_bind_app(gui_app_t *app) {
+    atomic_store(&s_bound_app, app);
+}
+
+gui_app_t *gui_simulated_bound_app(void) {
+    return atomic_load(&s_bound_app);
+}
+
+// One extraction block: 65536 samples, 256 KiB of raw words, and the same
+// 256 KiB as a BUF_DISPLAY frame (two int16 channels).
+#define SIM_BLOCK_BYTES ((size_t)SIM_BUFFER_SIZE * sizeof(uint32_t))
+// Raw capture + display blocks queued. LOW: no new batch above it. CEIL:
+// a batch may not push the queue past it (a Magewell frame is many blocks
+// at once). Both stay under CVBS_SHED_L1_ON (32, gui_cvbs.c), so the
+// Video panels never shed picture work for a synthetic source, and far
+// under the display thread's backlog cut (DISPLAY_BACKLOG_TRIM, 256).
+#define SIM_LOW_QUEUED_BLOCKS  6u
+#define SIM_CEIL_QUEUED_BLOCKS 24u
+// RF Preview input queue (RF_QUEUE_MAX_US, 200 ms, rejects input).
+#define SIM_LOW_PREVIEW_US     40000u
+// Radio feed ring (RADIO_RING, 4 Mi samples, drops when full).
+#define SIM_LOW_RADIO_SAMPLES  (1u << 20)
+// Record FIFOs (the display stride starts at 50 % of 8 GiB) and the spill.
+#define SIM_LOW_RECORD_BYTES   ((size_t)64 << 20)
+// Clockgen audio FIFO (drops when full) and the simulated card's reader.
+#define SIM_LOW_AUDIO_BYTES    ((size_t)16 << 20)
+#define SIM_LOW_AUDIO_LAG_MS   250u
+
+static size_t buf_fill(buffer_manager_t *b, buffer_id_t id) {
+    return bufmgr_is_initialized(b, id) ? bufmgr_fill_level(b, id) : 0;
+}
+
+const char *gui_simulated_downstream_busy(gui_app_t *app, size_t incoming_bytes) {
+    if (!app || !app->is_capturing) return NULL;
+    buffer_manager_t *b = &app->buffers;
+
+    // Capture ring and, when a display thread drains it, the display FIFO:
+    // every raw block becomes one display block.
+    size_t queued = buf_fill(b, BUF_CAPTURE_RF);
+    display_thread_t *dt = app->display_thread;
+    if (dt && atomic_load(&dt->running) && !app->headless_server) queued += buf_fill(b, BUF_DISPLAY);
+    const size_t q = queued / SIM_BLOCK_BYTES;
+    const size_t in = (incoming_bytes + SIM_BLOCK_BYTES - 1) / SIM_BLOCK_BYTES;
+    if (q > SIM_LOW_QUEUED_BLOCKS || (q && q + in > SIM_CEIL_QUEUED_BLOCKS)) return "display";
+
+    uint64_t preview_us = 0;
+    gui_video_rf_queue_status(&preview_us, NULL);
+    if (preview_us > SIM_LOW_PREVIEW_US) return "rf-preview";
+
+    uint64_t radio = 0;
+    gui_demod_feed_status(&radio, NULL);
+    if (radio > SIM_LOW_RADIO_SAMPLES) return "radio";
+
+    if (app->is_recording) {
+        for (int ch = 0; ch < 2; ch++) {
+            if (buf_fill(b, ch ? BUF_RECORD_B : BUF_RECORD_A) > SIM_LOW_RECORD_BYTES ||
+                gui_record_spill_backlog_bytes(ch) > 0)
+                return "record";
+        }
+    }
+
+    if (buf_fill(b, BUF_CAPTURE_AUDIO) > SIM_LOW_AUDIO_BYTES) return "audio";
+    if (gui_device_sim_audio_lag_ms() > SIM_LOW_AUDIO_LAG_MS) return "clockgen-audio";
+    return NULL;
+}
+
+//-----------------------------------------------------------------------------
+// Pacer
+//-----------------------------------------------------------------------------
+
+// A producer this far behind the wall clock (throttled, or a slow batch)
+// re-bases the clock instead of bursting to catch up.
+#define SIM_REBASE_NS 50000000ull
+#define SIM_LOG_NS    2000000000ull
+
+// The master producer's sample clock (gui_simulated_rf_clock).
+static atomic_uint_fast32_t s_clock_rate, s_clock_epoch;
+static atomic_uint_fast64_t s_clock_samples;
+
+void gui_simulated_rf_clock(uint32_t *rate, uint64_t *samples, uint32_t *epoch) {
+    if (epoch) *epoch = (uint32_t)atomic_load(&s_clock_epoch);
+    if (rate) *rate = (uint32_t)atomic_load(&s_clock_rate);
+    if (samples) *samples = atomic_load(&s_clock_samples);
+}
+
+void gui_sim_pacer_init(gui_sim_pacer_t *p, const char *name, uint32_t rate, bool master) {
+    memset(p, 0, sizeof(*p));
+    p->name = name;
+    p->rate = rate ? rate : SIM_SAMPLE_RATE;
+    p->master = master;
+    p->t0_ns = p->start_ns = p->log_ns = sim_now_ns();
+    if (master) {
+        atomic_store(&s_clock_samples, 0);
+        atomic_store(&s_clock_rate, p->rate);
+        atomic_fetch_add(&s_clock_epoch, 1);
+    }
+}
+
+bool gui_sim_pacer_room(gui_sim_pacer_t *p, gui_app_t *app, size_t incoming_bytes) {
+    const char *busy = gui_simulated_downstream_busy(app, incoming_bytes);
+    const uint64_t t = sim_now_ns();
+    if (!busy) {
+        p->busy_since_ns = 0;
+        return true;
+    }
+    if (!p->busy_since_ns) p->busy_since_ns = p->busy_log_ns = t;
+    if (t - p->busy_log_ns >= SIM_LOG_NS && misrc_debug_enabled()) {
+        // a stage that stops draining holds the stream: say which
+        fprintf(stderr, "[SIMPACE] %s held for %.1f s by %s\n", p->name,
+                (double)(t - p->busy_since_ns) * 1e-9, busy);
+        p->busy_log_ns = t;
+    }
+    thrd_sleep_ms(1);
+    p->throttled_ns += sim_now_ns() - t;
+    p->waits++;
+    p->last_busy = busy;
+    return false;
+}
+
+static void pacer_log(gui_sim_pacer_t *p, uint64_t now) {
+    gui_app_t *app = gui_simulated_bound_app();
+    const double dt = (double)(now - p->log_ns) * 1e-9;
+    const double total = (double)(now - p->start_ns) * 1e-9;
+    if (!app || dt <= 0.0 || total <= 0.0) return;
+    buffer_manager_t *b = &app->buffers;
+    display_thread_t *disp = app->display_thread;
+    uint64_t preview_lost = 0, radio_dropped = 0;
+    gui_video_rf_queue_status(NULL, &preview_lost);
+    gui_demod_feed_status(NULL, &radio_dropped);
+    fprintf(stderr,
+            "[SIMPACE] %s %.2f MSPS (avg %.2f, nominal %.2f) throttled %.0f%%%s%s | "
+            "RF drops %u DISP drops %u cuts %llu shed %llu | preview lost %llu | radio dropped %llu | "
+            "rec drops %u/%u | audio drops %llu | missed %llu errors %llu\n",
+            p->name, (double)(p->produced - p->log_produced) / dt / 1e6,
+            (double)p->produced / total / 1e6, p->rate / 1e6,
+            (double)(p->throttled_ns - p->log_throttled_ns) * 1e-9 / dt * 100.0,
+            p->last_busy ? " by " : "", p->last_busy ? p->last_busy : "",
+            (unsigned)atomic_load(&b->stats[BUF_CAPTURE_RF].write_drops),
+            (unsigned)atomic_load(&b->stats[BUF_DISPLAY].write_drops),
+            (unsigned long long)(disp ? atomic_load(&disp->frames_dropped) : 0),
+            (unsigned long long)gui_cvbs_display_shed_frames(),
+            (unsigned long long)preview_lost, (unsigned long long)radio_dropped,
+            (unsigned)atomic_load(&b->stats[BUF_RECORD_A].write_drops),
+            (unsigned)atomic_load(&b->stats[BUF_RECORD_B].write_drops),
+            (unsigned long long)atomic_load(&app->rb_drop_count),
+            (unsigned long long)atomic_load(&app->missed_frame_count),
+            (unsigned long long)atomic_load(&app->error_count));
+    p->log_ns = now;
+    p->log_produced = p->produced;
+    p->log_throttled_ns = p->throttled_ns;
+    p->last_busy = NULL;
+}
+
+uint64_t gui_sim_pacer_advance(gui_sim_pacer_t *p, uint64_t samples) {
+    const uint64_t now = sim_now_ns();
+    p->produced += samples;
+    p->paced += samples;
+    gui_rf_preview_worker_note_lossless_source();
+    if (p->master) atomic_fetch_add(&s_clock_samples, samples);
+    if (p->master && now - p->log_ns >= SIM_LOG_NS && misrc_debug_enabled()) pacer_log(p, now);
+    const uint64_t due = p->t0_ns + (uint64_t)((double)p->paced * 1e9 / (double)p->rate);
+    if (due > now) return due - now;
+    if (now - due > SIM_REBASE_NS) {
+        p->t0_ns = now;
+        p->paced = 0;
+    }
+    return 0;
+}
+
+//-----------------------------------------------------------------------------
+// Generator thread
+//-----------------------------------------------------------------------------
+
+static gui_sim_feed_t s_feed = GUI_SIM_FEED_TESTGEN;
+static uint32_t s_rate = SIM_SAMPLE_RATE;
+
+// Pre-generated tape loops, already scaled to the 12-bit capture domain.
+// cvbs holds the composite colour-frame sequence (gui_testgen_loop_frames:
+// PAL 4 frames, NTSC/SECAM 2) so the subcarrier and the PAL V-switch run
+// on across the loop seam; rf holds two frames (SECAM's D'r/D'b cadence
+// and ident alternate every frame). Each stream keeps its own position so
+// a format change restarts the RF stream alone.
+typedef struct {
+    int system, format;     // -1: not generated yet
+    int16_t *cvbs, *rf;
+    size_t cvbs_len, rf_len, frame_samples;
+    size_t cvbs_pos, rf_pos;
+} sim_tape_t;
+
+// Channel scales. CVBS 2170: measured from the real EBU HackDAC reference
+// FLAC (sync tip -0.32, white bar +0.74, chroma peak clipping at +0.99 in
+// the 12-bit tool domain). Tape RF 1024 (12-bit feed) - DO NOT CHANGE: the
+// RF decode is frequency/envelope based, so the absolute scale is free and
+// 1024 keeps the ~0.72-0.87 generator amplitude inside the domain with
+// headroom. The 10-bit feed (DdD / FX3ADC) uses about 3/4 of its range
+// with the two low bits of the 12-bit container clear.
+#define SIM_CVBS_SCALE   2170.0
+#define SIM_RF_SCALE     1024.0
+#define SIM_RF10_SCALE   1700.0
+
+static void tape_scale(int16_t *v, size_t n, double scale, int mask) {
+    for (size_t i = 0; i < n; i++) v[i] = (int16_t)((int)((double)v[i] / 32767.0 * scale) & mask);
+}
+
+static void tape_gen_rf(sim_tape_t *t, gui_sim_feed_t feed, uint32_t rate) {
+    for (uint32_t f = 0; f < 2; f++)
+        gui_testgen_rf_frame((gui_testgen_system_t)t->system, (gui_testgen_format_t)t->format,
+                             t->rf + f * t->frame_samples, t->frame_samples, rate, f);
+    if (feed == GUI_SIM_FEED_RF_A10) tape_scale(t->rf, t->rf_len, SIM_RF10_SCALE, ~3);
+    else tape_scale(t->rf, t->rf_len, SIM_RF_SCALE, ~0);
+    t->rf_pos = 0;
+}
+
+// Follow the app's system and tape format. A system change regenerates
+// both loops and restarts both streams; a format change only the RF.
+static void tape_update(sim_tape_t *t, gui_app_t *app, gui_sim_feed_t feed, uint32_t rate) {
+    const int system = gui_testgen_clamp_system(app->settings.video_system);
+    const int format = gui_testgen_clamp_format(app->settings.gen_tape_format);
+    const bool want_cvbs = feed == GUI_SIM_FEED_TESTGEN;
+    if (system == t->system && format == t->format) return;
+    const char *sys_name = gui_testgen_system_name((gui_testgen_system_t)system);
+    const char *fmt_name = gui_testgen_format_name((gui_testgen_format_t)format);
+    if (system == t->system) {
+        t->format = format;
+        if (t->rf_len) tape_gen_rf(t, feed, rate);
+        fprintf(stderr, "[SIM] %s %s: CH2 tape RF regenerated, CH1 CVBS continuous\n", sys_name, fmt_name);
+        return;
+    }
+    t->system = system;
+    t->format = format;
+    const size_t spf = gui_testgen_frame_samples((gui_testgen_system_t)system, rate);
+    const int cvbs_frames = gui_testgen_loop_frames((gui_testgen_system_t)system);
+    free(t->cvbs);
+    free(t->rf);
+    t->cvbs = want_cvbs && spf ? malloc((size_t)cvbs_frames * spf * sizeof(int16_t)) : NULL;
+    t->rf = spf ? malloc(2 * spf * sizeof(int16_t)) : NULL;
+    if (!t->rf || (want_cvbs && !t->cvbs)) {
+        // out of memory: stream silence rather than stale geometry
+        free(t->cvbs);
+        free(t->rf);
+        t->cvbs = t->rf = NULL;
+        t->cvbs_len = t->rf_len = t->frame_samples = 0;
+        return;
+    }
+    t->frame_samples = spf;
+    t->rf_len = 2 * spf;
+    t->cvbs_len = want_cvbs ? (size_t)cvbs_frames * spf : 0;
+    for (int f = 0; f < (want_cvbs ? cvbs_frames : 0); f++)
+        gui_testgen_frame((gui_testgen_system_t)system, t->cvbs + (size_t)f * spf, spf, rate, (uint32_t)f);
+    if (want_cvbs) tape_scale(t->cvbs, t->cvbs_len, SIM_CVBS_SCALE, ~0);
+    t->cvbs_pos = 0;
+    tape_gen_rf(t, feed, rate);
+    fprintf(stderr, "[SIM] %s %s: regenerated (%s%zu samples a frame at %.3f MSPS)\n", sys_name, fmt_name,
+            want_cvbs ? "CH1 CVBS + CH2 tape RF, " : "tape RF, ", spf, rate / 1e6);
+}
+
+static inline int tape_next(const int16_t *loop, size_t len, size_t *pos) {
+    if (!len) return 0;
+    const int v = loop[*pos];
+    if (++*pos == len) *pos = 0;
+    return v;
+}
+
+// The RTL-SDR stand-in's station: FM, 75 kHz deviation, 1 kHz tone, at
+// +300 kHz (the Radio panel's tuned line), a little noise under it.
+typedef struct {
+    double phase, tone;
+    uint32_t noise;
+} sim_iq_t;
+
+// One batch of raw words. swap_ab: the extraction thread swaps raw A/B for
+// MISRC-mode captures (the display's CH1 is fed from raw slot B), so the
+// two-channel feeds write each signal into the raw slot that lands on the
+// display channel it belongs to - CH1 CVBS / CH2 tape RF, CH1 I / CH2 Q
+// (without it the I/Q station showed at -300 kHz).
+static void sim_fill_batch(uint32_t *out, size_t n, gui_sim_feed_t feed, sim_tape_t *t, sim_iq_t *iq,
+                     uint32_t rate, bool swap_ab) {
+    switch (feed) {
+    case GUI_SIM_FEED_IQ: {
+        const double two_pi = 6.283185307179586;
+        for (size_t i = 0; i < n; i++) {
+            iq->tone += two_pi * 1000.0 / (double)rate;
+            if (iq->tone > two_pi) iq->tone -= two_pi;
+            iq->phase += two_pi * (300000.0 + 75000.0 * sin(iq->tone)) / (double)rate;
+            if (iq->phase > two_pi) iq->phase -= two_pi;
+            iq->noise ^= iq->noise << 13;
+            iq->noise ^= iq->noise >> 17;
+            iq->noise ^= iq->noise << 5;
+            const int i_s = (int)(900.0 * cos(iq->phase)) + (int)(iq->noise & 63) - 32;
+            const int q_s = (int)(900.0 * sin(iq->phase)) + (int)((iq->noise >> 8) & 63) - 32;
+            out[i] = swap_ab ? encode_raw_sample(q_s, i_s) : encode_raw_sample(i_s, q_s);
+        }
+        break;
+    }
+    case GUI_SIM_FEED_RF_A10: // one ADC, on A
+        for (size_t i = 0; i < n; i++) out[i] = encode_raw_sample(tape_next(t->rf, t->rf_len, &t->rf_pos), 0);
+        break;
+    case GUI_SIM_FEED_TESTGEN:
+    default:
+        for (size_t i = 0; i < n; i++) {
+            const int cvbs = tape_next(t->cvbs, t->cvbs_len, &t->cvbs_pos);
+            const int rf = tape_next(t->rf, t->rf_len, &t->rf_pos);
+            out[i] = swap_ab ? encode_raw_sample(rf, cvbs) : encode_raw_sample(cvbs, rf);
+        }
+        break;
+    }
+}
+
 static int simulated_capture_thread(void *ctx) {
     gui_app_t *app = (gui_app_t *)ctx;
     const gui_sim_feed_t feed = s_feed;
     const uint32_t rate = s_rate;
-    const bool paced = s_paced;
-    // IQ feed: FM station (75 kHz deviation, 1 kHz tone) at +300 kHz, the
-    // Radio panel's tuned line; a little noise under it.
-    double iq_phase = 0.0, iq_tone = 0.0;
-    uint32_t iq_noise = 0x2545F491u;
-    uint64_t t0_ns = sim_now_ns(), produced = 0;
-
-    int16_t *buf_a = (int16_t *)malloc(SIM_BUFFER_SIZE * sizeof(int16_t));
-    int16_t *buf_b = (int16_t *)malloc(SIM_BUFFER_SIZE * sizeof(int16_t));
-
-    if (!buf_a || !buf_b) {
-        fprintf(stderr, "[SIM] Failed to allocate buffers\n");
-        free(buf_a);
-        free(buf_b);
+    const size_t batch_bytes = SIM_BUFFER_SIZE * sizeof(uint32_t);
+    uint32_t *batch = malloc(batch_bytes);
+    if (!batch) {
+        fprintf(stderr, "[SIM] Failed to allocate the batch buffer\n");
         return -1;
     }
+    sim_tape_t tape = { .system = -1, .format = -1 };
+    sim_iq_t iq = { .noise = 0x2545F491u };
+    gui_sim_pacer_t pacer;
+    gui_sim_pacer_init(&pacer, "SIM", rate, true);
 
-    /* Pre-generated frames, streamed in a loop. cvbs_frame holds the
-     * composite colour-frame sequence (gui_testgen_loop_frames: PAL 4
-     * frames, NTSC/SECAM 2) so the subcarrier and the PAL V-switch run on
-     * unbroken across the loop seam - a 2-frame PAL loop jumped the carrier
-     * 180 degrees every 80 ms. rf_frame holds TWO frames (indices 0 and 1).
-     * Every frame has the same sample count. */
-    int sim_system = -1;   /* force first generation */
-    int sim_format = -1;   /* force first generation */
-    int16_t *cvbs_frame = NULL;
-    int16_t *rf_frame = NULL;
-    size_t frame_samples = 0;      /* samples in ONE frame */
-    size_t cvbs_stream_samples = 0;  /* composite loop length */
-    size_t stream_samples = 0;     /* RF loop length (both frames) */
-    /* Per-channel streaming positions. Both frame pairs have the same
-     * length, but the positions are kept independent so a tape-FORMAT
-     * change (RF-only) restarts just the RF stream - CH1's composite
-     * signal keeps flowing without a discontinuity. A system change
-     * regenerates both pairs and resets both positions together. */
-    uint64_t cvbs_stream_pos = 0;  /* composite position within its pair */
-    uint64_t rf_stream_pos = 0;    /* RF position within its pair */
-
-    fprintf(stderr, "[SIM] Simulated capture thread started at %.3f MSPS (writing to BUF_CAPTURE_RF)\n", rate / 1e6);
-    if (feed == GUI_SIM_FEED_IQ) {
-        fprintf(stderr, "[SIM] I/Q: FM station (1 kHz tone, 75 kHz deviation) at +300 kHz\n");
-    } else if (feed == GUI_SIM_FEED_RF_A10) {
-        fprintf(stderr, "[SIM] Channel A: VHS-family tape RF, 10-bit (video_system / gen_tape_format)\n");
-    } else {
-        fprintf(stderr, "[SIM] Channel A: hacktv-accurate CVBS (video_system setting)\n");
-        fprintf(stderr, "[SIM] Channel B: VHS-family tape RF, FM luma + chroma (video_system setting)\n");
-    }
-
+    fprintf(stderr, "[SIM] Generator started: %s at %.3f MSPS into BUF_CAPTURE_RF (lossless, paced)\n",
+            feed == GUI_SIM_FEED_IQ ? "I/Q FM station at +300 kHz"
+            : feed == GUI_SIM_FEED_RF_A10 ? "10-bit tape RF on A" : "CH1 CVBS + CH2 tape RF", rate / 1e6);
     atomic_store(&app->stream_synced, true);
     atomic_store(&app->sample_rate, rate);
 
-    uint64_t batch_count = 0;
-
+    ringbuffer_t *ring = &app->buffers.buffers[BUF_CAPTURE_RF];
     while (atomic_load(&app->sim_running)) {
-        /* System (PAL/NTSC/SECAM/MESECAM) and tape format follow the app's
-         * settings. A system change regenerates BOTH channels; a format
-         * change regenerates the RF frames only (see the branches below). */
-        int want_system = gui_testgen_clamp_system(app->settings.video_system);
-        int want_format = gui_testgen_clamp_format(app->settings.gen_tape_format);
-        /* Channel mapping: the extraction thread swaps raw A/B for MISRC-mode
-         * captures (the display's CH1 is fed from raw slot B), and this
-         * device emulates the MISRC capture chain. Write the generator
-         * channels into the raw slots that land on the DISPLAY's CH1/CH2
-         * after that mapping: CH1 = composite CVBS, CH2 = tape RF. Mirrors
-         * gui_extract.c's swap logic, including the recording-time runtime
-         * latch and the v1.5/v2.5 wiring override. */
-        bool swap_ab = app->is_recording ? app->capture_mode_runtime_misrc
-                                         : app->user_capture_mode_misrc;
-        if (swap_ab && app->settings.misrc_v15_v25_ab_swap) {
-            swap_ab = false;
-        }
+        if (feed != GUI_SIM_FEED_IQ) tape_update(&tape, app, feed, rate);
+        // Mirrors gui_extract.c's swap: the recording-time runtime latch and
+        // the v1.5/v2.5 wiring override.
+        bool swap_ab = app->is_recording ? app->capture_mode_runtime_misrc : app->user_capture_mode_misrc;
+        if (swap_ab && app->settings.misrc_v15_v25_ab_swap) swap_ab = false;
+        sim_fill_batch(batch, SIM_BUFFER_SIZE, feed, &tape, &iq, rate, swap_ab);
 
-        if (feed == GUI_SIM_FEED_IQ) {
-            /* no tape frames: the I/Q station is generated per sample */
-        } else if (want_system != sim_system) {
-            /* System change (or first batch): BOTH channels' signals
-             * change - composite scan geometry and RF modulation alike -
-             * so regenerate both pairs and restart both streams in step. */
-            sim_system = want_system;
-            sim_format = want_format;
-            size_t need = gui_testgen_frame_samples(
-                (gui_testgen_system_t)sim_system, rate);
-            const int cvbs_frames = gui_testgen_loop_frames(
-                (gui_testgen_system_t)sim_system);
-            if (need > 0) {
-                /* realloc either pointer independently: a failed realloc
-                 * leaves the old block valid, so keep the pointers in step
-                 * with what actually succeeded. */
-                int16_t *grown_cvbs = (int16_t *)realloc(cvbs_frame,
-                                    (size_t)cvbs_frames * need * sizeof(int16_t));
-                if (grown_cvbs) cvbs_frame = grown_cvbs;
-                int16_t *grown_rf = (int16_t *)realloc(rf_frame,
-                                                    2 * need * sizeof(int16_t));
-                if (grown_rf) rf_frame = grown_rf;
-                if (grown_cvbs && grown_rf) {
-                    frame_samples = need;
-                    cvbs_stream_samples = (size_t)cvbs_frames * need;
-                    stream_samples = 2 * need;
-                    for (int f = 0; f < cvbs_frames; f++) {
-                        gui_testgen_frame(
-                            (gui_testgen_system_t)sim_system,
-                            cvbs_frame + (size_t)f * need, need,
-                            rate, (uint32_t)f);
-                    }
-                    gui_testgen_rf_frame(
-                        (gui_testgen_system_t)sim_system,
-                        (gui_testgen_format_t)sim_format, rf_frame, need,
-                        rate, 0);
-                    gui_testgen_rf_frame(
-                        (gui_testgen_system_t)sim_system,
-                        (gui_testgen_format_t)sim_format, rf_frame + need,
-                        need, rate, 1);
-                    cvbs_stream_pos = 0;
-                    rf_stream_pos = 0;
-                    fprintf(stderr, "[SIM] Regenerated %s %s frames "
-                            "(CVBS %dx / RF 2x %zu samples at %u MSPS): CH1 CVBS + CH2 RF\n",
-                            gui_testgen_system_name((gui_testgen_system_t)sim_system),
-                            gui_testgen_format_name((gui_testgen_format_t)sim_format),
-                            cvbs_frames, need, rate / 1000000);
-                } else {
-                    /* Out of memory: the buffers now hold a size that no
-                     * longer matches either stream's content - stop
-                     * streaming rather than read past a shorter block. */
-                    frame_samples = 0;
-                    cvbs_stream_samples = 0;
-                    stream_samples = 0;
+        // Write this batch, however long the pipeline takes to make room:
+        // a synthetic source never drops.
+        bool written = false;
+        while (!written && atomic_load(&app->sim_running)) {
+            atomic_store(&app->last_callback_time_ms, get_time_ms());
+            if (!gui_sim_pacer_room(&pacer, app, batch_bytes)) continue;
+            if (bufmgr_ensure_init(&app->buffers, BUF_CAPTURE_RF) == 0 &&
+                ring->buffer_size - bufmgr_fill_level(&app->buffers, BUF_CAPTURE_RF) >= batch_bytes) {
+                void *dst = bufmgr_write_begin(&app->buffers, BUF_CAPTURE_RF, batch_bytes, NULL);
+                if (dst) {
+                    memcpy(dst, batch, batch_bytes);
+                    bufmgr_write_end(&app->buffers, BUF_CAPTURE_RF, batch_bytes);
+                    written = true;
+                    break;
                 }
             }
-        } else if (want_format != sim_format) {
-            /* Format-only change: the tape format parameterizes the RF
-             * modulation ONLY. Regenerate just the RF frame pair and
-             * restart its stream; CH1's composite pair is untouched (same
-             * system, same content) and keeps streaming continuously -
-             * the format cycle never disturbs the CVBS channel. */
-            sim_format = want_format;
-            if (frame_samples > 0 && rf_frame) {
-                gui_testgen_rf_frame(
-                    (gui_testgen_system_t)sim_system,
-                    (gui_testgen_format_t)sim_format, rf_frame,
-                    frame_samples, rate, 0);
-                gui_testgen_rf_frame(
-                    (gui_testgen_system_t)sim_system,
-                    (gui_testgen_format_t)sim_format, rf_frame + frame_samples,
-                    frame_samples, rate, 1);
-                rf_stream_pos = 0;
-                fprintf(stderr, "[SIM] Regenerated %s %s RF frames "
-                        "(2x %zu samples at %u MSPS): CH2 RF only, "
-                        "CH1 CVBS continuous\n",
-                        gui_testgen_system_name((gui_testgen_system_t)sim_system),
-                        gui_testgen_format_name((gui_testgen_format_t)sim_format),
-                        frame_samples, rate / 1000000);
-            }
+            thrd_sleep_ms(1);
         }
-
-        if (feed == GUI_SIM_FEED_IQ) {
-            const double two_pi = 6.283185307179586;
-            for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
-                iq_tone += two_pi * 1000.0 / (double)rate;
-                if (iq_tone > two_pi) iq_tone -= two_pi;
-                iq_phase += two_pi * (300000.0 + 75000.0 * sin(iq_tone)) / (double)rate;
-                if (iq_phase > two_pi) iq_phase -= two_pi;
-                iq_noise ^= iq_noise << 13; iq_noise ^= iq_noise >> 17; iq_noise ^= iq_noise << 5;
-                buf_a[i] = (int16_t)(900.0 * cos(iq_phase) + (double)((int)(iq_noise & 63) - 32));
-                buf_b[i] = (int16_t)(900.0 * sin(iq_phase) + (double)((int)((iq_noise >> 8) & 63) - 32));
-            }
-        } else if (feed == GUI_SIM_FEED_RF_A10) {
-            /* A 10-bit ADC on A only (DdD / FX3ADC): tape RF at about 3/4
-             * of its range, the two low bits of the 12-bit container clear. */
-            for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
-                if (stream_samples > 0) {
-                    size_t at_rf = (size_t)(rf_stream_pos % (uint64_t)stream_samples);
-                    int v = (int)(((double)rf_frame[at_rf] / 32767.0) * 1700.0);
-                    buf_a[i] = (int16_t)(v & ~3);
-                    rf_stream_pos++;
-                } else {
-                    buf_a[i] = 0;
-                }
-                buf_b[i] = 0;
-            }
-        } else for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
-            /* Channel A (CVBS): 2170 scale - measured from the real EBU
-             * HackDAC reference FLAC (per-bar plateau analysis of the
-             * decoded s16 data, converted to the 12-bit tool domain):
-             *   real sync tip    = -10500 int16 -> reads -0.32
-             *   real white bar   = +24300 int16 -> reads +0.74
-             *   real chroma peak = clips at +0.99 (8-bit MAX)
-             * buf_a = hacktv_value * 2170 reproduces all of them.
-             * Channel B (tape RF): ORIGINAL 1024 scale - DO NOT CHANGE.
-             * The RF decode is frequency/envelope-based (the decoder's
-             * gates are relative), so the absolute scale is free; 1024
-             * keeps the ~0.72-0.87 generator amplitude inside the 12-bit
-             * domain with headroom. */
-            if (stream_samples > 0 && cvbs_stream_samples > 0) {
-                size_t at_cvbs = (size_t)(cvbs_stream_pos % (uint64_t)cvbs_stream_samples);
-                size_t at_rf = (size_t)(rf_stream_pos % (uint64_t)stream_samples);
-                int16_t cvbs_s = (int16_t)(((double)cvbs_frame[at_cvbs] / 32767.0) * 2170.0);
-                int16_t rf_s = (int16_t)(((double)rf_frame[at_rf] / 32767.0) * 1024.0);
-                if (swap_ab) {
-                    buf_a[i] = rf_s;   /* raw A -> display CH2 (tape RF) */
-                    buf_b[i] = cvbs_s; /* raw B -> display CH1 (CVBS) */
-                } else {
-                    buf_a[i] = cvbs_s;
-                    buf_b[i] = rf_s;
-                }
-                cvbs_stream_pos++;
-                rf_stream_pos++;
-            } else {
-                buf_a[i] = 0;
-                buf_b[i] = 0;
-            }
-        }
-
-        // Encode generated samples to raw 32-bit format and write to BUF_CAPTURE_RF
-        // The extraction thread will read this, update statistics, display, CVBS, and recording
-        size_t raw_bytes = SIM_BUFFER_SIZE * sizeof(uint32_t);
-        uint32_t *raw_buf = (uint32_t *)bufmgr_write_begin(&app->buffers, BUF_CAPTURE_RF,
-                                                           raw_bytes, NULL);
-        if (raw_buf) {
-            // Encode int16 samples to raw format
-            for (int i = 0; i < SIM_BUFFER_SIZE; i++) {
-                raw_buf[i] = encode_raw_sample(buf_a[i], buf_b[i]);
-            }
-            bufmgr_write_end(&app->buffers, BUF_CAPTURE_RF, raw_bytes);
-        } else {
-            // Buffer full - this shouldn't happen often with proper sizing
-            fprintf(stderr, "[SIM] Warning: BUF_CAPTURE_RF full, frame dropped\n");
-        }
-
-        // Update timestamp (extraction thread updates other statistics)
+        if (!written) break;
         atomic_store(&app->last_callback_time_ms, get_time_ms());
 
-        batch_count++;
-        if (paced) {
-            // Wall-clock pacing at the stand-in's rate; more than half a
-            // second off (a stall) restarts the clock instead of bursting.
-            produced += SIM_BUFFER_SIZE;
-            uint64_t due = t0_ns + (uint64_t)((double)produced * 1e9 / (double)rate);
-            uint64_t now = sim_now_ns();
-            if (now > due + 500000000ull) {
-                t0_ns = now;
-                produced = 0;
-            } else if (due > now) {
-                thrd_sleep_ms((uint32_t)((due - now) / 1000000ull));
-            }
-        } else {
-            thrd_sleep_ms(SIM_UPDATE_INTERVAL_MS);
+        for (uint64_t ns = gui_sim_pacer_advance(&pacer, SIM_BUFFER_SIZE);
+             ns >= 1000000ull && atomic_load(&app->sim_running); ns -= ns > 20000000ull ? 20000000ull : ns) {
+            thrd_sleep_ms((int)((ns > 20000000ull ? 20000000ull : ns) / 1000000ull));
         }
     }
 
-    fprintf(stderr, "[SIM] Simulated capture thread exiting after %llu batches\n",
-            (unsigned long long)batch_count);
-
-    free(buf_a);
-    free(buf_b);
-    free(cvbs_frame);
-    free(rf_frame);
-
+    fprintf(stderr, "[SIM] Generator exiting after %llu samples (%.3f MSPS average)\n",
+            (unsigned long long)pacer.produced,
+            (double)pacer.produced / ((double)(sim_now_ns() - pacer.start_ns) * 1e-9) / 1e6);
+    free(batch);
+    free(tape.cvbs);
+    free(tape.rf);
     return 0;
 }
 
@@ -353,19 +447,18 @@ static int simulated_start(gui_app_t *app);
 int gui_simulated_start(gui_app_t *app) {
     s_feed = GUI_SIM_FEED_TESTGEN;
     s_rate = SIM_SAMPLE_RATE;
-    s_paced = false;
     return simulated_start(app);
 }
 
 int gui_simulated_start_feed(gui_app_t *app, gui_sim_feed_t feed, uint32_t rate_hz) {
     s_feed = feed;
     s_rate = rate_hz ? rate_hz : SIM_SAMPLE_RATE;
-    s_paced = true;
     return simulated_start(app);
 }
 
 static int simulated_start(gui_app_t *app) {
     fprintf(stderr, "[SIM] Starting simulated capture\n");
+    if (!gui_simulated_bound_app()) gui_simulated_bind_app(app);
     bufmgr_reset_stats(&app->buffers, BUF_COUNT);
 
     // Reset statistics
@@ -393,12 +486,11 @@ static int simulated_start(gui_app_t *app) {
     app->display_samples_available_a = 0;
     app->display_samples_available_b = 0;
 
-    // Start thread
     atomic_store(&app->sim_running, true);
     app->is_capturing = true;
 
-    // Start extraction thread - reads from BUF_CAPTURE_RF, writes to BUF_DISPLAY
-    // Also handles statistics, peak detection, and recording if enabled
+    // Extraction thread: BUF_CAPTURE_RF -> BUF_DISPLAY, statistics, RF
+    // Preview / Radio taps and recording.
     int r = gui_extract_start(app);
     if (r < 0) {
         fprintf(stderr, "[SIM] Failed to start extraction thread\n");
@@ -408,16 +500,14 @@ static int simulated_start(gui_app_t *app) {
         return -1;
     }
 
-    // Start display thread - processes BUF_DISPLAY for oscilloscope/CVBS
+    // Display thread: BUF_DISPLAY -> oscilloscope / CVBS panels.
     if (app->display_thread) {
         r = gui_display_thread_start(app->display_thread, app, &app->buffers);
         if (r < 0) {
             fprintf(stderr, "[SIM] Failed to start display thread (non-fatal)\n");
-            // Non-fatal - display will use legacy path
         }
     }
 
-    // Start simulated capture thread - generates samples and writes to BUF_CAPTURE_RF
     thrd_t thread;
     if (thrd_create(&thread, simulated_capture_thread, app) != thrd_success) {
         fprintf(stderr, "[SIM] Failed to create simulated capture thread\n");
@@ -441,25 +531,23 @@ void gui_simulated_stop(gui_app_t *app) {
 
     fprintf(stderr, "[SIM] Stopping simulated capture\n");
 
-    // Set is_capturing to false BEFORE stopping extraction thread
-    // The extraction thread checks this flag to know when to exit
+    // is_capturing false first: the extraction thread exits on it.
     app->is_capturing = false;
 
     atomic_store(&app->sim_running, false);
 
-    // Stop simulated capture thread first (it writes to BUF_CAPTURE_RF)
+    // The generator first (it writes BUF_CAPTURE_RF), then the display
+    // thread (reads BUF_DISPLAY), then extraction.
     if (app->sim_thread) {
         thrd_t thread = (thrd_t)(uintptr_t)app->sim_thread;
         thrd_join(thread, NULL);
         app->sim_thread = NULL;
     }
 
-    // Stop display thread (reads from BUF_DISPLAY written by extraction)
     if (app->display_thread) {
         gui_display_thread_stop(app->display_thread);
     }
 
-    // Stop extraction thread (reads BUF_CAPTURE_RF, writes BUF_DISPLAY)
     gui_extract_stop();
 
     atomic_store(&app->stream_synced, false);

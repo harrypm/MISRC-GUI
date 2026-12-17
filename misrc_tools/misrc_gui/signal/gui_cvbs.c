@@ -4055,7 +4055,8 @@ static void decode_line_to_pixels(cvbs_decoder_t *decoder,
         !(decoder->state.format == CVBS_FORMAT_SECAM && decoder->pll.locked);
     // A vectorscope-only feed (pixels_wanted false) needs the sync, porch
     // and vectorscope work only: no luma kernel, chroma chain or pixel loop.
-    const bool want_pixels = decoder->pixels_wanted;
+    // A shed frame (display-thread overload) skips the same work.
+    const bool want_pixels = decoder->pixels_wanted && !decoder->shed_frame;
     bool luma_body_done = false;
     if (!colour_possible && want_pixels) {
         cvbs_luma_kernel_body(src, n, &kernel);
@@ -5532,6 +5533,103 @@ static void deinterlace_fields(cvbs_decoder_t *decoder) {
 // Field Completion
 //-----------------------------------------------------------------------------
 
+// Display-thread load shedding. The Video panel decode runs on the display
+// thread from the lossy display FIFO (BUF_DISPLAY). When it costs more than
+// real time (measured 2026-12-16, i9-7980XE, PAL Test Gen at a paced
+// 40 MSPS: ~1.7-1.9 ms per 1.64 ms block = resampler ~0.55 + sync pass
+// ~0.43 + pixel decode ~0.82 ms) the FIFO used to fill in ~14 s and then
+// drop single blocks ~75 times a second; every drop splices the sample
+// stream (stream jump), so the line/field counters were wrong most of the
+// time: a torn, rolling picture. Instead the decoders now skip the PIXEL
+// pass of whole frames while the FIFO backs up and keep the per-sample
+// sync/PLL/VBI pass on every sample, so the picture keeps its lock and
+// only its update rate drops. Levels: 0 = every frame, 1 = 1 in 2,
+// 2 = 1 in 4. Thresholds in queued 65536-sample blocks (1.64 ms each at
+// 40 MSPS); level 1 starts above the hsdaoh delivery burst (~14 blocks),
+// and only once the FIFO has not drained (to CVBS_SHED_OFF) for
+// CVBS_SHED_L1_HOLD_US: a device that hands over a whole frame at once
+// (Magewell 2048x2048 at 40 MSPS: 64 blocks every 105 ms) is not an
+// overload while the thread clears each burst before the next.
+#define CVBS_SHED_L1_ON 32u
+#define CVBS_SHED_L1_HOLD_US 250000u
+#define CVBS_SHED_L2_ON 128u
+#define CVBS_SHED_L2_OFF 32u
+#define CVBS_SHED_OFF 4u
+static _Atomic int g_cvbs_shed_level;
+static _Atomic uint64_t g_cvbs_shed_frames;   // display frames processed at level > 0
+
+int gui_cvbs_set_display_backlog(unsigned frames) {
+    // Display thread only: when the FIFO last drained.
+    static uint64_t drained_us;
+    const uint64_t now_us = get_time_us();
+    if (frames <= CVBS_SHED_OFF || !drained_us) drained_us = now_us;
+    int level = atomic_load_explicit(&g_cvbs_shed_level, memory_order_relaxed);
+    if (frames >= CVBS_SHED_L2_ON) level = 2;
+    else if (frames >= CVBS_SHED_L1_ON && level < 1 && now_us - drained_us >= CVBS_SHED_L1_HOLD_US) level = 1;
+    else if (frames <= CVBS_SHED_OFF) level = 0;
+    else if (frames <= CVBS_SHED_L2_OFF && level == 2) level = 1;
+    atomic_store_explicit(&g_cvbs_shed_level, level, memory_order_relaxed);
+    if (level) atomic_fetch_add_explicit(&g_cvbs_shed_frames, 1, memory_order_relaxed);
+    return level;
+}
+
+uint64_t gui_cvbs_display_shed_frames(void) {
+    return atomic_load_explicit(&g_cvbs_shed_frames, memory_order_relaxed);
+}
+
+// Display backlog cuts (gui_display_thread.c, display thread). When even
+// the shed decode cannot keep up, the display thread discards queued
+// blocks in one cut. A cut of arbitrary length splices the decode: the H
+// phase re-snaps but the line / field counters are off by the gap mod a
+// line until the next VBI (a torn field). Each panel feed therefore
+// discards a little more input, up to the next whole colour sequence
+// (625 lines: 4 frames, 525 lines: 2 frames) measured in the decoder's own
+// line period, so the decode carries on phase-continuous across the cut.
+static uint32_t g_cvbs_cut_seq;
+static uint64_t g_cvbs_cut_samples;
+
+void gui_cvbs_note_display_cut(uint64_t samples) {
+    g_cvbs_cut_samples = samples;
+    g_cvbs_cut_seq++;
+}
+
+// Input samples to discard after a cut of cut_samples input samples.
+static uint64_t cvbs_cut_extension(const cvbs_decoder_t *decoder, uint64_t cut_samples,
+                                   uint32_t in_rate, uint32_t out_rate) {
+    if (!cut_samples || !in_rate || !out_rate) return 0;
+    const double nominal = cvbs_nominal_line_period(decoder);
+    double period = cvbs_effective_line_period(decoder);
+    // The measured period while locked (the source clock against the
+    // capture clock), else nominal.
+    if (!decoder->pll.locked || !(period > nominal * 0.99 && period < nominal * 1.01))
+        period = nominal;
+    const bool ntsc = decoder->state.format == CVBS_FORMAT_NTSC;
+    const double lines = ntsc ? 2.0 * 525.0 : 4.0 * 625.0;
+    const double unit = lines * period * (double)in_rate / (double)out_rate;
+    if (!(unit >= 1.0)) return 0;
+    double rest = fmod((double)cut_samples, unit);
+    if (rest < 0.5) return 0;
+    return (uint64_t)llround(unit - rest);
+}
+
+int gui_cvbs_display_shed_level(void) {
+    return atomic_load_explicit(&g_cvbs_shed_level, memory_order_relaxed);
+}
+
+// At a frame start (first field). Panel feeds only (shed_allowed); SECAM
+// keeps the full decode (its per-field ident/calibration commit reads the
+// rows the pixel pass records).
+static void cvbs_shed_decide(cvbs_decoder_t *decoder) {
+    int level = 0;
+    if (decoder->shed_allowed && decoder->pixels_wanted &&
+        decoder->state.format != CVBS_FORMAT_SECAM)
+        level = atomic_load_explicit(&g_cvbs_shed_level, memory_order_relaxed);
+    const unsigned every = level >= 2 ? 4u : level == 1 ? 2u : 1u;
+    decoder->shed_phase = (uint8_t)((decoder->shed_phase + 1u) % every);
+    decoder->shed_frame = decoder->shed_phase != 0;
+    if (decoder->shed_frame) decoder->frames_shed++;
+}
+
 // Complete a field - deinterlace and copy to display buffer
 static void complete_field_pll(cvbs_decoder_t *decoder) {
     if (!decoder) return;
@@ -5586,7 +5684,17 @@ static void complete_field_pll(cvbs_decoder_t *decoder) {
     if (frame_h > CVBS_MAX_HEIGHT) frame_h = CVBS_MAX_HEIGHT;
     if (frame_w > CVBS_MAX_WIDTH) frame_w = CVBS_MAX_WIDTH;
     if (frame_w < 1) return;
-    if (decoder->pixels_wanted) {
+    if (decoder->pixels_wanted && decoder->shed_frame) {
+        // Shed field: its buffer holds no picture (cleared at the field
+        // start). Never weave or bob it; the screen keeps the last picture.
+        decoder->field_ready[field_idx] = false;
+        decoder->shed_hold_publish = true;
+    } else if (decoder->pixels_wanted && decoder->shed_hold_publish) {
+        // First field decoded after a shed: publishing now would bob it
+        // alone (a one-picture vertical-resolution flicker). Its pair
+        // completes the next woven picture.
+        decoder->shed_hold_publish = false;
+    } else if (decoder->pixels_wanted) {
         deinterlace_fields(decoder);
 
         // Copy deinterlaced frame to back buffer (display thread writes here)
@@ -5656,6 +5764,11 @@ static void cvbs_start_field_anchored(cvbs_decoder_t *decoder, int parity,
 
     // Anchor line 0 at the field start. The detection happens at the first
     // EQ pulse, which sits boundary lines (0.5/1.0) INTO the new field.
+    // A new frame starts with the first field: pick whether its two fields
+    // decode pixels (the previous field was completed above, under the
+    // previous frame's choice).
+    if (!parity) cvbs_shed_decide(decoder);
+
     double into_field = (double)global_pos - new_field_start;
     if (into_field < 0.0) into_field = 0.0;
     int line = (int)(into_field / period);
@@ -8609,6 +8722,11 @@ typedef enum {
 
 typedef struct {
     cvbs_decoder_t decoder;
+    // Display backlog cuts (gui_cvbs_note_display_cut): the input still to
+    // discard so the decoder sees the cut as a whole colour sequence.
+    uint32_t cut_seq;
+    bool cut_seq_synced;
+    uint64_t cut_skip;
 #if LIBSOXR_ENABLED
     // Fixed-rate decode input resampler (see cvbs_panel_target_rate and
     // video_cvbs_plugin_process): streaming soxr state + scratch.
@@ -9584,6 +9702,21 @@ uint64_t gui_video_rf_step_ahead(int channel, uint64_t cue_sample, uint32_t rate
     return want;
 }
 
+void gui_video_rf_queue_status(uint64_t *queued_us, uint64_t *lost_blocks) {
+    uint64_t queued = 0, lost = 0;
+    atomic_fetch_add(&s_rf_route_readers, 1);
+    for (int ch = 0; ch < 2; ++ch) for (int sys = 0; sys < GUI_RF_PROFILE_COUNT; ++sys) {
+        gui_rf_preview_worker_t *worker = atomic_load(&s_rf_routes[ch][sys]);
+        if (!worker) continue;
+        const uint64_t q = gui_rf_preview_worker_queued_us(worker);
+        if (q > queued) queued = q;
+        lost += gui_rf_preview_worker_lost_blocks(worker);
+    }
+    atomic_fetch_sub(&s_rf_route_readers, 1);
+    if (queued_us) *queued_us = queued;
+    if (lost_blocks) *lost_blocks = lost;
+}
+
 bool gui_video_rf_preview_shown(int channel) {
     return atomic_load(&s_rf_decode_state[channel == 1 ? 1 : 0]) != 0;
 }
@@ -10044,6 +10177,31 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
     if (!plugin || !samples || count == 0) return;
     cvbs_decoder_t *decoder = &plugin->decoder;
     cvbs_trace_mode_watch(decoder, "process_enter_cvbs");
+    // Load shedding follows the display FIFO; only the display thread's
+    // frames carry a sequence (headless harnesses: 0 = never shed).
+    decoder->shed_allowed = g_cvbs_display_frame_seq != 0;
+    if (decoder->shed_allowed) {
+        if (!plugin->cut_seq_synced) {
+            plugin->cut_seq = g_cvbs_cut_seq;
+            plugin->cut_seq_synced = true;
+        } else if (plugin->cut_seq != g_cvbs_cut_seq) {
+            plugin->cut_seq = g_cvbs_cut_seq;
+#if LIBSOXR_ENABLED
+            const uint32_t cut_in = (sample_rate > 1000000u) ? sample_rate : 40000000u;
+            const uint32_t cut_out = cvbs_panel_target_rate(decoder);
+#else
+            const uint32_t cut_in = sample_rate, cut_out = sample_rate;
+#endif
+            plugin->cut_skip = cvbs_cut_extension(decoder, g_cvbs_cut_samples, cut_in, cut_out);
+        }
+        if (plugin->cut_skip) {
+            const size_t skip = plugin->cut_skip < count ? (size_t)plugin->cut_skip : count;
+            plugin->cut_skip -= skip;
+            samples += skip;
+            count -= skip;
+            if (!count) return;
+        }
+    }
 #if LIBSOXR_ENABLED
     uint32_t in_rate = (sample_rate > 1000000u) ? sample_rate : 40000000u;
     uint32_t out_rate = cvbs_panel_target_rate(decoder);
