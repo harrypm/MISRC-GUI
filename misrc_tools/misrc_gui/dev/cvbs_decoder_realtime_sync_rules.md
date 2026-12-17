@@ -37,6 +37,18 @@ session log `prompt_logs/2026-10-19_cvbs-sync-shift-root-cause_README.md`.
    `levels.range` (int16). In the 16x s16 sample domain `white - tip` = 38619 wraps
    negative and the commit clamps it to 100, so the gate became `|offset| < 50`.
    Found only through a per-line trace of the measured values.
+4. THROUGHPUT AGAIN (2026-12-17, v1.3.0: "PAL/SECAM decoder is unstable after 5~10
+   seconds, NTSC is dead stable"). Incident 1 came back one feature at a time. The
+   panel decode of 10 s of 40 MSPS signal measured (harness, i9-7980XE): v1.2.6
+   0.81x, v1.2.7 0.86x, v1.2.8 to v1.3.0 1.02-1.05x for PAL and 1.23x for SECAM;
+   NTSC 0.72-0.75x, because only NTSC had been given a vector pixel path
+   (2026-11-23). No release carried a `LIVE profile:` line for the standard it did
+   not touch, so nobody saw PAL cross 1.0x. In the GUI (simulated 40 MSPS source,
+   `--debug-view`) the `[BUFMGR] DISP:` fill rose 9 % per 2 s in PAL (overrun at
+   ~22 s) and 27 % per 2 s in SECAM (~7 s), 0 % in NTSC. The v1.2.9 AppImage
+   measures the same as v1.3.0: the change that crossed the line is v1.2.8.
+   Fix: every stage got cheaper, nothing in the sync logic changed. PAL 0.59x,
+   NTSC 0.58x, SECAM 0.69x (numbers and what was done: `prompt_cvbs_pal_secam_realtime_bug.md`).
 
 ## HARD RULES
 
@@ -47,6 +59,13 @@ session log `prompt_logs/2026-10-19_cvbs-sync-shift-root-cause_README.md`.
    per-pixel loop lands WITH a before/after `LIVE profile:` line from the harness
    (`gui_cvbs_test.exe --panel` on a real capture, see Verification). Reference after
    the 2026-10-19 rewrite: 13-15 us/line, total 0.40-0.43x real time.
+   Reference after 2026-12-17 (i9-7980XE, 10 s at 40 MSPS, `--panel --full`): PAL
+   14.7 us/line, 0.59x; NTSC 16.9 us/line, 0.58x; SECAM 20.6 us/line, 0.69x. That
+   is above the 0.5x target: what is left is the per-sample sync pass (2.3 s of
+   10 s), the resampler (1.35 s) and the pixel loop (1.2 s). Do not spend it.
+   MEASURE ALL THREE STANDARDS, every time: a change to shared code (luma kernel,
+   pixel loop, sync pass, resampler) lands with PAL, NTSC and SECAM lines, also
+   when it was made for one of them (incident 4).
 2. NOTHING PER-LINE-CONSTANT INSIDE THE PIXEL LOOP. `decode_line_to_pixels` pass 2
    runs ~18M times/s: no divisions, trig, rate lookups, `cvbs_us_to_samples`, or
    window loops per pixel. Window quantities are PREFIX-SUM differences
@@ -97,6 +116,10 @@ session log `prompt_logs/2026-10-19_cvbs-sync-shift-root-cause_README.md`.
 
 ## Verification procedure (mandatory for any decoder/sync/feed change)
 
+Commands below are written for Windows (`build-local\gui_cvbs_test.exe`,
+`scripts\build-local.ps1`). On Linux and macOS the same steps use
+`build-local/gui_cvbs_test` and `scripts/build-local.sh`; the flags are the same.
+
 1. Extract a real capture to raw s16 (FLAC headers say 40 kHz; `-t` is in header
    seconds: `ffmpeg.exe -t 20000 -i <flac> -f s16le -acodec pcm_s16le out.raw` = 20 s
    at 40 MSPS = 1.6 GB). Reference capture: the 1-minute EBU PAL HackDAC file
@@ -118,6 +141,14 @@ session log `prompt_logs/2026-10-19_cvbs-sync-shift-root-cause_README.md`.
 5. `meson test -C build-local` (34/34) and `scripts\build-local.ps1` smoke.
 6. GUI: run >= 60 s on playback AND live; OSD Minimal "ms" well under the field
    budget; OSD Stats `jumps:` stays 0 and `VBI rej` does not climb; user confirms.
+7. GUI without hardware, once per standard (`pal`, `ntsc`, `secam`), >= 60 s each:
+   `misrc_gui --config <scratch.json> --debug-view --simulate-device misrc
+   --select-device "MISRC (simulated)" --gen-system pal --panel-view a:video
+   --video decoder=cvbs,system=pal --auto-capture`, stderr to a file. Every
+   `[BUFMGR] ... DISP:fill%/waits/drops` line (one per ~2 s) must read `0%/0/0`. A
+   fill that climbs means the display thread is slower than the feed, whatever the
+   harness said. Do this on an otherwise idle machine: a compile job on all cores
+   makes the fill wander (seen 2026-12-17, up to 64 %, no drops) and proves nothing.
 
 ## Contracts in force
 
@@ -126,6 +157,20 @@ session log `prompt_logs/2026-10-19_cvbs-sync-shift-root-cause_README.md`.
 - `misrc_tools/test/gui_cvbs_test.c`: synthetic PAL/NTSC colour + no-burst contracts,
   damaged-VBI cadence reject, full-view hybrid contracts, render-blit contract, and the
   `--panel` live diagnostic with per-bar U/V, profile and PPM dump.
+- Vector paths (2026-12-17). x86-64 built with GCC or clang (Linux, Windows UCRT64,
+  Intel macOS) runs AVX2 versions of the pixel loop (`cvbs_pixels4`), the SECAM band
+  filter, discriminator and luma notch, and the resampler's dot product, chosen at
+  run time. Every other target (Apple Silicon, Linux arm64) runs the plain C loops
+  beside them. `check_vector_paths_match` decodes PAL, NTSC and SECAM fixtures both
+  ways (`g_cvbs_vector`) and requires the same frame to one code value, so the two
+  cannot drift apart; a new vector kernel needs its plain C twin and a case there.
+  The arm64 builds get the resampler, the SECAM mixer table, median and notch
+  look-ahead, but not the vector kernels: not measured on arm64 yet.
+- Panel resampler (2026-12-17): `cvbs_poly_*`, a rational polyphase FIR (40 MSPS ->
+  17.9 / 14.3 MSPS, 80 / 112 taps, pass band 0.75 x the output Nyquist, 70 dB) replacing soxr for
+  small rate ratios; other input rates (28.636 MSPS CX cards) still use soxr.
+  `check_panel_resampler`: exact rate, level from the first output, flat to fsc +
+  1 MHz, alias below -54 dB, same output for any block size and for both paths.
 
 ## Backlog (user-prioritised, 2026-10-19)
 
