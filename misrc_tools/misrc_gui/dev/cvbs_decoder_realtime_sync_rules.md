@@ -354,7 +354,8 @@ later". Items 1, 2 and 5 below are done, 3 and 4 are tabled, 6 has its answer in
    (rule 1); the network monitor (item 12).
 2. DONE: BRANCH PADDING (user's point 2). A meson option, on by default for GCC release builds on x86 Linux
    and Windows (Contracts). It is not free: about 1 % more code and instructions everywhere, 10-13 % faster
-   on Skylake-family Intel. Not built on Windows yet; not timed on a CPU without the erratum.
+   on Skylake-family Intel. Built on Windows in run #2 of the internal CI copy (2026-12-17: MSYS2 GCC 16.2
+   takes the option, smoke tests pass); not timed there, nor on a CPU without the erratum.
 3. TABLED BY THE USER (point 5, 2026-12-17): PLAIN C MARGIN. The plain C build (arm64, x86 without AVX2;
    `-DCVBS_AVX2=0`) measured PAL 0.87x, NTSC 0.75x, SECAM 0.87x on this CPU through the panel: under real
    time here, not on a slower core. arm64 is still unmeasured; the pixel loop would need a NEON twin.
@@ -408,6 +409,17 @@ Found during the follow-up, older than it, not changed:
    SECAM fixtures, and blue in bar 5 of NTSC), with the same values as a run made before the follow-up;
    clang prints one more (SECAM studio bar 5, 0.151). Someone reading a CI log can take them for failures.
    Not changed.
+
+Found in the release check (2026-12-18), not changed:
+
+15. NTSC THROUGH TAPE DECODE, COLD START (synthetic bars at 40 MSPS, DC-coupled, 480 random starts, 40
+   fields each): one start is still scrambled at the end (bar margin 0.05, against 0.20 to 0.35 for every
+   other start; 2 fields accepted, 8 rejected). It is the same start, with the same numbers, in Auto and in
+   Fixed, so item 5 did not cause it. The other 479 end within 0.05 of the settled Auto picture. Fixed held
+   its levels in 479 starts, after field 4 to 21 (mean 7.3), black within +0 to +3 counts and white within -2
+   to +7 counts of Auto's settled levels (32 counts = 1 IRE). Start to reproduce with: 154196 samples into
+   the fixture (start 220 of the fixed-seed sweep). Tape Decode is hidden in the UI; not compared with
+   v1.3.0, whose Tape Decode ran at the capture rate (item 1).
 
 ## Backlog (user-prioritised, 2026-10-19)
 

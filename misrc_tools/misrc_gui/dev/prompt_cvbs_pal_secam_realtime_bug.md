@@ -581,3 +581,48 @@ and 4.
   Auto levels for a moment after a start, then held, with black as in Auto; PAL and NTSC with 50 ohm on as
   well; switching from Auto to Fixed holds at once).
 - Waiting for: the Windows test result.
+
+## 2026-12-18 — Release check, merge with GitHub main, push
+
+- harrypm 2026-12-18: "Anyhting left to check before a new release?", then, on the answer: "update notes,
+  comnmit and push code, update local wiki notes and" (the message ends there).
+- Found in the check:
+  - GitHub main had moved on: d48e844 (Linux: keep the started process for the GUI's whole life; no crash
+    without a display) and e441b04 (`--auto-record`: say why a recording stopped early), pushed from the
+    `linux-launch-fixes` worktree, both green on GitHub. Local main was 4 ahead and 2 behind.
+  - Three fixes made for the wiki pictures were only on the branch `worktree-agent-af383347676f58477`:
+    974b415 (Magewell temperature: `-ffast-math` folds `isnan` away, so a failed read showed "nan"),
+    9e80d37 (Spectro: `--spectro dir=` was ignored, and the Dir pick was lost after a paused field / frame
+    span) and 3f1ffb7 (lossless simulator, display backlog cuts, `--radio` NaN: 14 files, one conflict with
+    239ab1e in `gui_cvbs.c`).
+  - The NTSC Tape Decode cold-start run from the follow-up (Auto against Fixed) had finished on 2026-12-17;
+    its shell then sat a day in a wait loop whose `pgrep -f` matched its own command line. Result: rules
+    file, item 15.
+  - GitHub CI, latest runs: the macOS x86_64 job spends 76, 79 and 94 min in "Install build dependencies"
+    (Homebrew has no Intel bottles; `brew install ffmpeg` builds python@3.15 from source, and the job's
+    relink fallback clears a `brew link` error annotation). The AppStream warnings are in the GitHub Linux
+    logs as well (prefixed `[appimage/stderr]`, so GitHub does not raise them as annotations). The v1.3.0 tag
+    run shows as failed only because the macos-15 guard-test job got no runner for 15 min and was
+    cancelled; all six assets were published.
+  - For a release nothing changes in `update_manifest.json` or the README (the version comes from the tag).
+    The texts of v1.2.8, v1.2.9 and v1.3.0 are hand-written `# Highlights` sections that replaced the
+    workflow's commit list.
+- Done:
+  - b4d904c merges GitHub main into main. A merge, not a rebase, so 4c7e9e1 and 239ab1e keep the hashes
+    these notes and the test build `dev-2026-12-17-239ab1e` cite. 974b415 and 9e80d37 were cherry-picked as
+    caba35a and d49ca1b. The horizontal Spectro pictures on the wiki were made with 9e80d37's build, so that
+    fix has run in the GUI. 3f1ffb7 stays on its branch for a later release.
+  - Tested d49ca1b: release build, LTO, branch padding on, GCC 11.4, 66 s; no new warning (the one in
+    `gui_cvbs.c` is the old unused `draw_w`); `meson test` 78 OK, 0 failed, 0 skipped, 203 s. Run the suite
+    at normal priority: under `nice -n 19` `gui_rf_preview_worker` fails ("worker explicitly lowers its own
+    scheduling priority"). The worker sets its thread to nice 5, and a process at nice 19 may not raise
+    itself. The same build passes at nice 0.
+  - Rules file: item 2 (branch padding built on Windows), item 15 (new). `dev_notes_README.md` updated.
+  - Pushed main to GitHub with this notes commit, so GitHub builds all six packages. Windows arm64 and the
+    macOS arm64 half of the universal app had not been built with 239ab1e before.
+  - Local wiki (`~/MISRC-GUI.wiki`, not pushed): a Levels line in the Video panel list, the `--auto-record`
+    early-stop reason, and the picture-build notes in `tools/README.md`.
+- Not done: the v1.3.1 tag (it waits for the Windows test and a green GitHub run); the release text; the
+  AppStream fix (test it on the Forgejo copy first: an AppStream file that fails `appstreamcli` validation
+  stops appimagetool and would fail both Linux packages); a prebuilt Intel ffmpeg for the macOS job.
+- Waiting for: the Windows test result of `dev-2026-12-17-239ab1e`, and the GitHub run of this push.

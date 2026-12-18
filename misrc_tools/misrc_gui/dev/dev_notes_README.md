@@ -600,8 +600,13 @@ Recent capture regressions showed that small callback-gating changes can silentl
   - Tabled by the user: the plain C margin (arm64), NTSC hue by input rate, the longest functions.
 - Still true: timing deltas of a few percent between two builds on this workstation are branch placement
   (Skylake-family Intel), not code. The rules file says how to tell: count instructions, or build both
-  sides with the placement option. New findings, all older than this work, are in the rules file's open
-  list (items 7 to 14).
+  sides with the placement option. New findings are in the rules file's open list: items 7 to 14 are older
+  than this work; item 15 (one NTSC Tape Decode cold start in 480 stays scrambled, the same in Auto and
+  Fixed) came from the release check.
+- Release check, 2026-12-18: main merged with GitHub main (d48e844 Linux launch, e441b04 `--auto-record`
+  stop reason), plus two fixes from the wiki-picture branch (974b415 Magewell temperature, 9e80d37 Spectro
+  direction), and pushed to GitHub. The third fix on that branch (3f1ffb7, lossless simulator) waits for a
+  later release. Run the suite at normal priority: under `nice -n 19` `gui_rf_preview_worker` fails by design.
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
