@@ -625,4 +625,19 @@ and 4.
 - Not done: the v1.3.1 tag (it waits for the Windows test and a green GitHub run); the release text; the
   AppStream fix (test it on the Forgejo copy first: an AppStream file that fails `appstreamcli` validation
   stops appimagetool and would fail both Linux packages); a prebuilt Intel ffmpeg for the macOS job.
-- Waiting for: the Windows test result of `dev-2026-12-17-239ab1e`, and the GitHub run of this push.
+- GitHub run 50378141802 on 265212d: green on its second attempt.
+  - All six packages built. Windows arm64 and the macOS universal app are the first builds of 239ab1e on
+    those targets.
+  - Linux x86_64: `meson test` 76 OK, 2 skipped.
+  - Windows x64: branch padding on, smoke tests pass, `Windows_MISRC_GUI_dev-2026-12-18-265212d_x86.zip`.
+  - The first attempt lost three jobs between 20:06 and 20:08 UTC: github.com refused connections from
+    GitHub's own runners, and githubstatus.com showed no incident.
+    - Windows x64: a git fetch failed (`RPC failed; curl 56 Unexpected TLS EOF`, exit 128).
+    - Android and Linux arm64: curl exit 7.
+    - Linux x86_64's checkout was refused twice and passed on its third fetch, which left two error
+      annotations on a green job.
+  - `gh run rerun --failed` once the run had ended (GitHub does not allow it while a run is in progress):
+    all three passed, with no annotations.
+  - macOS x86_64: 76 min, 73 of them installing dependencies, with the known Homebrew annotations (see
+    the best-practices runner note).
+- Waiting for: the Windows test result of `dev-2026-12-17-239ab1e`.
