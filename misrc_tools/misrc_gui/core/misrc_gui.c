@@ -2857,7 +2857,11 @@ int main(int argc, char **argv) {
                 }
             } else if (auto_rec_phase == AUTO_REC_RECORDING) {
                 if (!app.is_recording) {
-                    fprintf(stderr, "[AUTO] ERROR: recording stopped before the requested duration\n");
+                    // say why: an unattended run has no status bar to read it from
+                    const char *why = gui_record_disk_guard_note();
+                    fprintf(stderr, "[AUTO] ERROR: recording stopped before the requested duration (%s%s)\n",
+                            why ? "" : "last status: ",
+                            why ? why : (app.status_message[0] ? app.status_message : "none"));
                     auto_rec_failed = true;
                     auto_rec_phase = AUTO_REC_FINALIZING;
                 } else if (auto_now >= auto_rec_deadline) {
