@@ -29,6 +29,21 @@
 #include <sys/wait.h>          // waitpid (GPU rescue supervisor)
 #include <time.h>              // nanosleep (GPU rescue supervisor)
 #include <unistd.h>            // fork, execv (GPU rescue supervisor)
+#include <errno.h>             // EINTR (GPU rescue supervisor)
+#include <signal.h>            // signal forwarding (GPU rescue supervisor)
+
+/* libX11 is linked on Linux; declared here because <X11/Xlib.h> clashes
+ * with raylib's names (Font, Rectangle, ...). */
+extern void *XOpenDisplay(const char *display_name);
+extern int XCloseDisplay(void *display);
+
+/* The supervisor's running child, for forwarding termination signals. */
+static volatile pid_t s_rescue_child = 0;
+
+static void rescue_forward_signal(int sig)
+{
+    if (s_rescue_child > 0) kill(s_rescue_child, sig);
+}
 #endif
 #include "gui_app.h"
 #include "gui_updater.h"
@@ -2081,6 +2096,21 @@ int main(int argc, char **argv) {
     app.settings.capture_limit_seconds = 0;
 
 #if defined(__linux__) && !defined(__ANDROID__)
+    /* raylib 5.5 carries on after GLFW fails to reach the X server and
+     * crashes in GL setup, so check the display first and say why. */
+    {
+        void *probe_display = XOpenDisplay(NULL);
+        if (!probe_display) {
+            const char *display_env = getenv("DISPLAY");
+            fprintf(stderr, "misrc_gui: cannot open the X display %s%s%s: the GUI needs an X server "
+                            "or Xwayland\n",
+                    display_env ? "\"" : "(DISPLAY is not set)",
+                    display_env ? display_env : "", display_env ? "\"" : "");
+            return 1;
+        }
+        XCloseDisplay(probe_display);
+    }
+
     /* GPU rescue: several ARM SBC GPU drivers (Panfrost/Mali, Pi-class V3D)
      * cannot provide the desktop OpenGL context raylib requests, and raylib
      * 5.5 dies inside InitWindow() on GLFW error 65543 (GLXBadFBConfig)
@@ -2088,9 +2118,11 @@ int main(int argc, char **argv) {
      * call. Supervise the first attempt in a forked child instead: if it
      * exits nonzero within the grace window, re-exec once with llvmpipe
      * software rendering and MSAA disabled (see window_flags below). The
-     * MISRC_GL_RESCUE_ACTIVE env guard prevents retry loops, and the
-     * supervisor exits 0 once the child survives early init, so healthy
-     * systems only lose this short-lived parent process. */
+     * MISRC_GL_RESCUE_ACTIVE env guard prevents retry loops. Once the child
+     * survives early init, the supervisor stays as an idle parent until the
+     * child ends and exits with its status, so whatever started the program
+     * (a terminal, a script, a launcher, a test harness) still sees it run
+     * for its whole life and gets its real exit code. */
     if (getenv("DISPLAY") != NULL && getenv("MISRC_GL_RESCUE_ACTIVE") == NULL)
     {
         pid_t rescue_child = fork();
@@ -2117,7 +2149,25 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "misrc_gui: GPU rescue re-exec failed\n");
                 _exit(127);
             }
-            _exit(0);
+            if (!rescue_dead)
+            {
+                /* Termination requests sent to this pid reach the window
+                 * process. Ctrl+C in a terminal already signals the whole
+                 * process group, so the child gets SIGINT/SIGQUIT directly. */
+                s_rescue_child = rescue_child;
+                signal(SIGTERM, rescue_forward_signal);
+                signal(SIGHUP, rescue_forward_signal);
+                signal(SIGINT, SIG_IGN);
+                signal(SIGQUIT, SIG_IGN);
+                for (;;)
+                {
+                    pid_t got = waitpid(rescue_child, &rescue_status, 0);
+                    if (got == rescue_child) break;
+                    if (got < 0 && errno != EINTR) _exit(1);
+                }
+            }
+            if (WIFSIGNALED(rescue_status)) _exit(128 + WTERMSIG(rescue_status));
+            _exit(WIFEXITED(rescue_status) ? WEXITSTATUS(rescue_status) : 1);
         }
         /* Child (or failed fork) falls through to the real init below. */
     }
@@ -2807,7 +2857,11 @@ int main(int argc, char **argv) {
                 }
             } else if (auto_rec_phase == AUTO_REC_RECORDING) {
                 if (!app.is_recording) {
-                    fprintf(stderr, "[AUTO] ERROR: recording stopped before the requested duration\n");
+                    // say why: an unattended run has no status bar to read it from
+                    const char *why = gui_record_disk_guard_note();
+                    fprintf(stderr, "[AUTO] ERROR: recording stopped before the requested duration (%s%s)\n",
+                            why ? "" : "last status: ",
+                            why ? why : (app.status_message[0] ? app.status_message : "none"));
                     auto_rec_failed = true;
                     auto_rec_phase = AUTO_REC_FINALIZING;
                 } else if (auto_now >= auto_rec_deadline) {
