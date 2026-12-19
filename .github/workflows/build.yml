@@ -669,6 +669,26 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             make
 
+      # A failed first attempt leaves its msys64 folder behind, and
+      # setup-msys2 will not install over it ("Trying to install MSYS2 to
+      # ...\msys64 but that already exists, cannot continue": Forgejo run #8,
+      # 2026-12-19, after pacman's mirrors stalled). Stop what still runs
+      # from it, remove it, and give the mirrors a moment.
+      - name: Clear the failed MSYS2 attempt
+        if: steps.setup_msys2_cached.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'msys64'
+          Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+          for ($i = 1; (Test-Path -LiteralPath $root) -and $i -le 3; $i++) {
+            try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+            catch { Write-Host "Removing $root, attempt ${i}: $($_.Exception.Message)"; Start-Sleep -Seconds 5 }
+          }
+          if (Test-Path -LiteralPath $root) { throw "The failed MSYS2 attempt at $root could not be removed" }
+          Start-Sleep -Seconds 30
+
       - name: Setup MSYS2 (retry no cache)
         if: steps.setup_msys2_cached.outcome == 'failure'
         uses: msys2/setup-msys2@v2
@@ -963,6 +983,22 @@ jobs:
             mingw-w64-clang-aarch64-ninja
             mingw-w64-clang-aarch64-pkgconf
             make
+
+      # Same as the x86_64 job: clear the failed attempt's msys64 first.
+      - name: Clear the failed MSYS2 attempt
+        if: steps.setup_msys2_cached.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'msys64'
+          Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+          for ($i = 1; (Test-Path -LiteralPath $root) -and $i -le 3; $i++) {
+            try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+            catch { Write-Host "Removing $root, attempt ${i}: $($_.Exception.Message)"; Start-Sleep -Seconds 5 }
+          }
+          if (Test-Path -LiteralPath $root) { throw "The failed MSYS2 attempt at $root could not be removed" }
+          Start-Sleep -Seconds 30
 
       - name: Setup MSYS2 (retry no cache)
         if: steps.setup_msys2_cached.outcome == 'failure'

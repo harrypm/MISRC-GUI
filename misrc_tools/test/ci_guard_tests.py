@@ -266,6 +266,21 @@ def check_ci_network_retries(repo_root: Path, workflow_path: Path) -> int:
             return fail(f"build-fftw-static.sh line {number}: curl without --retry")
     if not (repo_root / "scripts/ci-retry.sh").exists():
         return fail("Missing scripts/ci-retry.sh")
+    # The MSYS2 retry only works on a clean folder: setup-msys2 will not
+    # install over the msys64 a failed first attempt leaves behind ("...
+    # already exists, cannot continue", Forgejo run #8 on 2026-12-19). Each
+    # Windows job clears it between the two attempts.
+    clear_step = "      - name: Clear the failed MSYS2 attempt\n        if: steps.setup_msys2_cached.outcome == 'failure'\n"
+    retries = workflow_text.count("      - name: Setup MSYS2 (retry no cache)\n")
+    if retries == 0 or workflow_text.count(clear_step) != retries:
+        return fail(f"Each MSYS2 retry needs the 'Clear the failed MSYS2 attempt' step before it "
+                    f"({retries} retries, {workflow_text.count(clear_step)} clear steps)")
+    for block in workflow_text.split(clear_step)[1:]:
+        step = block.split("\n      - name: ", 1)
+        if "Remove-Item -LiteralPath $root -Recurse -Force" not in step[0] or \
+           "Stop-Process -Force" not in step[0] or not step[1].startswith("Setup MSYS2 (retry no cache)"):
+            return fail("The 'Clear the failed MSYS2 attempt' step must stop msys64's processes, remove "
+                        "the folder and come right before 'Setup MSYS2 (retry no cache)'")
     return 0
 def check_linux_raylib_gl_policy(meson_path: Path, workflow_path: Path) -> int:
     """raylib is built for the OpenGL version the GUI compiles for: meson
