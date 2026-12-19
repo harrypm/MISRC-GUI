@@ -172,7 +172,8 @@ def check_macos_intel_ffmpeg_policy(repo_root: Path, workflow_path: Path) -> int
         "path: .deps/ffmpeg-macos-x86_64",
         "key: ffmpeg-minimal-macos-x86_64-${{ hashFiles('scripts/build-monitor-ffmpeg-minimal.sh') }}",
         "-Dffmpeg_static=$FFMPEG_STATIC",
-        "grep -q ' _avcodec_send_packet$' <<< \"$GUI_SYMBOLS\"",
+        "grep -q ' _avcodec_send_packet$' \"$BUILD_DIR/misrc_gui.symbols\"",
+        "gui_monitor_video_ffmpeg.c must see the minimal FFmpeg's headers ahead of Homebrew's",
     ]
     for snippet in required:
         if snippet not in workflow_text:

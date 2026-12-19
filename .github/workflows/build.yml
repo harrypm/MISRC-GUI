@@ -1377,16 +1377,28 @@ jobs:
               echo "The Intel GUI must link the minimal FFmpeg statically" >&2
               exit 1
             fi
-            GUI_SYMBOLS="$(nm -U "$BUILD_DIR/misrc_gui")"
-            grep -q ' _avcodec_send_packet$' <<< "$GUI_SYMBOLS"
-            grep -q ' _sws_scale$' <<< "$GUI_SYMBOLS"
+            # The symbol list goes to a file: set -x prints a variable
+            # assignment with its value, some 30 000 lines here.
+            nm -U "$BUILD_DIR/misrc_gui" > "$BUILD_DIR/misrc_gui.symbols"
+            grep -q ' _avcodec_send_packet$' "$BUILD_DIR/misrc_gui.symbols"
+            grep -q ' _sws_scale$' "$BUILD_DIR/misrc_gui.symbols"
             # Its headers too, ahead of a Homebrew ffmpeg's (CPPFLAGS above
-            # puts Homebrew's include directory on every compile).
+            # puts Homebrew's include directory on every compile). Traced
+            # quietly: each line would print the whole compile command.
+            { set +x; } 2>/dev/null
             FF_CMD="$(grep '"command":.*gui_monitor_video_ffmpeg\.c' "$BUILD_DIR/compile_commands.json" | head -n 1)"
             FF_OURS="${FF_CMD%%ffmpeg-macos-x86_64/include*}"
             FF_BREW="${FF_CMD%%-I${BREW_PREFIX}/include*}"
-            [[ "$FF_OURS" != "$FF_CMD" ]]
-            [[ "$FF_BREW" == "$FF_CMD" || ${#FF_OURS} -lt ${#FF_BREW} ]]
+            if [[ "$FF_OURS" == "$FF_CMD" ]] || [[ "$FF_BREW" != "$FF_CMD" && ${#FF_OURS} -ge ${#FF_BREW} ]]; then
+              echo "gui_monitor_video_ffmpeg.c must see the minimal FFmpeg's headers ahead of Homebrew's: $FF_CMD" >&2
+              exit 1
+            fi
+            if [[ "$FF_BREW" == "$FF_CMD" ]]; then
+              echo "FFmpeg headers: the minimal build's (no Homebrew include directory on the command)"
+            else
+              echo "FFmpeg headers: the minimal build's at offset ${#FF_OURS}, ahead of Homebrew's include at ${#FF_BREW}"
+            fi
+            set -x
           else
             otool -L "$BUILD_DIR/misrc_gui" | grep -q libavcodec
             otool -L "$BUILD_DIR/misrc_gui" | grep -q libswscale
