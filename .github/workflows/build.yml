@@ -1355,7 +1355,6 @@ jobs:
             rm -rf .deps/libuvc
             bash scripts/ci-retry.sh git clone --depth 1 --branch v0.0.9 https://github.com/libuvc/libuvc.git .deps/libuvc
             cmake -S .deps/libuvc -B .deps/libuvc/build \
-              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCH}" \
               -DCMAKE_BUILD_TARGET=Static \
