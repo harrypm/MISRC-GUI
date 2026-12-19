@@ -641,3 +641,102 @@ and 4.
   - macOS x86_64: 76 min, 73 of them installing dependencies, with the known Homebrew annotations (see
     the best-practices runner note).
 - Waiting for: the Windows test result of `dev-2026-12-17-239ab1e`.
+
+## 2026-12-19 — Code side before v1.3.1: CI, network monitor, simulator merge, Intel FFmpeg
+
+- harrypm 2026-12-19: "actions passed, anything left on the code side". The answer listed four items:
+  1. CI annotations and retries;
+  2. bug #25;
+  3. the two decoder cleanups;
+  4. the simulator branch and the monitor's video path.
+
+  The reply: "1 lets sort this all then 3 yes, 4 lets get the simulator in this release and tidy this up
+  FFmpeg should have been sorted ages ago". Item 2, bug #25 (the Windows desktop freeze), was not picked.
+- Found while doing it:
+  - CI AppImages were missing two things that afd25c1 (2026-11-30) had put only into
+    `build-appimage-local.sh`:
+    - The HSDAOH udev rules. AppRun's first-launch install found nothing to install for release users.
+    - An OpenGL 2.1 raylib for arm64. The arm64 raylib was built for 3.3, while meson defines
+      `GRAPHICS_API_OPENGL_21` on Linux aarch64.
+  - AppStream id. The plain id `misrc_gui` fails `appstreamcli validate-tree` (`cid-desktopapp-is-not-rdns`,
+    rc 3, appstreamcli 0.15.2 as on ubuntu-22.04), and appimagetool stops on that failure. The metadata is
+    therefore `io.github.harrypm.misrc_gui`; the launcher keeps the desktop id `misrc_gui.desktop`.
+  - Network monitor:
+    - It decoded CVBS through its own libsoxr resampler and Tape Decode at the capture rate. The panel had
+      moved to the polyphase filter, and to 20 / 24 MSPS for Tape Decode (239ab1e).
+    - Its decode threads added to and reset the panel's decode timing (OSD "ms", profile counters).
+  - AV1 in the monitor client: FFmpeg's own AV1 decoder works only through a hardware accelerator. The
+    minimal Windows and Android FFmpeg has that decoder and no software one, so those clients offered AV1
+    and showed a black stream from a server that encodes it in hardware.
+  - Pixel formats: `AVCodec.pix_fmts` is deprecated from libavcodec 61.13 (FFmpeg 7.1). The code used the
+    new query only from 62, so the minimal n7.1.3 builds compiled the deprecated field with a warning.
+- Done (local main; pushed to the Forgejo copy before GitHub):
+  - 2fa7e53 merges 3f1ffb7 (lossless simulator, display backlog cuts, `--radio` NaN) from
+    `worktree-agent-af383347676f58477`. It had one conflict, in `gui_cvbs.c`: the display-cut fields now sit
+    in `video_cvbs_plugin_t`. Levels: Fixed does not depend on load shedding. 78/78.
+  - 0114376: `gui_cvbs_render_osd` loses its unused width parameter, the decoder's only compiler warning.
+    The bar amplitudes that the suite reports but does not assert print as "note", not "FAIL".
+  - 63f54c6 (rules item 12):
+    - `gui_cvbs_process_converted` and a per-decoder `gui_cvbs_converter_t` give a decoder fed outside the
+      panel the panel's two conversion paths, picked by decoder mode. The panel plugins call the same
+      functions.
+    - A decoder with a monitor frame sink leaves the panel's timing alone.
+    - Tape Decode clears the trusted rate on every block, because one monitor decoder switches between
+      modes.
+    - Test `check_monitor_converter` covers CVBS PAL 17.9 and NTSC 14.3 MSPS (trusted) and Tape Decode PAL
+      VHS 20 and NTSC S-VHS 24 MSPS (self-calibrated). At each rate the monitor path gives the panel's
+      picture byte for byte and leaves the panel timing unchanged. A CVBS decoder switched to Tape Decode
+      loses the trusted rate.
+  - bd3a9d8, CI:
+    - AppStream metadata, `appstream` in both AppImage jobs, and validation before packaging.
+    - The udev rules are bundled, and the packaged AppImage is checked for them and for the metadata.
+    - The arm64 raylib is built for GL 2.1, and the deps cache key carries the GL version.
+    - Retries: curl `--retry` everywhere, `scripts/ci-retry.sh` for every git clone (5 attempts, 15 s
+      apart), and PowerShell downloads retry everything but a 4xx.
+    - Guard tests for each, each run against a workflow with the fix taken out.
+  - a48eedb, FFmpeg:
+    - The Intel slice links the minimal FFmpeg n7.1.3 statically, with libdav1d 1.5.5 and VideoToolbox.
+      It is built by `build-monitor-ffmpeg-minimal.sh macos` and cached on the script's hash
+      (`-Dffmpeg_static=true`). The script checks `config_components.h` for the VideoToolbox and dav1d
+      parts.
+    - The build step checks that no FFmpeg dylib is linked, that FFmpeg's entry points are in the binary,
+      and that its headers come ahead of a Homebrew ffmpeg's.
+    - Apple Silicon keeps Homebrew's FFmpeg.
+    - Trade-off: the Intel Monitor server has no software AV1 / VP9 / HEVC encoder. It uses HEVC through
+      VideoToolbox where the Mac has it, else H.264.
+    - The monitor client offers AV1 only with a software decoder (libdav1d, libaom-av1) or with a working
+      hardware path. Checked against minimal builds made here: without dav1d, AV1 is not offered; with
+      dav1d, libdav1d opens.
+    - The `pix_fmts` query switches at 61.13.
+  - Tests: `meson test` 78 OK, 0 failed, after 63f54c6 and again after a48eedb, at normal priority. Guard
+    tests: 53 static and 58 full checks pass.
+  - Rules file: items 12 and 14 done. `dev_notes_README.md` updated.
+  - Local wiki (`~/MISRC-GUI.wiki`, 4a68cf4, not pushed): `tools/README.md` says the simulator fixes are on
+    main and the pictures can be re-run with v1.3.1.
+- Not done:
+  - Bug #25.
+  - The v1.3.1 tag and its release text.
+- Forgejo run #3 (id 474) on a48eedb: every job that ran passed.
+  - macOS Intel (macmini-intel): 5 min 25 s, including the first build of the minimal FFmpeg and dav1d
+    (3.5 min). The GUI links no FFmpeg dylib, and `avcodec_send_packet` and `sws_scale` are in the binary.
+    The minimal FFmpeg's headers come first: offset 701, against 816 for Homebrew's include directory.
+    The smoke test, the post-build guard tests and the packaging passed.
+  - Linux x86_64: 6 min, `meson test` 76 OK, 2 skipped. appimagetool prints "AppStream upstream metadata
+    found" and the validation passes with one pedantic note. The udev rules and the metadata are in the
+    packaged AppImage.
+  - Linux arm64 (rockpro64): 13.5 min. raylib configures as `GRAPHICS_API_OPENGL_21` (the new cache key
+    rebuilt it once). The AppStream and udev results match x86_64.
+  - Windows x64: 5 min. `Get-Download` fetched the mwadc DLL and its checksum, and the minimal FFmpeg
+    came from the deps cache.
+  - Android: 6.5 min.
+  - No `::warning` or `::error` lines. The compiler warnings come from inside FFmpeg (its own deprecated
+    fields) or are the known clang ones in our code (thread-function casts through `threading.h`, unused
+    functions).
+  - mbp-m1 went offline at 15:09:39 in the macOS guard-test job's "Setup Python". Forgejo marked that job
+    failed at 15:20:59 as a lost runner. The macOS arm64 and universal jobs never started, and the run was
+    cancelled at 15:24.
+  - Found in the log: the macOS Intel job printed the GUI's whole symbol table (34 772 lines, 2.7 MB),
+    because `set -x` prints a variable assignment with its value. a3c7d91 writes the list to a file, and
+    runs the header check with tracing off and its own error message. The new condition was tested against
+    four compile commands.
+- Waiting for: a Forgejo run of a3c7d91 (the macOS Intel check), then the GitHub run.

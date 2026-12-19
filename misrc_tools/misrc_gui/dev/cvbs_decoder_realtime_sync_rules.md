@@ -394,21 +394,28 @@ Found during the follow-up, older than it, not changed:
    in a displaced-line state.
 11. PAL 50 OHM WITH AN 8 KHZ COUPLING CORNER, COLD START: after 14 fields, 71 of 240 random starts give a
    picture more than 0.10 off the settled one in Auto (69 in Fixed, which holds the right gain).
-12. THE NETWORK MONITOR'S VIDEO PATH (`net/gui_monitor_video_server.c`) still decodes Tape Decode at the
-   capture rate, and converts CVBS through libsoxr. Its comment says the latter matches the local GUI, which
-   since 4c7e9e1 uses the polyphase filter for 40 MSPS. Neither was measured there.
+12. DONE (2026-12-19, 63f54c6): THE NETWORK MONITOR'S VIDEO PATH (`net/gui_monitor_video_server.c`)
+   decoded Tape Decode at the capture rate and converted CVBS through its own libsoxr. It now goes through
+   `gui_cvbs_process_converted`, the panel plugins' own two conversion paths picked by decoder mode
+   (`cvbs_decode_at_panel_rate`: 14.3 / 17.9 MSPS, trusted; `cvbs_decode_at_tape_rate`: 20 / 24 MSPS,
+   self-calibrated), so the polyphase filter serves it as it serves the panel. Tape Decode clears the
+   trusted flag on every block: the monitor switches one decoder between the modes. A decoder with a
+   monitor frame sink no longer writes the panel's timing counters (`cvbs_panel_accounting`), which both
+   threads wrote before. `check_monitor_converter`: fed the same blocks, the monitor's path gives the
+   plugin's picture byte for byte in all four cases.
 13. NTSC, AC-COUPLED AT 160 HZ WITH A DARK STRIPE AT EACH FIELD END (synthetic stress case of the cold-start
    sweep, CVBS direct path): after 40 fields 342 of 480 random starts give a picture more than 0.10 off the
    settled one, in Auto and Fixed alike, and no start completes a whole field (verified boundary, three
    quarters of its lines measured), so Fixed never latches there. PAL in the same case: 95 starts off, 260
    latched at the end of the wait. Not seen on a capture; Auto is unchanged by this work; not compared with
    v1.3.0.
-14. THE DECODER SUITE PRINTS `FAIL` LINES WHEN IT PASSES. `check_bars` in `test/gui_cvbs_test.c` prints
+14. DONE (2026-12-19, 0114376): THE DECODER SUITE PRINTED `FAIL` LINES WHEN IT PASSED. They print as
+   `note ... (more than 0.14 off; not asserted)` now; the two `FAIL` prints that precede an assert stay.
+   The original finding: `check_bars` in `test/gui_cvbs_test.c` prints
    every colour channel of a bar more than 0.14 off as `FAIL <case> bar N ch N`, and asserts only the hue
    order and the limits for bar 7 (since 83a97e8, 2026-10-19). Every build prints about 20 of them (the
    SECAM fixtures, and blue in bar 5 of NTSC), with the same values as a run made before the follow-up;
    clang prints one more (SECAM studio bar 5, 0.151). Someone reading a CI log can take them for failures.
-   Not changed.
 
 Found in the release check (2026-12-18), not changed:
 

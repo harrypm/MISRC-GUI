@@ -601,12 +601,22 @@ Recent capture regressions showed that small callback-gating changes can silentl
 - Still true: timing deltas of a few percent between two builds on this workstation are branch placement
   (Skylake-family Intel), not code. The rules file says how to tell: count instructions, or build both
   sides with the placement option. New findings are in the rules file's open list: items 7 to 14 are older
-  than this work; item 15 (one NTSC Tape Decode cold start in 480 stays scrambled, the same in Auto and
-  Fixed) came from the release check.
+  than this work (12 and 14 done on 2026-12-19); item 15 (one NTSC Tape Decode cold start in 480 stays
+  scrambled, the same in Auto and Fixed) came from the release check.
 - Release check, 2026-12-18: main merged with GitHub main (d48e844 Linux launch, e441b04 `--auto-record`
   stop reason), plus two fixes from the wiki-picture branch (974b415 Magewell temperature, 9e80d37 Spectro
-  direction), and pushed to GitHub. The third fix on that branch (3f1ffb7, lossless simulator) waits for a
-  later release. Run the suite at normal priority: under `nice -n 19` `gui_rf_preview_worker` fails by design.
+  direction), and pushed to GitHub. Run the suite at normal priority: under `nice -n 19`
+  `gui_rf_preview_worker` fails by design.
+- 2026-12-19, before v1.3.1:
+  - The branch's third fix, 3f1ffb7 (lossless simulator, display backlog cuts, `--radio` NaN), is merged
+    (2fa7e53), so it goes into v1.3.1.
+  - The network monitor decodes at the panel's rates through the panel's own conversion code, and no longer
+    writes the panel's decode timing from its threads (63f54c6, rules item 12).
+  - The unused OSD width parameter and the suite's "FAIL" bar lines are gone (0114376, item 14).
+  - CI: AppStream metadata, the HSDAOH udev rules and an OpenGL 2.1 arm64 raylib in the AppImages, and
+    retries on every download and clone (bd3a9d8).
+  - macOS Intel links a minimal static FFmpeg, where the job used to build Homebrew's for 73-94 min. The
+    monitor client offers AV1 only where it can decode it (a48eedb).
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
