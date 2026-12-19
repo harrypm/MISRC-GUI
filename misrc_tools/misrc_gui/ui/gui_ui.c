@@ -299,30 +299,6 @@ static bool gui_ui_selected_device_is_misrc_clockgen(const gui_app_t *app)
 
 static void format_msps_label(char *dst, size_t dst_len, float khz);
 static void gui_ui_warn_low_rate(gui_app_t *app, float rate_khz);
-static float gui_ui_cxadc_base_rate_khz(const gui_app_t *app, int card_idx)
-{
-    if (!app) return 28636.0f;
-    if (card_idx < 0 || card_idx > 1) card_idx = 0;
-    bool tenbit = app->settings.cxadc_tenbit_mode_card[card_idx];
-    // CXADC Clockgen Mod (2-card entry, index > 1): always 40/20 MSPS
-    // (40 8-bit, 20 10-bit) — the clockgen drives a true 40 MHz base.
-    // Stock single card: always 28.6 MSPS base (the 8-bit crystal rate),
-    // NOT halved to 14.3 for 10-bit. 8-bit is the assumed stock default.
-    bool clockgen = false;
-    if (gui_ui_selected_device_is_cxadc(app, &clockgen) && clockgen) {
-        return tenbit ? 20000.0f : 40000.0f;
-    }
-    // Stock: detect the card's 8-bit rate; fall back to 28.6 MHz. Never
-    // return 14.3 (the 10-bit half) as the base — stock is always 28.6.
-    // Uses the measured (effective) rate when a probe has run, so a
-    // stale sysfs crystal parameter on a modded card cannot cap this.
-    uint32_t detected_hz = 0;
-    if (gui_cxadc_get_effective_rate_hz(card_idx, false, &detected_hz) &&
-        detected_hz > 0) {
-        return (float)detected_hz / 1000.0f;
-    }
-    return 28636.0f;
-}
 // Tenbit-aware hardware rate: the actual capture rate for the card's current
 // tenbit mode. Clockgen mod forces 40/20; stock detects or falls back to
 // 28.6 (8-bit) / 14.3 (10-bit). Used as the resample baseline and cycle max.
@@ -10356,7 +10332,7 @@ static void render_ui_scale_hud(void)
         .backgroundColor = to_clay_color(hud_background),
         .cornerRadius = CLAY_CORNER_RADIUS(8),
         .border = {
-            .width = { 1, 1, 1, 1 },
+            .width = CLAY_BORDER_OUTSIDE(1),
             .color = to_clay_color(hud_border)
         }
     }) {

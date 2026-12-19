@@ -158,7 +158,7 @@ void gui_popup_render(void)
             .backgroundColor = to_clay_color(COLOR_POPUP_BG),
             .cornerRadius = CLAY_CORNER_RADIUS(8),
             .border = {
-                .width = { 1, 1, 1, 1 },
+                .width = CLAY_BORDER_OUTSIDE(1),
                 .color = to_clay_color(COLOR_POPUP_BORDER)
             }
         }) {

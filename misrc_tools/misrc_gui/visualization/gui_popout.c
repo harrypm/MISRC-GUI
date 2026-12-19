@@ -128,9 +128,11 @@ static void fs_frame(struct gui_app *app) {
         }
     }
 }
+#if !POPOUT_ENABLED  // only the builds without pop-out windows call these
 static void fs_restore(struct gui_app *app) { (void)app; }
 static void fs_capture_settings(struct gui_app *app) { (void)app; }
 static void fs_shutdown(void) { s_fs_slot = -1; }
+#endif
 
 static void fs_draw_button(int channel, int side, Rectangle b) {
     const int s = gui_popout_slot(channel, side);
