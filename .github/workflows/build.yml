@@ -1221,7 +1221,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .deps/install
-          key: deps-macos-${{ matrix.arch }}-raylib5.5-libuvc-v0.0.7-${{ hashFiles('third_party/hsdaoh/**') }}
+          key: deps-macos-${{ matrix.arch }}-raylib5.5-libuvc-v0.0.9-${{ hashFiles('third_party/hsdaoh/**') }}
 
       - name: Resolve build version
         id: version
@@ -1277,7 +1277,7 @@ jobs:
             done
             brew install "$1"
           }
-          for formula in cmake flac libusb libuvc nasm ninja pkgconf libsoxr opus; do
+          for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus; do
             if ! brew list --versions "$formula" >/dev/null 2>&1; then
               brew install "$formula" || relink_python_and_retry "$formula"
             fi
@@ -1285,15 +1285,20 @@ jobs:
           if ! brew list --versions openh264 >/dev/null 2>&1; then
             brew install openh264 || relink_python_and_retry openh264
           fi
-          # Intel builds FFmpeg and FFTW itself, static, in the next steps.
-          # Homebrew has no Intel bottles for ffmpeg's dependency tree or for
-          # fftw's libomp, so a cold Intel job built them from source: ffmpeg
-          # 73-94 min, fftw 25 min (libomp, and a newer cmake to build it).
-          if [[ "${{ matrix.arch }}" != x86_64 ]] && ! brew list --versions fftw >/dev/null 2>&1; then
-            brew install fftw || relink_python_and_retry fftw
-          fi
-          if [[ "${{ matrix.arch }}" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg || relink_python_and_retry ffmpeg
+          # Apple Silicon only. Intel builds these itself, static: FFmpeg and
+          # FFTW in the next steps, libuvc in the build step. Homebrew has no
+          # Intel bottles for ffmpeg's dependency tree, fftw's libomp or libuvc,
+          # and a formula built from source first upgrades every outdated build
+          # dependency from source as well, cmake included: a cold Intel job
+          # spent 73-94 min on ffmpeg and 25 min on fftw (libomp, and cmake
+          # 4.4.3 -> 4.5.1) in 2026-12. Do not add an Intel formula that lacks
+          # an Intel bottle here or in the loop above.
+          if [[ "${{ matrix.arch }}" != x86_64 ]]; then
+            for formula in fftw libuvc ffmpeg; do
+              if ! brew list --versions "$formula" >/dev/null 2>&1; then
+                brew install "$formula" || relink_python_and_retry "$formula"
+              fi
+            done
           fi
 
       - name: Cache minimal FFmpeg (Intel)
@@ -1342,10 +1347,31 @@ jobs:
           export LDFLAGS="-arch ${MACOS_ARCH} ${LDFLAGS:-}"
           mkdir -p .deps
 
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
+          # Intel: libuvc at Homebrew's tag, static, before hsdaoh, whose dylib
+          # links it through pkg-config (so libuvc ends up inside it). No JPEG,
+          # like Homebrew's. A deps cache without it rebuilds hsdaoh as well.
+          if [[ "$MACOS_ARCH" == x86_64 && ! -f "$DEPS_PREFIX/lib/pkgconfig/libuvc.pc" ]]; then
+            rm -rf .deps/libuvc
+            bash scripts/ci-retry.sh git clone --depth 1 --branch v0.0.9 https://github.com/libuvc/libuvc.git .deps/libuvc
+            cmake -S .deps/libuvc -B .deps/libuvc/build \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCH}" \
+              -DCMAKE_BUILD_TARGET=Static \
+              -DBUILD_EXAMPLE=OFF \
+              -DBUILD_TEST=OFF \
+              -DDISABLE_JPEG=ON \
+              -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
+            cmake --build .deps/libuvc/build --parallel
+            cmake --install .deps/libuvc/build
+            rm -f "$DEPS_PREFIX/lib/pkgconfig/hsdaoh.pc"
+          fi
+
           # Cache hit guard: skip hsdaoh/raylib rebuild if .deps/install was
           # restored from actions/cache (key includes hashFiles(hsdaoh/**)).
           if [[ ! -f "$DEPS_PREFIX/lib/pkgconfig/hsdaoh.pc" ]]; then
-          rm -rf .deps/hsdaoh
+          rm -rf .deps/hsdaoh .deps/raylib
           cp -R third_party/hsdaoh .deps/hsdaoh
           bash scripts/ci-retry.sh git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
           cmake -S .deps/hsdaoh -B .deps/hsdaoh/build \
@@ -1442,6 +1468,10 @@ jobs:
           python3 misrc_tools/test/ci_guard_tests.py --post-build --gui-path "$BUILD_DIR/misrc_gui"
 
           scripts/package-macos-app.sh "$BUILD_DIR" dist/MISRC.app
+          if [[ "$MACOS_ARCH" == x86_64 ]] && find dist/MISRC.app/Contents/Frameworks -name 'libuvc*' | grep .; then
+            echo "The Intel app must carry the vendored libuvc inside libhsdaoh, not a Homebrew libuvc dylib" >&2
+            exit 1
+          fi
           echo "$BUILD_VERSION" > dist/BUILD_VERSION.txt
 
       - name: Upload macOS architecture stage

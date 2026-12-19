@@ -146,9 +146,9 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
         if snippet in workflow_text:
             return fail(f"Workflow contains non-conditional brew install that emits warning annotations: {snippet}")
     required_snippets = [
-        # fftw and ffmpeg come from Homebrew on Apple Silicon only (see the
-        # macOS Intel FFmpeg / FFTW check).
-        "for formula in cmake flac libusb libuvc nasm ninja pkgconf libsoxr opus; do",
+        # fftw, libuvc and ffmpeg come from Homebrew on Apple Silicon only
+        # (see the macOS Intel static-dependency check).
+        "for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus; do",
         "if ! brew list --versions \"$formula\" >/dev/null 2>&1; then",
         "brew install \"$formula\"",
         # meson from PyPI, not brew: brew's meson pulls python@3.15, which has
@@ -164,43 +164,53 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
         return fail("macOS brew formula list must not install meson (use the PyPI venv)")
     return 0
 def check_macos_intel_ffmpeg_policy(repo_root: Path, workflow_path: Path) -> int:
-    """Intel macOS links the minimal static FFmpeg and a static FFTW, not
-    Homebrew's: Homebrew has no Intel bottles for ffmpeg's dependency tree or
-    for fftw's libomp, so a cold Intel job built them from source (ffmpeg
-    73-94 min, fftw 25 min with a cmake upgrade, 2026-12). Apple Silicon
-    keeps both from Homebrew."""
+    """Intel macOS builds FFmpeg (minimal), FFTW and libuvc itself, static,
+    and installs none of them from Homebrew. Homebrew has no Intel bottles for
+    ffmpeg's dependency tree, fftw's libomp or libuvc, and a formula built from
+    source first upgrades every outdated build dependency from source too, cmake
+    included: a cold Intel job spent 73-94 min on ffmpeg and 25 min on fftw
+    (libomp, and cmake 4.4.3 -> 4.5.1) in 2026-12. Apple Silicon keeps all
+    three from Homebrew."""
     workflow_text = read_text(workflow_path)
+    apple_silicon_only = ("          if [[ \"${{ matrix.arch }}\" != x86_64 ]]; then\n"
+                          "            for formula in fftw libuvc ffmpeg; do")
     required = [
-        "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then",
+        apple_silicon_only,
         "bash scripts/build-monitor-ffmpeg-minimal.sh macos",
         "path: .deps/ffmpeg-macos-x86_64",
         "key: ffmpeg-minimal-macos-x86_64-${{ hashFiles('scripts/build-monitor-ffmpeg-minimal.sh') }}",
         "-Dffmpeg_static=$FFMPEG_STATIC",
         "grep -q ' _avcodec_send_packet$' \"$BUILD_DIR/misrc_gui.symbols\"",
         "gui_monitor_video_ffmpeg.c must see the minimal FFmpeg's headers ahead of Homebrew's",
-        "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions fftw >/dev/null 2>&1; then",
         "bash scripts/build-fftw-static.sh",
         "path: .deps/fftw-macos-x86_64",
         "key: fftw-static-macos-x86_64-${{ hashFiles('scripts/build-fftw-static.sh') }}",
         "$PWD/.deps/fftw-macos-x86_64/lib/pkgconfig",
         "grep -E 'libav|libsw|libfftw'",
         "grep -q ' _fftwf_execute$' \"$BUILD_DIR/misrc_gui.symbols\"",
+        # libuvc: Homebrew's tag, static, before hsdaoh (whose dylib links it).
+        "if [[ \"$MACOS_ARCH\" == x86_64 && ! -f \"$DEPS_PREFIX/lib/pkgconfig/libuvc.pc\" ]]; then",
+        "git clone --depth 1 --branch v0.0.9 https://github.com/libuvc/libuvc.git .deps/libuvc",
+        "-DDISABLE_JPEG=ON",
+        "key: deps-macos-${{ matrix.arch }}-raylib5.5-libuvc-v0.0.9-${{ hashFiles('third_party/hsdaoh/**') }}",
+        "rm -rf .deps/hsdaoh .deps/raylib",
+        "The Intel app must carry the vendored libuvc inside libhsdaoh, not a Homebrew libuvc dylib",
     ]
     for snippet in required:
         if snippet not in workflow_text:
-            return fail(f"Workflow is missing the macOS Intel FFmpeg snippet: {snippet}")
-    code = "\n".join(line for line in workflow_text.splitlines() if not line.lstrip().startswith("#"))
-    if "brew install ffmpeg" in code.replace(
-            "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then\n"
-            "            brew install ffmpeg", ""):
-        return fail("Workflow installs Homebrew ffmpeg outside the Apple Silicon-only branch")
-    if "brew install fftw" in code.replace(
-            "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions fftw >/dev/null 2>&1; then\n"
-            "            brew install fftw", ""):
-        return fail("Workflow installs Homebrew fftw outside the Apple Silicon-only branch")
-    for line in code.splitlines():
-        if line.lstrip().startswith("for formula in ") and " fftw " in f" {line.split(';')[0]} ":
-            return fail(f"The macOS formula loop installs fftw on Intel too: {line.strip()}")
+            return fail(f"Workflow is missing the macOS Intel static-dependency snippet: {snippet}")
+    code_lines = [line for line in workflow_text.splitlines() if not line.lstrip().startswith("#")]
+    for line in code_lines:
+        for formula in ("ffmpeg", "fftw", "libuvc"):
+            if f"brew install {formula}" in line:
+                return fail(f"Workflow installs Homebrew {formula} outside the Apple Silicon-only list: {line.strip()}")
+        if line.lstrip().startswith("for formula in ") and line.strip() != "for formula in fftw libuvc ffmpeg; do":
+            listed = line.split(";")[0].split()[3:]
+            for formula in ("ffmpeg", "fftw", "libuvc"):
+                if formula in listed:
+                    return fail(f"A macOS formula loop installs {formula} on Intel too: {line.strip()}")
+    if workflow_text.count("for formula in fftw libuvc ffmpeg; do") != 1:
+        return fail("The Apple Silicon-only formula list must appear once, inside its arch check")
     fftw = read_text(repo_root / "scripts/build-fftw-static.sh")
     for snippet in ("FFTW_SHA256=", "shasum -a 256", "--enable-single", "--disable-shared",
                     "--enable-sse2 --enable-avx --enable-avx2"):
@@ -364,7 +374,7 @@ def check_workflow_fft_dependency_policy(workflow_path: Path) -> int:
         "mingw-w64-ucrt-x86_64-fftw",
         "mingw-w64-clang-aarch64-fftw",
         # macOS: Homebrew's fftw on Apple Silicon, a static build on Intel.
-        "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions fftw >/dev/null 2>&1; then",
+        "            for formula in fftw libuvc ffmpeg; do",
         "bash scripts/build-fftw-static.sh",
     ]
     for snippet in required_snippets:
