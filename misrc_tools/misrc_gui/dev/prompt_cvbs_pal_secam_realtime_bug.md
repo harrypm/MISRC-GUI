@@ -841,3 +841,29 @@ and 4.
   - `misrc_capture.c`: the "No C threads" `#warning`, `thrd_join` redefined, and an unused libFLAC string
     table.
   - `simple_capture_avfoundation.m`: the deprecated `AVCaptureDeviceTypeExternalUnknown`.
+- Forgejo run #7 (id 478, 2e84a07) failed in all its guard-test jobs, and no build started:
+  - The CXADC rate probe contract required `gui_cxadc_get_effective_rate_hz(card_idx, false` in
+    `gui_ui.c`. That text was only in the base-rate getter f6667d5 removed.
+  - The entry was added on 2026-10-02 (3bf7ff7), after the getter had already lost its callers.
+  - My last guard run had come before the C edits.
+  - 0bbac30 drops the entry. The UI's one rate getter, `gui_ui_cxadc_hw_rate_for_tenbit`, keeps its own entry.
+  - Guard tests: 58 full and 53 static checks pass.
+- Forgejo run #8 (0bbac30): the guard tests passed, and so did macOS Intel, both Linux AppImages and
+  Android. mbp-m1 woke up and passed the macOS guard tests. It then fell asleep at 18:43:04 in the macOS
+  arm64 job's checkout, and Forgejo failed that job as a lost runner at 18:55:59. GitHub runs arm64 and
+  universal.
+  - Windows x64 failed in its MSYS2 setup. pacman's mirrors stalled ("Operation too slow. Less than 1
+    bytes/sec transferred the last 10 seconds"), so the transaction failed. The workflow's retry without the
+    cache then stopped at once: "Trying to install MSYS2 to ...\tmp\msys64 but that already exists, cannot
+    continue".
+  - The retry had never worked. The first attempt always leaves its `msys64` behind, and setup-msys2 does
+    not install over it.
+  - d8fd6f8 adds a step between the two attempts in both Windows jobs:
+    - It stops any process running from that `msys64` and removes the folder (three tries, then a clear
+      error).
+    - It then waits 30 s for the mirrors.
+    - The network retry guard requires the step right before every MSYS2 retry. It was run against four
+      broken copies of the workflow.
+  - Tested on windows-pc with a throwaway workflow on a temporary branch, since deleted. A stand-in
+    `msys64` held `ping.exe` running from inside it, a read-only file and a partial download. The step
+    cleared it on the first try.
