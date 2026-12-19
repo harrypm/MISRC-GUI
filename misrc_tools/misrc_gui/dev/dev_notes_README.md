@@ -620,6 +620,12 @@ Recent capture regressions showed that small callback-gating changes can silentl
   - The Intel slice builds FFTW and libuvc itself as well, static (2c5043d, 764984e). Homebrew has no
     Intel bottles for libomp (fftw's dependency) or libuvc. A source build first upgrades any outdated
     build dependency from source, and cmake took 20 min.
+  - GitHub run on 8755ff1: all green in 13.5 min. The Intel job took 12 min with every cache cold.
+  - The macOS step installs every missing Homebrew formula in one call, so Intel shows one Tier 3
+    annotation instead of five (11b4754).
+  - The record-limit timecode parser no longer writes a byte past each separator variable (9238780).
+    Clang's macOS warnings from the Clay border widths, a dead CXADC helper and the pop-out stubs are
+    gone (f6667d5).
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)

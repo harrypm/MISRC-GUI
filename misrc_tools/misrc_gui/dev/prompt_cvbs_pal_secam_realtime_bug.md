@@ -787,4 +787,57 @@ and 4.
 - b1e8e7b drops `CMAKE_POLICY_VERSION_MINIMUM` from the libuvc build: v0.0.9 asks for CMake 3.13, and CMake
   warned that the variable was unused. The same warning from the rtl-sdr build is older.
 - Pushed main to GitHub: 265212d up to this notes commit.
-- Waiting for: the GitHub run.
+- GitHub run 50507929766 on 8755ff1: every job passed, 13.5 min for the whole run.
+  - macOS Intel: 12 min 15 s with every cache cold. The previous runs spent 76-94 min in "Install build
+    dependencies" alone.
+    - Homebrew took 73 s: bottles for flac, nasm, libsoxr and opus, and openh264 built from source in 17 s.
+      Nothing else was built from source, and cmake was not upgraded.
+    - The minimal FFmpeg took 4 min 9 s, the static FFTW 3 min 40 s, and libuvc, hsdaoh, raylib, the GUI and
+      the packaging 2 min 52 s. With the three caches filled, the Forgejo Mac needed 114 s.
+  - macOS arm64 3 min. Universal: 26 s. It merged the libraries present for both architectures and copied
+    the arm64-only FFmpeg, FFTW and libuvc dylibs as they are. `verify-macos-app.py` and the RTL-SDR check
+    passed on both slices.
+  - Windows arm64 6.5 min, Windows x64 4 min, Linux x86_64 6 min, Linux arm64 3 min, Android 4 min.
+  - Annotations:
+    - Three notices: GitHub's own "capacity constraints" notice on the arm64 Mac jobs.
+    - Five warnings on the Intel job: Homebrew's "You are using macOS on Intel x86_64 ... Tier 3"
+      notice, once per `brew install` call. There was one call for each formula the macos-15-intel image
+      lacks: flac, nasm, libsoxr, opus and openh264.
+- 11b4754 installs every missing macOS formula in one `brew install`, so Intel gets one notice:
+  - The Apple Silicon-only fftw, libuvc and ffmpeg join the same list.
+  - The count test before `"${missing[@]}"` covers macOS bash 3.2, where an empty array fails under
+    `set -u`.
+  - The python relink fallback retries only the formulas still missing.
+  - The guard test requires the combined call and refuses any other `brew install` line. It was run
+    against five broken copies of the workflow, and the step's shell was run against a stub `brew` (nothing
+    missing, Intel, Apple Silicon, a failed first install).
+- Left as they are, both older than this pass and only in the log:
+  - `ld: warning: no platform load command found in '.../extract.o'` on Intel. nasm writes `extract.asm`'s
+    object without a macOS version record. nasm's `--macho-min-os` would add one, but it is not certain
+    that upstream nasm has it.
+  - The compiler warnings inside FFmpeg.
+- Pushed 11b4754 to the Forgejo copy first. Run #6 (id 477): every core job passed. On macmini-intel every
+  formula was already there: the trace shows `(( 0 > 0 ))` and no `brew install`, with no error from
+  macOS bash 3.2 under `set -u`. The Intel job took 120 s with the three caches filled.
+- Found while reading the macOS warnings in those logs (all older than this pass):
+  - 9238780: `parse_record_limit_timecode` (the record-limit timecode) wrote one byte past each of two
+    `char` variables:
+    - `%1[:/]` stores the character and then a NUL.
+    - Clang had flagged it in every macOS build (`-Wfortify-source`, "destination buffer ... has size 1").
+    - The separators are now two-byte buffers.
+    - AddressSanitizer on the old and new function bodies: the old one stops with "stack-buffer-overflow
+      ... WRITE of size 2". The new one runs clean, with the same results for eight inputs.
+  - f6667d5, no behaviour change:
+    - The popup and the UI-scale HUD use `CLAY_BORDER_OUTSIDE(1)` for their border widths: four values had
+      been given for five fields.
+    - `gui_ui_cxadc_base_rate_khz` is removed. It had no caller since 34535bd (2026-09-10).
+    - The pop-out stubs `fs_restore`, `fs_capture_settings` and `fs_shutdown` are compiled only in the
+      builds without pop-out windows, the only ones that call them.
+  - `meson test` 78 OK after both. In the GUI's own code, the local GCC build now warns only about the
+    `threading.h` thread-function cast.
+- Still in the macOS logs, older and not changed here (each needs more than a one-line change):
+  - The `threading.h` cast of an `int (*)(void *)` thread function to `void *(*)(void *)`. Fixing it needs
+    a small trampoline in the pthread fallback.
+  - `misrc_capture.c`: the "No C threads" `#warning`, `thrd_join` redefined, and an unused libFLAC string
+    table.
+  - `simple_capture_avfoundation.m`: the deprecated `AVCaptureDeviceTypeExternalUnknown`.
