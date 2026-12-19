@@ -17,7 +17,7 @@ builds fail at configure time if FFTW is missing.
 Install FFTW development packages before running Meson:
 
 - Debian/Ubuntu/Linux Mint: `libfftw3-dev`
-- macOS (Homebrew): `fftw`
+- macOS (Homebrew): `fftw`. On an Intel Mac its `libomp` dependency builds from source; `scripts/build-fftw-static.sh` builds a static FFTW instead, as the CI's Intel job does (see INSTALLATION.md)
 - MSYS2 UCRT64 x86_64: `mingw-w64-ucrt-x86_64-fftw`
 - MSYS2 MinGW arm64: `mingw-w64-clang-aarch64-fftw`
 

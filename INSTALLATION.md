@@ -22,6 +22,8 @@ display, not the UTF-8 paths used to read and write files.
 ### macOS (Homebrew)
 `cmake fftw flac libusb libuvc libsoxr meson nasm ninja pkgconf`
 
+> Intel Mac: Homebrew no longer has Intel bottles for every formula. `fftw` pulls `libomp`, which then builds from source (on a CI runner it first rebuilt cmake from source as well, 25 min in all), and `ffmpeg` builds its whole dependency tree from source. The CI's macOS Intel job builds both itself instead, static: `bash scripts/build-fftw-static.sh` (single-precision FFTW into `.deps/fftw-macos-x86_64`) and `bash scripts/build-monitor-ffmpeg-minimal.sh macos` (FFmpeg into `.deps/ffmpeg-macos-x86_64`). Put their `lib/pkgconfig` directories first in `PKG_CONFIG_PATH` and configure with `-Dffmpeg_static=true`. The Apple Silicon job (macOS 15) installs both from Homebrew bottles; `libomp` has arm64 bottles only from macOS 15 on, so on an older Apple Silicon Mac it builds from source too.
+
 > libFLAC >= 1.5.0 is required for multithreaded FLAC encode. On Ubuntu 22.04 the apt `libflac-dev` is stuck at 1.3.3, so use the prebuilt cache flow or build 1.5.0 from source (CI does this — see `.github/workflows/build.yml`).
 
 ## Local build quick start
