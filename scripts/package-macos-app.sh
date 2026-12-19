@@ -161,12 +161,22 @@ for DYLIB in "$FW_DIR"/*.dylib; do
   patch_macho_refs "$DYLIB"
 done
 
-# The recursive Mach-O dependency bundler above must also capture
-# every FFmpeg dylib into the app's Frameworks directory; the
-# app should work without the target machine having Homebrew.
-find "$FW_DIR" -maxdepth 1 -name 'libavcodec*.dylib' | grep -q .
-find "$FW_DIR" -maxdepth 1 -name 'libavutil*.dylib' | grep -q .
-find "$FW_DIR" -maxdepth 1 -name 'libswscale*.dylib' | grep -q .
+# FFmpeg must work without the target machine having Homebrew. Homebrew's
+# (Apple Silicon): the recursive Mach-O dependency bundler above must have
+# captured every FFmpeg dylib into the app's Frameworks directory. The
+# minimal static FFmpeg (Intel, scripts/build-monitor-ffmpeg-minimal.sh
+# macos) is inside the executable. (Outputs are read whole, not piped into
+# grep -q: under pipefail a writer cut off by grep's early exit fails.)
+GUI_DYLIBS="$(otool -L "$APP_ROOT/MacOS/MISRC")"
+if grep -q libavcodec <<< "$GUI_DYLIBS"; then
+  find "$FW_DIR" -maxdepth 1 -name 'libavcodec*.dylib' | grep -q .
+  find "$FW_DIR" -maxdepth 1 -name 'libavutil*.dylib' | grep -q .
+  find "$FW_DIR" -maxdepth 1 -name 'libswscale*.dylib' | grep -q .
+else
+  GUI_SYMBOLS="$(nm -U "$APP_ROOT/MacOS/MISRC")"
+  grep -q ' _avcodec_send_packet$' <<< "$GUI_SYMBOLS"
+  grep -q ' _sws_scale$' <<< "$GUI_SYMBOLS"
+fi
 if otool -L "$APP_ROOT/MacOS/MISRC" | grep -E '/opt/homebrew|/usr/local/opt'; then
   echo "Found non-portable Homebrew dylib path in MISRC binary" >&2
   exit 1

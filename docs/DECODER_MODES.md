@@ -300,13 +300,18 @@ compatible). A codec change always restarts on a keyframe.
 | Codec | Server encoding | Client decoding | State |
 |---|---|---|---|
 | H.264 | OpenH264 (always built) | OpenH264 | Working — compatibility default |
-| AV1 | Linux/macOS: host FFmpeg (SVT-AV1/libaom) + hardware (NVENC/AMF/VideoToolbox/VAAPI/QSV) | GPU decoder when it opens, else FFmpeg software | Working where the FFmpeg build provides it; negotiated, never assumed |
-| VP9 | Linux/macOS: host FFmpeg (libvpx) + hardware | as above | Working (same conditions) |
-| HEVC | Linux/macOS: host FFmpeg (libx265) + hardware | as above | Working (license terms reviewed per platform) |
+| AV1 | Linux / macOS Apple Silicon: host FFmpeg (SVT-AV1/libaom) + hardware (NVENC/AMF/VideoToolbox/VAAPI/QSV) | Software decoder (libdav1d/libaom) or a GPU decoder that opens; Windows/Android clients do not offer it | Working where the FFmpeg build provides it; negotiated, never assumed |
+| VP9 | Linux / macOS Apple Silicon: host FFmpeg (libvpx) + hardware | GPU decoder when it opens, else FFmpeg software | Working (same conditions) |
+| HEVC | Linux / macOS Apple Silicon: host FFmpeg (libx265) + hardware; macOS Intel: VideoToolbox | as above | Working (license terms reviewed per platform) |
 
-On Windows and Android, the pinned static minimal FFmpeg (n7.1.3) provides
-**client decoding** for AV1/VP9/HEVC and also includes DCA for LaserDisc DTS.
-Those servers still encode H.264 via OpenH264. Implementation history and boundaries:
+Windows, Android and macOS Intel link the pinned static minimal FFmpeg
+(n7.1.3), which also includes DCA for LaserDisc DTS. On Windows and Android
+it provides **client decoding** for VP9 and HEVC; it has FFmpeg's own AV1
+decoder but no hardware accelerator for it, so those clients do not offer
+AV1. Those servers encode H.264 via OpenH264. The macOS Intel build adds
+libdav1d (AV1 decoding) and VideoToolbox (HEVC encoding where the Mac has
+it, else H.264). Details: [MONITOR_VIDEO_CODECS.md](MONITOR_VIDEO_CODECS.md#minimal-ffmpeg-builds-windows-android-macos-intel).
+Implementation history and boundaries:
 [MONITOR_VIDEO_STAGE1.md](MONITOR_VIDEO_STAGE1.md) (wire framing + I420),
 [MONITOR_VIDEO_STAGE2.md](MONITOR_VIDEO_STAGE2.md) (decoded-frame handoff),
 [MONITOR_VIDEO_CODECS.md](MONITOR_VIDEO_CODECS.md) (negotiation + builds).

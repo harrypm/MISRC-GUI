@@ -64,9 +64,10 @@ static const char * const *names(unsigned wire,int hardware) {
 }
 static int usable_pixel_format(const AVCodec *codec,enum AVPixelFormat format) {
     const enum AVPixelFormat *formats=NULL;
-#if LIBAVCODEC_VERSION_MAJOR >= 62
-    /* FFmpeg 9 removed AVCodec.pix_fmts. Query the supported configuration
-     * through the stable libavcodec 7.1+ API instead. */
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
+    /* libavcodec 61.13 (FFmpeg 7.1) added avcodec_get_supported_config and
+     * deprecated AVCodec.pix_fmts, which later releases drop: the minimal
+     * FFmpeg builds (7.1.3) compiled the old field with a warning. */
     if(avcodec_get_supported_config(NULL,codec,AV_CODEC_CONFIG_PIX_FORMAT,0,
                                     (const void **)&formats,NULL)<0)return 0;
 #else
@@ -97,10 +98,32 @@ uint32_t mvd_ff_encode_mask(int hardware) {
     }
     return out;
 }
+/* FFmpeg's own AV1 decoder decodes only through a hardware accelerator: with
+ * none it refuses every frame ("use libdav1d/libaom"). The minimal Windows
+ * and Android FFmpeg (scripts/build-monitor-ffmpeg-minimal.sh) has it and no
+ * accelerator, so AV1 was offered and then never decoded: a black Monitor
+ * stream from a server whose hardware encodes AV1, the codec it prefers.
+ * AV1 is offered with a software decoder (libdav1d or libaom-av1, which
+ * avcodec_find_decoder returns ahead of FFmpeg's own), or with a hardware
+ * path for FFmpeg's own that has not failed in this process. */
+static int av1_decodable(void) {
+    if(avcodec_find_decoder_by_name("libdav1d") ||
+       avcodec_find_decoder_by_name("libaom-av1"))return 1;
+    const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_AV1);
+    if(!codec || (atomic_load(&s_decoder_hw_failures)&MVD_CODEC_BIT(MVD_CODEC_AV1)))
+        return 0;
+    for(int i=0;;i++){
+        const AVCodecHWConfig *hw=avcodec_get_hw_config(codec,i);
+        if(!hw)return 0;
+        if(hw->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)return 1;
+    }
+}
 uint32_t mvd_ff_decode_mask(void) {
     uint32_t out=0;
-    for(unsigned wire=MVD_CODEC_HEVC_ANNEXB;wire<=MVD_CODEC_AV1;wire++)
-        if(avcodec_find_decoder(codec_id(wire)))out|=MVD_CODEC_BIT(wire);
+    for(unsigned wire=MVD_CODEC_HEVC_ANNEXB;wire<=MVD_CODEC_AV1;wire++){
+        if(wire==MVD_CODEC_AV1 ? av1_decodable() : avcodec_find_decoder(codec_id(wire))!=NULL)
+            out|=MVD_CODEC_BIT(wire);
+    }
     return out;
 }
 static mvd_ff_encoder *create_one(const AVCodec *codec,unsigned w,unsigned h,
@@ -292,6 +315,12 @@ mvd_ff_decoder *mvd_ff_decoder_create(unsigned wire) {
             d->ctx->get_format=choose_decoder_format;
             break;
         }
+    }
+    /* FFmpeg's own AV1 decoder has no software path (av1_decodable): with
+     * no device it cannot decode, and AV1 is not offered again. */
+    if(!d->device && wire==MVD_CODEC_AV1 && !strcmp(codec->name,"av1")){
+        atomic_fetch_or(&s_decoder_hw_failures,MVD_CODEC_BIT(wire));
+        goto fail;
     }
     d->ctx->thread_count=2;
     if(avcodec_open2(d->ctx,codec,NULL)<0) {

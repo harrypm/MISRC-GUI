@@ -1285,9 +1285,27 @@ jobs:
           if ! brew list --versions openh264 >/dev/null 2>&1; then
             brew install openh264 || relink_python_and_retry openh264
           fi
-          if ! brew list --versions ffmpeg >/dev/null 2>&1; then
+          # Intel links the minimal static FFmpeg of the next step instead:
+          # Homebrew has no Intel bottles, so `brew install ffmpeg` built its
+          # whole dependency tree from source, 73-94 min a cold job (2026-12).
+          if [[ "${{ matrix.arch }}" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then
             brew install ffmpeg || relink_python_and_retry ffmpeg
           fi
+
+      - name: Cache minimal FFmpeg (Intel)
+        if: matrix.arch == 'x86_64'
+        uses: actions/cache@v6
+        with:
+          path: .deps/ffmpeg-macos-x86_64
+          key: ffmpeg-minimal-macos-x86_64-${{ hashFiles('scripts/build-monitor-ffmpeg-minimal.sh') }}
+
+      - name: Build minimal FFmpeg (Intel)
+        # AV1 / VP9 / HEVC / DTS decoders, VideoToolbox (HEVC encode, HEVC /
+        # VP9 decode) and libdav1d, static. A cache hit returns at once.
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -eux
+          JOBS="$(sysctl -n hw.ncpu)" bash scripts/build-monitor-ffmpeg-minimal.sh macos
 
       - name: Build and stage architecture app bundle
         env:
@@ -1339,15 +1357,40 @@ jobs:
 
           export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
           export CMAKE_PREFIX_PATH="$DEPS_PREFIX:${CMAKE_PREFIX_PATH:-}"
+          # Intel: the minimal static FFmpeg (scripts/build-monitor-ffmpeg-minimal.sh
+          # macos), found before any Homebrew ffmpeg. Apple Silicon: Homebrew's.
+          FFMPEG_STATIC=false
+          if [[ "$MACOS_ARCH" == x86_64 ]]; then
+            FFMPEG_STATIC=true
+            export PKG_CONFIG_PATH="$PWD/.deps/ffmpeg-macos-x86_64/lib/pkgconfig:$PKG_CONFIG_PATH"
+          fi
           DEPS_PREFIX="$DEPS_PREFIX" bash scripts/build-rtlsdr.sh "-DCMAKE_OSX_ARCHITECTURES=$MACOS_ARCH"
           pkg-config --modversion fftw3f
           # The standalone .app must contain modern codecs; never silently
           # publish an OpenH264-only build on either macOS architecture.
           pkg-config --modversion libavcodec libavutil libswscale
-          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled
+          meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dffmpeg_static=$FFMPEG_STATIC
           meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui
-          otool -L "$BUILD_DIR/misrc_gui" | grep -q libavcodec
-          otool -L "$BUILD_DIR/misrc_gui" | grep -q libswscale
+          if [[ "$FFMPEG_STATIC" == true ]]; then
+            # Linked in: no FFmpeg dylib, and FFmpeg's entry points in the binary.
+            if otool -L "$BUILD_DIR/misrc_gui" | grep -E 'libav|libsw'; then
+              echo "The Intel GUI must link the minimal FFmpeg statically" >&2
+              exit 1
+            fi
+            GUI_SYMBOLS="$(nm -U "$BUILD_DIR/misrc_gui")"
+            grep -q ' _avcodec_send_packet$' <<< "$GUI_SYMBOLS"
+            grep -q ' _sws_scale$' <<< "$GUI_SYMBOLS"
+            # Its headers too, ahead of a Homebrew ffmpeg's (CPPFLAGS above
+            # puts Homebrew's include directory on every compile).
+            FF_CMD="$(grep '"command":.*gui_monitor_video_ffmpeg\.c' "$BUILD_DIR/compile_commands.json" | head -n 1)"
+            FF_OURS="${FF_CMD%%ffmpeg-macos-x86_64/include*}"
+            FF_BREW="${FF_CMD%%-I${BREW_PREFIX}/include*}"
+            [[ "$FF_OURS" != "$FF_CMD" ]]
+            [[ "$FF_BREW" == "$FF_CMD" || ${#FF_OURS} -lt ${#FF_BREW} ]]
+          else
+            otool -L "$BUILD_DIR/misrc_gui" | grep -q libavcodec
+            otool -L "$BUILD_DIR/misrc_gui" | grep -q libswscale
+          fi
 
           "$BUILD_DIR/misrc_gui" --smoke-test
           set +e

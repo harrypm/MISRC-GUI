@@ -56,21 +56,36 @@ The second test compiles the **real** FFmpeg backend and performs VP9/HEVC/AV1
 encoder/decoder smoke checks when those codec implementations are installed.
 The GitHub Linux CI codec job installs FFmpeg development packages explicitly.
 
-## Minimal Windows and Android FFmpeg decoders
+## Minimal FFmpeg builds (Windows, Android, macOS Intel)
 
-`scripts/build-monitor-ffmpeg-minimal.sh windows|android` cross-builds pinned
-FFmpeg n7.1.3 as static libavcodec/libavutil/libswscale. Its native AV1, VP9
-and HEVC decoders serve Monitor Video. The same build enables FFmpeg's native
+`scripts/build-monitor-ffmpeg-minimal.sh windows|android|macos` builds pinned
+FFmpeg n7.1.3 as static libavcodec/libavutil/libswscale. Its native VP9 and
+HEVC decoders serve Monitor Video. The same build enables FFmpeg's native
 DCA decoder for [LaserDisc DTS](DECODER_MODES.md#laserdisc-audio-and-digital-chains).
-Windows uses MSYS2 UCRT64/CLANGARM64. Android uses the
-NDK arm64 API 30. Meson `-Dmodern_monitor_codecs=enabled` fails early when
-these libraries are not linked. No additional runtime DLLs are required.
+Meson `-Dmodern_monitor_codecs=enabled` fails early when these libraries are
+not linked. No additional runtime libraries are required.
+
+- **Windows** (MSYS2 UCRT64/CLANGARM64) and **Android** (NDK arm64 API 30):
+  the decoders above. FFmpeg's own AV1 decoder decodes only through a
+  hardware accelerator, which these builds do not have, so these clients do
+  not offer AV1 (`av1_decodable` in `net/gui_monitor_video_ffmpeg.c`; until
+  2026-12-19 they offered it and could not decode it). A server sends them
+  VP9, HEVC or H.264.
+- **macOS Intel** (x86_64, the CI job's `macos` mode, linked with
+  `-Dffmpeg_static=true`): the decoders above plus libdav1d (AV1 software
+  decode) and VideoToolbox (HEVC hardware encode, HEVC/VP9 hardware decode).
+  Homebrew has no Intel bottles, so `brew install ffmpeg` built its whole
+  dependency tree from source on every cold Intel CI job (73-94 min); this
+  build takes minutes and is cached. **macOS Apple Silicon** keeps Homebrew's
+  FFmpeg, bundled as dylibs.
+- **Linux** uses the distribution's FFmpeg.
 
 LaserDisc DTS is optional and uses FFmpeg 5.1 or newer `libavcodec` and
 `libavutil` with DCA enabled. It works independently of `libswscale` and
 the `modern_monitor_codecs` option.
 
-This is full **client decoding** support but not software AV1/VP9/HEVC
-**encoding** on Windows/Android servers: the lean FFmpeg intentionally omits
-libaom/libvpx/libx265; these servers still encode H.264 via OpenH264.
-Linux/macOS servers retain native host FFmpeg software/hardware encoders.
+Server encoding with a minimal build: no software AV1/VP9/HEVC encoders (the
+lean FFmpeg omits libaom/SVT-AV1/libvpx/libx265). Windows and Android servers
+encode H.264 via OpenH264. A macOS Intel server encodes HEVC through
+VideoToolbox where the Mac's hardware has it, else H.264. Linux and macOS
+Apple Silicon servers keep the host FFmpeg's software and hardware encoders.

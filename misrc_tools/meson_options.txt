@@ -1,4 +1,5 @@
 option('modern_monitor_codecs', type: 'feature', value: 'auto', description: 'FFmpeg AV1/VP9/HEVC Monitor Video; enabled fails if missing')
+option('ffmpeg_static', type: 'boolean', value: false, description: 'Link FFmpeg statically (pkg-config --static). Always on for Windows static deps and Android; the macOS Intel CI build sets it for its minimal FFmpeg')
 option('rtlsdr', type: 'feature', value: 'auto', description: 'RTL-SDR I/Q capture backend')
 option('windows_flac_affinity', type: 'feature', value: 'disabled', description: 'Windows FLAC writer and compression worker CPU affinity')
 option('popout_panels', type: 'feature', value: 'enabled', description: 'Pop-out panel windows (desktop GLFW); enabled fails if missing, disabled uses the in-app full-screen fallback. Always off on Android')

@@ -572,7 +572,11 @@ endif
 # LD DTS shares FFmpeg's audio codec libraries with Monitor Video. It needs
 # AVChannelLayout (FFmpeg 5.1+) but does not need libswscale.
 modern_codecs = get_option('modern_monitor_codecs')
-ffmpeg_static = windows_static_deps or host_system == 'android'
+# Static FFmpeg (pkg-config --static, so its private libraries and
+# frameworks link too): the Windows one-EXE and Android builds, and the
+# minimal FFmpeg the macOS Intel CI job links (-Dffmpeg_static=true,
+# scripts/build-monitor-ffmpeg-minimal.sh macos).
+ffmpeg_static = windows_static_deps or host_system == 'android' or get_option('ffmpeg_static')
 ffmpeg_required = raylib_dep.found() and modern_codecs.enabled()
 avcodec_dep = dependency('libavcodec', required: ffmpeg_required, static: ffmpeg_static)
 avutil_dep = dependency('libavutil', required: ffmpeg_required, static: ffmpeg_static)

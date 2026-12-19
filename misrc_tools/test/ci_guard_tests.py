@@ -161,6 +161,40 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
     if "libuvc meson nasm" in workflow_text:
         return fail("macOS brew formula list must not install meson (use the PyPI venv)")
     return 0
+def check_macos_intel_ffmpeg_policy(repo_root: Path, workflow_path: Path) -> int:
+    """Intel macOS links the minimal static FFmpeg, not Homebrew's: Homebrew
+    has no Intel bottles, so `brew install ffmpeg` built its dependency tree
+    from source, 73-94 min a cold job (2026-12). Apple Silicon keeps it."""
+    workflow_text = read_text(workflow_path)
+    required = [
+        "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then",
+        "bash scripts/build-monitor-ffmpeg-minimal.sh macos",
+        "path: .deps/ffmpeg-macos-x86_64",
+        "key: ffmpeg-minimal-macos-x86_64-${{ hashFiles('scripts/build-monitor-ffmpeg-minimal.sh') }}",
+        "-Dffmpeg_static=$FFMPEG_STATIC",
+        "grep -q ' _avcodec_send_packet$' <<< \"$GUI_SYMBOLS\"",
+    ]
+    for snippet in required:
+        if snippet not in workflow_text:
+            return fail(f"Workflow is missing the macOS Intel FFmpeg snippet: {snippet}")
+    code = "\n".join(line for line in workflow_text.splitlines() if not line.lstrip().startswith("#"))
+    if "brew install ffmpeg" in code.replace(
+            "if [[ \"${{ matrix.arch }}\" != x86_64 ]] && ! brew list --versions ffmpeg >/dev/null 2>&1; then\n"
+            "            brew install ffmpeg", ""):
+        return fail("Workflow installs Homebrew ffmpeg outside the Apple Silicon-only branch")
+    script = read_text(repo_root / "scripts/build-monitor-ffmpeg-minimal.sh")
+    for snippet in ("--enable-libdav1d --enable-decoder=libdav1d", "--enable-encoder=hevc_videotoolbox",
+                    "--pkg-config-flags=--static", "config_components.h"):
+        if snippet not in script:
+            return fail(f"build-monitor-ffmpeg-minimal.sh macos mode is missing: {snippet}")
+    options = read_text(repo_root / "misrc_tools/meson_options.txt")
+    meson = read_text(repo_root / "misrc_tools/meson.build")
+    if "option('ffmpeg_static'" not in options or "get_option('ffmpeg_static')" not in meson:
+        return fail("meson must offer the ffmpeg_static option the macOS Intel build sets")
+    package = read_text(repo_root / "scripts/package-macos-app.sh")
+    if "grep -q ' _avcodec_send_packet$' <<< \"$GUI_SYMBOLS\"" not in package:
+        return fail("package-macos-app.sh must accept an executable with FFmpeg linked in")
+    return 0
 def check_ci_network_retries(repo_root: Path, workflow_path: Path) -> int:
     """Every download and clone the build workflow makes is retried: a refused
     or reset connection to github.com failed three jobs of one GitHub run on
@@ -3300,6 +3334,7 @@ def main() -> int:
         ("shell script Git executable modes", lambda: check_shell_script_git_modes(repo_root)),
         ("actions runtime policy", lambda: check_actions_runtime_policy(workflow_path)),
         ("macOS brew install policy", lambda: check_macos_brew_install_policy(workflow_path)),
+        ("macOS Intel FFmpeg policy", lambda: check_macos_intel_ffmpeg_policy(repo_root, workflow_path)),
         ("CI network retries", lambda: check_ci_network_retries(repo_root, workflow_path)),
         ("Linux raylib OpenGL policy", lambda: check_linux_raylib_gl_policy(meson_path, workflow_path)),
         ("macOS entitlement policy", lambda: check_macos_entitlement_policy(repo_root, workflow_path)),
