@@ -8463,10 +8463,10 @@ void gui_cvbs_swap_buffers(cvbs_decoder_t *decoder) {
     }
 }
 
-// Draw on-screen status text depending on decoder->osd_mode.
+// Draw on-screen status text depending on decoder->osd_mode. The text sits
+// at the picture's left edge and bottom, so the picture width is not needed.
 static void gui_cvbs_render_osd(cvbs_decoder_t *decoder,
-                                float draw_x, float draw_y,
-                                float draw_w, float draw_h) {
+                                float draw_x, float draw_y, float draw_h) {
     if (!decoder) return;
 
     if (decoder->osd_mode == CVBS_OSD_OFF) {
@@ -8761,7 +8761,7 @@ static void gui_cvbs_render_frame_impl(cvbs_decoder_t *decoder,
     }
 
     // Draw OSD overlay (mode-controlled)
-    if (draw_osd) gui_cvbs_render_osd(decoder, draw_x, draw_y, draw_w, draw_h);
+    if (draw_osd) gui_cvbs_render_osd(decoder, draw_x, draw_y, draw_h);
 }
 
 void gui_cvbs_render_frame(cvbs_decoder_t *decoder,

@@ -271,8 +271,13 @@ static void check_bars(cvbs_decoder_t *decoder, int row_pair,
             double got = c == 0 ? r : c == 1 ? g : b;
             double err = fabs(got - bars[bar][c]);
             if (err > worst) worst = err;
+            // Reported only: the amplitude of a bar is not part of the
+            // contract (the hue order and bar 7 below are, and they assert).
+            // Printed as "note", not "FAIL", so a passing CI log does not
+            // read as a failing one.
             if (err > 0.14) {
-                fprintf(stderr, "FAIL %s bar %d ch %d: %.3f expected %.3f\n",
+                fprintf(stderr, "note %s bar %d ch %d: %.3f expected %.3f "
+                                "(more than 0.14 off; not asserted)\n",
                         name, bar, c, got, bars[bar][c]);
             }
         }
