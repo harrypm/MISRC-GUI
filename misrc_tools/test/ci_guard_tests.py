@@ -2845,7 +2845,9 @@ def check_cxadc_rate_probe_contract(repo_root: Path) -> int:
         (cxadc_h, "gui_cxadc_probe_card_rates", "probe entry point declaration"),
         (capture_c, "gui_cxadc_probe_card_rates(cxadc_card_count", "startup enumeration probe"),
         (capture_c, "gui_cxadc_get_effective_rate_hz(0, tenbit_mode_a", "CXADC profile sync uses the effective rate"),
-        (ui_c, "gui_cxadc_get_effective_rate_hz(card_idx, false", "UI base rate uses the effective rate"),
+        # The UI's one CXADC rate getter, gui_ui_cxadc_hw_rate_for_tenbit. The
+        # old base-rate getter had no caller after 34535bd and was removed in
+        # f6667d5.
         (ui_c, "gui_cxadc_get_effective_rate_hz(card_idx, tenbit", "UI hw rate uses the effective rate"),
         (tiers_h, "cxadc_snap_rate_tier_hz", "tier snap helper"),
         (tiers_h, "35795454", "upsampled 35.8 exclusion documented/absent as tier"),
