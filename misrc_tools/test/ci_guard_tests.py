@@ -161,6 +161,47 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
     if "libuvc meson nasm" in workflow_text:
         return fail("macOS brew formula list must not install meson (use the PyPI venv)")
     return 0
+def check_ci_network_retries(repo_root: Path, workflow_path: Path) -> int:
+    """Every download and clone the build workflow makes is retried: a refused
+    or reset connection to github.com failed three jobs of one GitHub run on
+    2026-12-18 (the Windows x64 job's FFmpeg source clone among them)."""
+    workflow_text = read_text(workflow_path)
+    for number, line in enumerate(workflow_text.splitlines(), 1):
+        code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+        if re.search(r"(^|[\s;&|(])curl\s+-", code) and "--retry" not in code:
+            return fail(f"build.yml line {number}: curl without --retry: {line.strip()}")
+        if re.search(r"(^|[\s;&|(])git clone\b", code) and "scripts/ci-retry.sh git clone" not in code:
+            return fail(f"build.yml line {number}: git clone without scripts/ci-retry.sh: {line.strip()}")
+        if "Invoke-WebRequest" in code and "Invoke-WebRequest $Uri -OutFile $OutFile" not in code:
+            return fail(f"build.yml line {number}: Invoke-WebRequest outside Get-Download: {line.strip()}")
+    script = read_text(repo_root / "scripts/build-monitor-ffmpeg-minimal.sh")
+    for number, line in enumerate(script.splitlines(), 1):
+        if re.search(r"(^|\s)git clone\b", line) and "ci-retry.sh" not in line:
+            return fail(f"build-monitor-ffmpeg-minimal.sh line {number}: git clone without ci-retry.sh")
+    if not (repo_root / "scripts/ci-retry.sh").exists():
+        return fail("Missing scripts/ci-retry.sh")
+    return 0
+def check_linux_raylib_gl_policy(meson_path: Path, workflow_path: Path) -> int:
+    """raylib is built for the OpenGL version the GUI compiles for: meson
+    defines GRAPHICS_API_OPENGL_21 on Linux aarch64 (rlgl.h and the phosphor
+    shader syntax), so the arm64 AppImage's raylib is built for 2.1, as
+    build-deps-unix.sh and build-appimage-local.sh build it. The CI job built
+    it for the default 3.3 until 2026-12-19."""
+    meson = read_text(meson_path)
+    if "host_system == 'linux' and host_cpu_family == 'aarch64'" not in meson or \
+       "-DGRAPHICS_API_OPENGL_21" not in meson:
+        return fail("meson.build no longer defines GRAPHICS_API_OPENGL_21 on Linux aarch64; update this check")
+    workflow_text = read_text(workflow_path)
+    required = [
+        "            linuxdeploy_arch: x86_64\n            artifact_suffix: x86\n            raylib_gl: '3.3'\n",
+        "            linuxdeploy_arch: aarch64\n            artifact_suffix: arm64\n            raylib_gl: '2.1'\n",
+        "-DOPENGL_VERSION=\"${{ matrix.raylib_gl }}\"",
+        "key: deps-linux-${{ matrix.arch }}-raylib5.5-gl${{ matrix.raylib_gl }}-",
+    ]
+    for snippet in required:
+        if snippet not in workflow_text:
+            return fail(f"Linux AppImage job is missing the raylib OpenGL snippet: {snippet.strip()}")
+    return 0
 def check_macos_entitlement_policy(repo_root: Path, workflow_path: Path) -> int:
     """Release macOS apps must not claim the restricted DriverKit entitlement.
 
@@ -621,6 +662,10 @@ def check_built_gui_has_fx3_symbols(repo_root: Path, gui_path: Optional[Path] = 
 
 APPIMAGE_ASSET_DIR = Path("assets/appimage")
 APPIMAGE_DESKTOP_ID = "misrc_gui"
+# The AppStream id the AppImage's own desktop entry and metainfo carry
+# (appstreamcli wants reverse-DNS); the launcher AppRun installs keeps
+# APPIMAGE_DESKTOP_ID.
+APPSTREAM_ID = "io.github.harrypm.misrc_gui"
 # X11 WM_CLASS class the GUI window is created with; the launcher's
 # StartupWMClass must equal it and must NOT contain the version.
 APPIMAGE_WM_CLASS = "MISRC Capture"
@@ -638,11 +683,23 @@ def check_linux_desktop_metadata(repo_root: Path, workflow_path: Path) -> int:
     workflow and scripts/build-appimage-local.sh (inline heredocs in YAML broke
     before). The desktop entry carries a version-independent StartupWMClass."""
     workflow_text = read_text(workflow_path)
+    metainfo = f"usr/share/metainfo/{APPSTREAM_ID}.appdata.xml"
     required_workflow = [
         "install -m 0755 assets/appimage/AppRun AppDir/AppRun",
-        "install -m 0644 assets/appimage/misrc_gui.desktop AppDir/misrc_gui.desktop",
-        "-d AppDir/misrc_gui.desktop",
+        f"install -m 0644 assets/appimage/misrc_gui.desktop AppDir/{APPSTREAM_ID}.desktop",
+        f"-d AppDir/{APPSTREAM_ID}.desktop",
         "ln -sf misrc.png AppDir/.DirIcon",
+        # AppStream metadata: appimagetool validates it with appstreamcli
+        # (2026-12: "appstreamcli command is missing" and "AppStream upstream
+        # metadata is missing" on both AppImage jobs).
+        f"install -D -m 0644 assets/appimage/{APPSTREAM_ID}.appdata.xml AppDir/{metainfo}",
+        f"appstreamcli validate --no-net AppDir/{metainfo}",
+        "            appstream \\\n",
+        # The udev rules AppRun installs (build-appimage-local.sh bundled
+        # them from 2026-11-30; the CI AppImages did not).
+        "install -D -m 0644 third_party/hsdaoh/71-hsdaoh.rules AppDir/usr/share/misrc/71-hsdaoh.rules",
+        "test -s squashfs-root/usr/share/misrc/71-hsdaoh.rules",
+        f"test -s squashfs-root/{metainfo}",
     ]
     for snippet in required_workflow:
         if snippet not in workflow_text:
@@ -660,9 +717,29 @@ def check_linux_desktop_metadata(repo_root: Path, workflow_path: Path) -> int:
             )
 
     local_script = read_text(repo_root / "scripts" / "build-appimage-local.sh")
-    for snippet in ('assets/appimage/AppRun', 'assets/appimage/misrc_gui.desktop'):
+    for snippet in ('assets/appimage/AppRun', 'assets/appimage/misrc_gui.desktop',
+                    f'"$appdir/{APPSTREAM_ID}.desktop"', f'assets/appimage/{APPSTREAM_ID}.appdata.xml',
+                    f'"$appdir/{metainfo}"', '"$appdir/usr/share/misrc/71-hsdaoh.rules"'):
         if snippet not in local_script:
             return fail(f"scripts/build-appimage-local.sh must use the shared file: {snippet}")
+
+    # The metainfo names the AppImage's desktop entry and validates as
+    # appimagetool's appstreamcli check needs (reverse-DNS id).
+    metainfo_path = repo_root / APPIMAGE_ASSET_DIR / f"{APPSTREAM_ID}.appdata.xml"
+    if not metainfo_path.exists():
+        return fail(f"Missing AppStream metadata: {metainfo_path}")
+    metainfo_text = read_text(metainfo_path)
+    for snippet in (f"<id>{APPSTREAM_ID}</id>",
+                    f'<launchable type="desktop-id">{APPSTREAM_ID}.desktop</launchable>',
+                    "<binary>misrc_gui</binary>", "<project_license>GPL-3.0-or-later</project_license>"):
+        if snippet not in metainfo_text:
+            return fail(f"{metainfo_path.name} is missing {snippet}")
+    appstreamcli = shutil.which("appstreamcli")
+    if appstreamcli:
+        res = subprocess.run([appstreamcli, "validate", "--no-net", str(metainfo_path)],
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            return fail(f"appstreamcli validate {metainfo_path.name} failed:\n{res.stdout}{res.stderr}")
     for snippet in ('cat > "$appdir/AppRun"', 'cat > "$appdir/misrc.desktop"'):
         if snippet in local_script:
             return fail(f"scripts/build-appimage-local.sh still has an inline copy: {snippet}")
@@ -3223,6 +3300,8 @@ def main() -> int:
         ("shell script Git executable modes", lambda: check_shell_script_git_modes(repo_root)),
         ("actions runtime policy", lambda: check_actions_runtime_policy(workflow_path)),
         ("macOS brew install policy", lambda: check_macos_brew_install_policy(workflow_path)),
+        ("CI network retries", lambda: check_ci_network_retries(repo_root, workflow_path)),
+        ("Linux raylib OpenGL policy", lambda: check_linux_raylib_gl_policy(meson_path, workflow_path)),
         ("macOS entitlement policy", lambda: check_macos_entitlement_policy(repo_root, workflow_path)),
         ("Windows mwadc_ffi.dll bundle policy", lambda: check_windows_mwadc_bundle_policy(workflow_path)),
         ("workflow FFT dependency policy", lambda: check_workflow_fft_dependency_policy(workflow_path)),

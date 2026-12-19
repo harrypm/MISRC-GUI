@@ -75,6 +75,17 @@ The desktop id (`misrc_gui.desktop`), `Icon=misrc` / `misrc.png`, the
 `misrc_tools/test/ci_guard_tests.py` enforces this (`window identity contract`,
 `AppRun static contract`, `AppRun runtime behavior`).
 
+Inside the AppImage the same desktop entry is named after the AppStream id,
+`io.github.harrypm.misrc_gui.desktop`, next to its AppStream metadata
+`usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml`
+(`assets/appimage/io.github.harrypm.misrc_gui.appdata.xml`). appimagetool
+looks for `<desktop file name>.appdata.xml` and checks it with appstreamcli,
+which wants a reverse-DNS id and stops the build when the check fails; the
+CI jobs install `appstream` for it. The launcher AppRun installs keeps the
+desktop id `misrc_gui.desktop` above. Both builds also bundle the HSDAOH udev
+rules at `usr/share/misrc/71-hsdaoh.rules`, which AppRun installs on the first
+GUI launch (the CI AppImages lacked them until 2026-12-19).
+
 To verify on X11, match the window by PID (never by name, another instance may
 be running) and only read the mapped main window:
 

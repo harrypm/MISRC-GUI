@@ -131,14 +131,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # raylib_gl: the OpenGL version raylib is built for. It must match
+          # the GUI: misrc_tools/meson.build defines GRAPHICS_API_OPENGL_21 on
+          # Linux aarch64 (rlgl.h and the phosphor shader syntax), as
+          # build-deps-unix.sh and build-appimage-local.sh build raylib.
           - arch: x86_64
             runner: ubuntu-22.04
             linuxdeploy_arch: x86_64
             artifact_suffix: x86
+            raylib_gl: '3.3'
           - arch: arm64
             runner: ubuntu-22.04-arm
             linuxdeploy_arch: aarch64
             artifact_suffix: arm64
+            raylib_gl: '2.1'
     runs-on: ${{ matrix.runner }}
     # Run Linux video/codec packaging after baseline preflight; macOS guards
     # are independent and may queue on scarce macOS runners.
@@ -153,7 +159,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .deps/install
-          key: deps-linux-${{ matrix.arch }}-raylib5.5-libuvc-v0.0.7-flac1.5.0-${{ hashFiles('third_party/hsdaoh/**') }}
+          key: deps-linux-${{ matrix.arch }}-raylib5.5-gl${{ matrix.raylib_gl }}-libuvc-v0.0.7-flac1.5.0-${{ hashFiles('third_party/hsdaoh/**') }}
 
       - name: Resolve build version
         id: version
@@ -171,7 +177,10 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
+          # appstream: appimagetool validates the AppImage's AppStream
+          # metadata with appstreamcli (and warns when the tool is missing).
           sudo apt-get install -y \
+            appstream \
             cmake \
             curl \
             git \
@@ -233,8 +242,11 @@ jobs:
           SRC_NAME="flac-${FLAC_VERSION}.tar.xz"
           FLAC_SRC_SHA256="f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920"
 
-          if curl -fsSL -o "/tmp/${PREBUILT_NAME}" "${CACHE_BASE}/${PREBUILT_NAME}" \
-             && curl -fsSL -o "/tmp/${PREBUILT_SHA_NAME}" "${CACHE_BASE}/${PREBUILT_SHA_NAME}"; then
+          # Retries: transient errors and refused connections only, so the
+          # 404 of a missing prebuilt (arm64 today) falls through at once.
+          # The source tarball below must arrive: any error is retried.
+          if curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "/tmp/${PREBUILT_NAME}" "${CACHE_BASE}/${PREBUILT_NAME}" \
+             && curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "/tmp/${PREBUILT_SHA_NAME}" "${CACHE_BASE}/${PREBUILT_SHA_NAME}"; then
             expected="$(awk '{print $1}' "/tmp/${PREBUILT_SHA_NAME}")"
             actual="$(sha256sum "/tmp/${PREBUILT_NAME}" | awk '{print $1}')"
             [[ "${actual}" == "${expected}" ]] || { echo "prebuilt libFLAC sha mismatch: expected ${expected} got ${actual}"; exit 1; }
@@ -246,7 +258,7 @@ jobs:
             echo "Using cached prebuilt libFLAC ${FLAC_VERSION} for ${FLAC_ARCH}"
           else
             echo "No prebuilt libFLAC for ${FLAC_ARCH}; building from cached source tarball."
-            curl -fsSL -o "/tmp/${SRC_NAME}" "${CACHE_BASE}/${SRC_NAME}"
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${SRC_NAME}" "${CACHE_BASE}/${SRC_NAME}"
             echo "${FLAC_SRC_SHA256}  /tmp/${SRC_NAME}" | sha256sum -c -
             rm -rf .deps/flac-src .deps/flac
             mkdir -p .deps/flac-src
@@ -269,7 +281,7 @@ jobs:
 
           rm -rf .deps/hsdaoh
           cp -R third_party/hsdaoh .deps/hsdaoh
-          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
+          bash scripts/ci-retry.sh git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
           # hsdaoh's CMakeLists uses pkg_check_modules(flac), so the vendored
           # flac.pc in DEPS_PREFIX must be on PKG_CONFIG_PATH now -- the apt
           # libflac-dev that used to provide a system flac.pc is no longer
@@ -300,6 +312,7 @@ jobs:
 
           cmake -S .deps/raylib -B .deps/raylib/build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOPENGL_VERSION="${{ matrix.raylib_gl }}" \
             -DBUILD_EXAMPLES=OFF \
             -DBUILD_GAMES=OFF \
             -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
@@ -385,8 +398,20 @@ jobs:
           # AppRun and the desktop entry are real repo files (not inline heredocs:
           # nested EOF / $ inside YAML broke earlier workflows). AppRun installs a
           # launcher in ~/.local/share/applications only; it never writes ~/Desktop.
+          # Inside the AppImage the desktop entry and its AppStream metadata
+          # carry the AppStream id io.github.harrypm.misrc_gui: appimagetool
+          # looks for usr/share/metainfo/<desktop file name>.appdata.xml, and
+          # appstreamcli, which appimagetool runs and which stops the build when
+          # it fails, wants a reverse-DNS id. The launcher AppRun installs keeps
+          # the desktop id misrc_gui.desktop (TECHNICAL.md, window identity).
           install -m 0755 assets/appimage/AppRun AppDir/AppRun
-          install -m 0644 assets/appimage/misrc_gui.desktop AppDir/misrc_gui.desktop
+          install -m 0644 assets/appimage/misrc_gui.desktop AppDir/io.github.harrypm.misrc_gui.desktop
+          install -D -m 0644 assets/appimage/io.github.harrypm.misrc_gui.appdata.xml AppDir/usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml
+          appstreamcli validate --no-net AppDir/usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml
+          # udev rules for the MS2130/MS2131 sticks, as build-appimage-local.sh
+          # bundles them: AppRun installs them system-wide on the first GUI
+          # launch so libusb can open the devices without root.
+          install -D -m 0644 third_party/hsdaoh/71-hsdaoh.rules AppDir/usr/share/misrc/71-hsdaoh.rules
           ICON_SRC="assets/Icons/MISRC_Icon.png"
           test -f "$ICON_SRC"
           convert "$ICON_SRC" -resize 512x512\! AppDir/misrc.png
@@ -394,8 +419,8 @@ jobs:
           mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps
           cp AppDir/misrc.png AppDir/usr/share/icons/hicolor/512x512/apps/misrc.png
 
-          curl -L -o linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${LINUXDEPLOY_ARCH}.AppImage"
-          curl -L -o linuxdeploy-plugin-appimage "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-${LINUXDEPLOY_ARCH}.AppImage"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${LINUXDEPLOY_ARCH}.AppImage"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o linuxdeploy-plugin-appimage "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-${LINUXDEPLOY_ARCH}.AppImage"
           chmod +x linuxdeploy linuxdeploy-plugin-appimage
 
           # Fetch the AppImage runtime ourselves and hand it to appimagetool
@@ -410,7 +435,7 @@ jobs:
           ARCH="$LINUXDEPLOY_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy \
             --appdir AppDir \
             -e AppDir/usr/bin/misrc_gui \
-            -d AppDir/misrc_gui.desktop \
+            -d AppDir/io.github.harrypm.misrc_gui.desktop \
             -i AppDir/misrc.png \
             --output appimage
 
@@ -424,6 +449,11 @@ jobs:
             RTLSDR_CHECK="$PWD/scripts/verify-rtlsdr-build.sh"
             cd "$RTLSDR_CHECK_DIR"
             "$APPIMAGE_PATH" --appimage-extract usr/bin/misrc_gui
+            # The udev rules AppRun installs, and the AppStream metadata.
+            "$APPIMAGE_PATH" --appimage-extract usr/share/misrc/71-hsdaoh.rules
+            "$APPIMAGE_PATH" --appimage-extract usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml
+            test -s squashfs-root/usr/share/misrc/71-hsdaoh.rules
+            test -s squashfs-root/usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml
             GUI=squashfs-root/usr/bin/misrc_gui
             bash "$RTLSDR_CHECK" "$GUI"
             DYNAMIC="$(readelf -d "$GUI")"
@@ -694,9 +724,22 @@ jobs:
           New-Item -ItemType Directory -Force .mwadc | Out-Null
           $dll = ".mwadc/mwadc_ffi.dll"
           $fetched = $true
+          # A missing prebuilt is a 404 and falls back at once; a network
+          # failure or a server error is tried again (5 attempts, 10 s apart).
+          function Get-Download([string]$Uri, [string]$OutFile) {
+            for ($attempt = 1; ; $attempt++) {
+              try { Invoke-WebRequest $Uri -OutFile $OutFile; return }
+              catch {
+                $status = $_.Exception.Response.StatusCode.value__
+                if ($attempt -ge 5 -or ($status -ge 400 -and $status -lt 500 -and $status -ne 408 -and $status -ne 429)) { throw }
+                Write-Host "Download failed (attempt $attempt of 5, again in 10 s): $($_.Exception.Message)"
+                Start-Sleep -Seconds 10
+              }
+            }
+          }
           try {
-            Invoke-WebRequest "$base/$asset" -OutFile $dll
-            Invoke-WebRequest "$base/$asset.sha256" -OutFile "$dll.sha256"
+            Get-Download "$base/$asset" $dll
+            Get-Download "$base/$asset.sha256" "$dll.sha256"
           } catch {
             $fetched = $false
             Write-Host "::warning::No prebuilt $asset in MISRC-ci-cache release $tag; building it with cargo. Run the 'Rebuild mwadc_ffi.dll CI cache' workflow to publish it."
@@ -727,7 +770,7 @@ jobs:
           # Cache hit guard: skip libuvc/hsdaoh/raylib rebuild if .deps/install
           # was restored from actions/cache (key includes hashFiles(hsdaoh/**)).
           if [[ ! -f "$DEPS_PREFIX/lib/pkgconfig/hsdaoh.pc" ]]; then
-          git clone --depth 1 --branch v0.0.7 https://github.com/libuvc/libuvc.git .deps/libuvc
+          bash scripts/ci-retry.sh git clone --depth 1 --branch v0.0.7 https://github.com/libuvc/libuvc.git .deps/libuvc
           sed -i 's/^if (MSVC OR MINGW)$/if (MSVC)/' .deps/libuvc/cmake/FindLibUSB.cmake
           cmake -S .deps/libuvc -B .deps/libuvc/build -G Ninja \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -743,7 +786,7 @@ jobs:
 
           rm -rf .deps/hsdaoh
           cp -R third_party/hsdaoh .deps/hsdaoh
-          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
+          bash scripts/ci-retry.sh git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
           cmake -S .deps/hsdaoh -B .deps/hsdaoh/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
@@ -977,9 +1020,22 @@ jobs:
           New-Item -ItemType Directory -Force .mwadc | Out-Null
           $dll = ".mwadc/mwadc_ffi.dll"
           $fetched = $true
+          # A missing prebuilt is a 404 and falls back at once; a network
+          # failure or a server error is tried again (5 attempts, 10 s apart).
+          function Get-Download([string]$Uri, [string]$OutFile) {
+            for ($attempt = 1; ; $attempt++) {
+              try { Invoke-WebRequest $Uri -OutFile $OutFile; return }
+              catch {
+                $status = $_.Exception.Response.StatusCode.value__
+                if ($attempt -ge 5 -or ($status -ge 400 -and $status -lt 500 -and $status -ne 408 -and $status -ne 429)) { throw }
+                Write-Host "Download failed (attempt $attempt of 5, again in 10 s): $($_.Exception.Message)"
+                Start-Sleep -Seconds 10
+              }
+            }
+          }
           try {
-            Invoke-WebRequest "$base/$asset" -OutFile $dll
-            Invoke-WebRequest "$base/$asset.sha256" -OutFile "$dll.sha256"
+            Get-Download "$base/$asset" $dll
+            Get-Download "$base/$asset.sha256" "$dll.sha256"
           } catch {
             $fetched = $false
             Write-Host "::warning::No prebuilt $asset in MISRC-ci-cache release $tag; building it with cargo. Run the 'Rebuild mwadc_ffi.dll CI cache' workflow to publish it."
@@ -1010,7 +1066,7 @@ jobs:
           # Cache hit guard: skip libuvc/hsdaoh/raylib rebuild if .deps/install
           # was restored from actions/cache (key includes hashFiles(hsdaoh/**)).
           if [[ ! -f "$DEPS_PREFIX/lib/pkgconfig/hsdaoh.pc" ]]; then
-          git clone --depth 1 --branch v0.0.7 https://github.com/libuvc/libuvc.git .deps/libuvc
+          bash scripts/ci-retry.sh git clone --depth 1 --branch v0.0.7 https://github.com/libuvc/libuvc.git .deps/libuvc
           sed -i 's/^if (MSVC OR MINGW)$/if (MSVC)/' .deps/libuvc/cmake/FindLibUSB.cmake
           cmake -S .deps/libuvc -B .deps/libuvc/build -G Ninja \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -1026,7 +1082,7 @@ jobs:
 
           rm -rf .deps/hsdaoh
           cp -R third_party/hsdaoh .deps/hsdaoh
-          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
+          bash scripts/ci-retry.sh git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
           cmake -S .deps/hsdaoh -B .deps/hsdaoh/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
@@ -1254,7 +1310,7 @@ jobs:
           if [[ ! -f "$DEPS_PREFIX/lib/pkgconfig/hsdaoh.pc" ]]; then
           rm -rf .deps/hsdaoh
           cp -R third_party/hsdaoh .deps/hsdaoh
-          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
+          bash scripts/ci-retry.sh git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git .deps/raylib
           cmake -S .deps/hsdaoh -B .deps/hsdaoh/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_FLAGS="-I${FLAC_PREFIX}/include -I${BREW_PREFIX}/include" \

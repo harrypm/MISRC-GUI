@@ -207,8 +207,14 @@ build_native() {
   # AppRun and the desktop entry are shared with CI (.github/workflows/build.yml):
   # real repo files, not inline heredocs. AppRun installs a launcher in
   # ~/.local/share/applications only; it never writes ~/Desktop.
+  # Inside the AppImage the desktop entry and its AppStream metadata carry
+  # the AppStream id io.github.harrypm.misrc_gui (appimagetool wants
+  # usr/share/metainfo/<desktop file name>.appdata.xml, appstreamcli a
+  # reverse-DNS id); the launcher AppRun installs keeps misrc_gui.desktop.
   install -m 0755 "$REPO_ROOT/assets/appimage/AppRun" "$appdir/AppRun"
-  install -m 0644 "$REPO_ROOT/assets/appimage/misrc_gui.desktop" "$appdir/misrc_gui.desktop"
+  install -m 0644 "$REPO_ROOT/assets/appimage/misrc_gui.desktop" "$appdir/io.github.harrypm.misrc_gui.desktop"
+  install -D -m 0644 "$REPO_ROOT/assets/appimage/io.github.harrypm.misrc_gui.appdata.xml" \
+    "$appdir/usr/share/metainfo/io.github.harrypm.misrc_gui.appdata.xml"
 
   # udev rules for the MS2130/MS2131 sticks: bundled here, installed
   # system-wide by AppRun on first GUI launch (one-time elevation) so libusb
@@ -225,8 +231,8 @@ build_native() {
 
   local linuxdeploy_bin="$TOOLS_DIR/linuxdeploy"
   local linuxdeploy_plugin="$TOOLS_DIR/linuxdeploy-plugin-appimage"
-  curl -fL "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${LINUXDEPLOY_ARCH}.AppImage" -o "$linuxdeploy_bin"
-  curl -fL "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-${LINUXDEPLOY_ARCH}.AppImage" -o "$linuxdeploy_plugin"
+  curl -fL --retry 5 --retry-delay 5 --retry-all-errors "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${LINUXDEPLOY_ARCH}.AppImage" -o "$linuxdeploy_bin"
+  curl -fL --retry 5 --retry-delay 5 --retry-all-errors "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-${LINUXDEPLOY_ARCH}.AppImage" -o "$linuxdeploy_plugin"
   chmod +x "$linuxdeploy_bin" "$linuxdeploy_plugin"
 
   (
@@ -234,7 +240,7 @@ build_native() {
     ARCH="$LINUXDEPLOY_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$linuxdeploy_bin" \
       --appdir "$appdir" \
       -e "$appdir/usr/bin/misrc_gui" \
-      -d "$appdir/misrc_gui.desktop" \
+      -d "$appdir/io.github.harrypm.misrc_gui.desktop" \
       -i "$appdir/misrc.png" \
       --output appimage
   )
@@ -309,6 +315,7 @@ run_container_internal() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get install -y \
+    appstream \
     ca-certificates \
     cmake \
     curl \

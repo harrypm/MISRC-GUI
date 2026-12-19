@@ -42,7 +42,8 @@ if [[ -f "$PREFIX/lib/pkgconfig/libavcodec.pc" ]] &&
 fi
 if [[ ! -f "$SRC/configure" ]]; then
   rm -rf "$SRC"
-  git clone --depth 1 --branch "$FFMPEG_TAG" https://github.com/FFmpeg/FFmpeg.git "$SRC"
+  bash "$ROOT/scripts/ci-retry.sh" git clone --depth 1 --branch "$FFMPEG_TAG" \
+    https://github.com/FFmpeg/FFmpeg.git "$SRC"
 fi
 BUILD="$ROOT/.deps/ffmpeg-minimal-build-$MODE-${MSYSTEM:-ndk}"
 rm -rf "$BUILD"
