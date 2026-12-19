@@ -148,9 +148,16 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
     required_snippets = [
         # fftw, libuvc and ffmpeg come from Homebrew on Apple Silicon only
         # (see the macOS Intel static-dependency check).
-        "for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus; do",
+        "for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus openh264; do",
         "if ! brew list --versions \"$formula\" >/dev/null 2>&1; then",
-        "brew install \"$formula\"",
+        "missing+=(\"$formula\")",
+        # One brew install for every missing formula: on Intel each brew
+        # install prints Homebrew's Tier 3 notice, which GitHub turns into a
+        # warning annotation (five on 2026-12-19 with one call per formula).
+        # The count test guards macOS bash 3.2, where an empty "${missing[@]}"
+        # fails under set -u.
+        "if (( ${#missing[@]} > 0 )); then",
+        "brew install \"${missing[@]}\" || relink_python_and_retry \"${missing[@]}\"",
         # meson from PyPI, not brew: brew's meson pulls python@3.15, which has
         # no Intel bottle (source build) and fails to link over python.org's
         # /usr/local/bin files on macos-15-intel.
@@ -162,6 +169,13 @@ def check_macos_brew_install_policy(workflow_path: Path) -> int:
             return fail(f"Workflow is missing macOS conditional brew install snippet: {snippet}")
     if "libuvc meson nasm" in workflow_text:
         return fail("macOS brew formula list must not install meson (use the PyPI venv)")
+    for line in workflow_text.splitlines():
+        code = line.strip()
+        if code.startswith("#") or not code.startswith("brew install "):
+            continue
+        if code not in ("brew install \"${missing[@]}\" || relink_python_and_retry \"${missing[@]}\"",
+                        "brew install \"${retry_formulas[@]}\""):
+            return fail(f"macOS installs Homebrew formulas outside the one combined brew install: {code}")
     return 0
 def check_macos_intel_ffmpeg_policy(repo_root: Path, workflow_path: Path) -> int:
     """Intel macOS builds FFmpeg (minimal), FFTW and libuvc itself, static,

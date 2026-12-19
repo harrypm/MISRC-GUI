@@ -1270,35 +1270,50 @@ jobs:
           fi
           # Fallback if another formula still pulls a brew python@3.x whose
           # link clashes with the image's python.org files: relink brew's
-          # python@3.x kegs over them and retry once.
+          # python@3.x kegs over them and retry once, with only the formulas
+          # still missing (brew warns about each one already installed).
           relink_python_and_retry() {
             for keg in $(brew list --formula | grep '^python@3\.'); do
               brew link --overwrite "$keg" || true
             done
-            brew install "$1"
+            retry_formulas=()
+            for formula in "$@"; do
+              brew list --versions "$formula" >/dev/null 2>&1 || retry_formulas+=("$formula")
+            done
+            if (( ${#retry_formulas[@]} > 0 )); then
+              brew install "${retry_formulas[@]}"
+            fi
           }
-          for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus; do
+          # Every missing formula goes into one brew install: on Intel each
+          # brew install prints Homebrew's "Tier 3 configuration" notice, and
+          # GitHub shows every one as a warning annotation (five on 2026-12-19,
+          # one per formula). openh264 has no Intel bottle, but it builds with
+          # make in under 20 s and its one build dependency, nasm, has one.
+          missing=()
+          for formula in cmake flac libusb nasm ninja pkgconf libsoxr opus openh264; do
             if ! brew list --versions "$formula" >/dev/null 2>&1; then
-              brew install "$formula" || relink_python_and_retry "$formula"
+              missing+=("$formula")
             fi
           done
-          if ! brew list --versions openh264 >/dev/null 2>&1; then
-            brew install openh264 || relink_python_and_retry openh264
-          fi
           # Apple Silicon only. Intel builds these itself, static: FFmpeg and
           # FFTW in the next steps, libuvc in the build step. Homebrew has no
           # Intel bottles for ffmpeg's dependency tree, fftw's libomp or libuvc,
           # and a formula built from source first upgrades every outdated build
           # dependency from source as well, cmake included: a cold Intel job
           # spent 73-94 min on ffmpeg and 25 min on fftw (libomp, and cmake
-          # 4.4.3 -> 4.5.1) in 2026-12. Do not add an Intel formula that lacks
-          # an Intel bottle here or in the loop above.
+          # 4.4.3 -> 4.5.1) in 2026-12. Do not add another Intel formula that
+          # lacks an Intel bottle, here or in the list above.
           if [[ "${{ matrix.arch }}" != x86_64 ]]; then
             for formula in fftw libuvc ffmpeg; do
               if ! brew list --versions "$formula" >/dev/null 2>&1; then
-                brew install "$formula" || relink_python_and_retry "$formula"
+                missing+=("$formula")
               fi
             done
+          fi
+          # The count test comes first: macOS /bin/bash is 3.2, where "${missing[@]}"
+          # of an empty array fails under set -u.
+          if (( ${#missing[@]} > 0 )); then
+            brew install "${missing[@]}" || relink_python_and_retry "${missing[@]}"
           fi
 
       - name: Cache minimal FFmpeg (Intel)
