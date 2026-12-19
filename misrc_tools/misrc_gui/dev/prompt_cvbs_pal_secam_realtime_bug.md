@@ -739,4 +739,52 @@ and 4.
     because `set -x` prints a variable assignment with its value. a3c7d91 writes the list to a file, and
     runs the header check with tracing off and its own error message. The new condition was tested against
     four compile commands.
-- Waiting for: a Forgejo run of a3c7d91 (the macOS Intel check), then the GitHub run.
+- Forgejo run #4 (id 475) on fbb1ad1, every job that ran passed:
+  - macOS Intel: 114 s, with the minimal FFmpeg from its cache. The log was 1 164 lines (136 KB), and the
+    header check printed one line: "the minimal build's at offset 701, ahead of Homebrew's include at 816".
+  - Windows x64: 5 min. Linux x86_64: 5.5 min. Android: 5 min. Linux arm64: 11 min.
+  - mbp-m1 was still asleep, so the run was cancelled at the end.
+- Follow-up, the next slow pieces of the GitHub Intel job (from the log of GitHub run 50378141802):
+  - `brew install fftw` came first: fftw's Intel bottle depends on libomp, which has none. Homebrew built
+    libomp from source (4.5 min). Before that it upgraded cmake 4.4.3 -> 4.5.1 from source as libomp's
+    build tool (20 min).
+  - Homebrew counts an installed but outdated build dependency as missing (`dependency.rb`: `installed?`
+    is true only for the latest version). `HOMEBREW_NO_INSTALL_UPGRADE` covers only the named formula.
+    So libuvc (no Intel bottle, builds with cmake) would have rebuilt cmake next. In that run it escaped
+    only because fftw had just done it.
+  - `brew install --ignore-dependencies` avoids the rebuild, but brew warns about it, and on GitHub brew's
+    warnings are annotations.
+  - 2c5043d: `scripts/build-fftw-static.sh` builds FFTW 3.3.11 for the Intel slice, single precision,
+    static. It is Homebrew's version and SIMD flags, with the tarball checked against the sha256 in
+    Homebrew's formula. The prefix is cached on the script's hash, and the link check refuses an FFTW
+    dylib. MISRC uses only the plain single-precision API.
+  - 764984e: libuvc v0.0.9 (Homebrew's tag), static, without JPEG (as Homebrew's), built into
+    `.deps/install` before hsdaoh:
+    - hsdaoh's dylib links it through pkg-config, so libuvc now sits inside `libhsdaoh.dylib`.
+    - The packaged Intel app is checked to carry no libuvc dylib.
+    - A deps cache without it rebuilds hsdaoh. The raylib checkout is cleared first, for the Forgejo Mac's
+      kept workspace.
+    - fftw, libuvc and ffmpeg come from Homebrew on Apple Silicon only, in one list.
+  - Guard tests for both, each run against a copy with the fix taken out. INSTALLATION.md and
+    TECHNICAL.md tell Intel Mac users about it.
+  - The configure step of the downloaded FFTW was not run on this machine: running downloaded code was
+    refused here. The flags are Homebrew's, and the Forgejo Mac builds it.
+- Forgejo run #5 (id 476) on 764984e: every job that ran passed.
+  - macOS Intel: 309 s. The static FFTW built in 146 s, and libuvc, the hsdaoh rebuild, the GUI and the
+    packaging took 126 s.
+  - FFTW: "Run-time dependency fftw3f found: YES 3.3.11", and `fftwf_execute` is in the binary.
+  - libuvc: hsdaoh found "libuvc, version 0.0.9". The packaged app carries no libuvc dylib.
+  - Linux arm64 11 min, Linux x86_64 5.5 min, Android 6.5 min, Windows x64 5 min.
+  - mbp-m1 was asleep, so there was no macOS arm64 or universal build there either. GitHub runs them.
+- New in the log, left as they are:
+  - hsdaoh's dylib and its three tools print `ld: warning: ignoring duplicate libraries: .../libuvc.a`.
+  - Cause: hsdaoh links libusb, then libuvc's pkg-config list, which carries libusb again (libuvc.pc
+    `Requires: libusb-1.0`). With a static item in that list, CMake repeats it. Checked by configuring
+    the vendored hsdaoh here against a stand-in libuvc.a: the link line is
+    `libusb libuvc.a libusb libuvc.a`.
+  - The linker drops the copy. The lines appear only when the deps cache is rebuilt, and they are not
+    annotations. Avoiding them would mean changing the vendored hsdaoh or libuvc's pkg-config file.
+- b1e8e7b drops `CMAKE_POLICY_VERSION_MINIMUM` from the libuvc build: v0.0.9 asks for CMake 3.13, and CMake
+  warned that the variable was unused. The same warning from the rtl-sdr build is older.
+- Pushed main to GitHub: 265212d up to this notes commit.
+- Waiting for: the GitHub run.

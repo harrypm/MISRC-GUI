@@ -617,6 +617,9 @@ Recent capture regressions showed that small callback-gating changes can silentl
     retries on every download and clone (bd3a9d8).
   - macOS Intel links a minimal static FFmpeg, where the job used to build Homebrew's for 73-94 min. The
     monitor client offers AV1 only where it can decode it (a48eedb).
+  - The Intel slice builds FFTW and libuvc itself as well, static (2c5043d, 764984e). Homebrew has no
+    Intel bottles for libomp (fftw's dependency) or libuvc. A source build first upgrades any outdated
+    build dependency from source, and cmake took 20 min.
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
