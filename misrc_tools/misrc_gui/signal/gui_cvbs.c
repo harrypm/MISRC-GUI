@@ -70,6 +70,15 @@ void gui_cvbs_profile_get(uint64_t *resample_us, uint64_t *process_us,
     if (lines) *lines = g_prof_lines;
 }
 
+// The time accounting above is the Video panel's: its OSD "ms" and the
+// headless harnesses' budget split. A decoder that feeds the network
+// monitor (gui_cvbs_set_monitor_frame_sink) runs on the monitor's own
+// decode thread and stays out of it, so the panel's figures are its own
+// and two threads never write the same counters.
+static inline bool cvbs_panel_accounting(const cvbs_decoder_t *decoder) {
+    return decoder->monitor_frame_sink == NULL;
+}
+
 #if CVBS_LIVE_DIAG
 // Ring of the last 2048 H-syncs: the reconstructed phase at the pulse start
 // (the origin offset) + the wrapped phase error (the period error), with the
@@ -6273,8 +6282,10 @@ static void complete_field_pll(cvbs_decoder_t *decoder) {
     if (!decoder) return;
 
     // Capture field decode timing and reset for next field
-    g_field_decode_avg_ms = g_field_decode_us / 1000.0;
-    g_field_decode_us = 0;
+    if (cvbs_panel_accounting(decoder)) {
+        g_field_decode_avg_ms = g_field_decode_us / 1000.0;
+        g_field_decode_us = 0;
+    }
 
     int line_count = decoder->pll.current_line;
 
@@ -8354,8 +8365,10 @@ void gui_cvbs_process_buffer(cvbs_decoder_t *decoder,
             {
                 uint64_t t_line = get_time_us();
                 decode_current_line(decoder);
-                g_prof_lines_us += get_time_us() - t_line;
-                g_prof_lines++;
+                if (cvbs_panel_accounting(decoder)) {
+                    g_prof_lines_us += get_time_us() - t_line;
+                    g_prof_lines++;
+                }
             }
 
             // Refresh line_buffer_count (decode_current_line resets it)
@@ -8424,7 +8437,7 @@ void gui_cvbs_process_buffer(cvbs_decoder_t *decoder,
     if (configured_receiver) cvbs_receiver_feed_scout(decoder, configured_receiver, buf, count, rate_hz);
 
     // Accumulate total decode time for this field
-    {
+    if (cvbs_panel_accounting(decoder)) {
         uint64_t spent = get_time_us() - start_time;
         g_field_decode_us += spent;
         g_prof_process_us += spent;
@@ -11199,6 +11212,86 @@ static struct {
     size_t n;
 } g_rs_cache;
 
+// CVBS at the panel's fixed rate (cvbs_panel_target_rate), the rate
+// TRUSTED. The Video panel's CVBS plugin and the network monitor
+// (gui_cvbs_process_converted) both decode through here. `panel` is true on
+// the panel's own feeds only: it turns on the per-frame resample cache and
+// the panel's time accounting, display-thread state that the monitor's
+// decode threads must not touch.
+static void cvbs_decode_at_panel_rate(cvbs_decoder_t *decoder, cvbs_resampler_t *rs,
+                                      const int16_t *samples, size_t count,
+                                      uint32_t sample_rate, bool panel) {
+    uint32_t in_rate = (sample_rate > 1000000u) ? sample_rate : 40000000u;
+    uint32_t out_rate = cvbs_panel_target_rate(decoder);
+    bool resampled = false;
+    if (in_rate != out_rate &&
+        cvbs_resampler_ensure(rs, in_rate, out_rate, 0.0)) {
+        // Output bound: the ratio-scaled count plus the resampler's
+        // delayed-output headroom (soxr's HQ filter buffers whole DFT blocks).
+        size_t need = (size_t)((double)count * (double)out_rate /
+                               (double)in_rate) + 8192u;
+        size_t out_count = 0;
+        const uint64_t t_rs = panel ? get_time_us() : 0;
+        bool rs_ok;
+        const int16_t *rs_data;
+        const uint64_t seq = panel ? g_cvbs_display_frame_seq : 0;
+        if (seq != 0 && g_rs_cache.seq == seq && g_rs_cache.src == samples &&
+            g_rs_cache.count == count && g_rs_cache.in_rate == in_rate &&
+            g_rs_cache.out_rate == out_rate && g_rs_cache.data) {
+            rs_data = g_rs_cache.data;
+            out_count = g_rs_cache.n;
+            rs_ok = true;
+            rs->stale = true;
+        } else {
+            if (rs->stale) {
+                cvbs_resampler_clear(rs);
+                rs->stale = false;
+            }
+            rs_ok = cvbs_resampler_grow(rs, need) &&
+                    cvbs_resampler_block(rs, samples, count, &out_count);
+            rs_data = rs->scratch;
+            if (rs_ok && seq != 0) {
+                g_rs_cache.seq = seq;
+                g_rs_cache.src = samples;
+                g_rs_cache.count = count;
+                g_rs_cache.in_rate = in_rate;
+                g_rs_cache.out_rate = out_rate;
+                g_rs_cache.data = rs_data;   // valid until the owner's next call (same thread)
+                g_rs_cache.n = out_count;
+            }
+        }
+        if (panel) {
+            const uint64_t rs_spent = get_time_us() - t_rs;
+            g_prof_resample_us += rs_spent;
+            // The OSD per-field "ms" is the WHOLE panel cost against the field
+            // budget (PAL 20 ms / NTSC 16.7 ms): the resampler is part of it.
+            g_field_decode_us += rs_spent;
+        }
+        if (rs_ok) {
+            // The resampler's OUTPUT rate is exact by construction: mark the
+            // declared rate TRUSTED so the decoder's rate self-calibration
+            // (the H-spacing median + the PLL refinement, both ~0.01-0.06%
+            // error) never overrides it - at this 4x-fsc decode rate that
+            // error would slip the carrier reference tens of degrees per
+            // line and scramble the hues (see cvbs_measure_hh_spacing).
+            decoder->rate_trusted = true;
+            gui_cvbs_process_buffer(decoder, rs_data, out_count, out_rate);
+            resampled = true;
+        }
+    }
+    if (!resampled) {
+        // Passthrough (already at the target) or resampler failure: the
+        // direct feed at the INPUT path's own rate claim (not exact by
+        // construction) - clear the trust flag so a stale one from an
+        // earlier resample cannot disable the self-calibration here. On
+        // failure the decoder's rate self-calibration recovers whatever
+        // rate the stream really is.
+        decoder->rate_trusted = false;
+        gui_cvbs_process_buffer(decoder, samples, count,
+                                in_rate == out_rate ? out_rate : sample_rate);
+    }
+}
+
 static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
                                       const int16_t *samples,
                                       size_t count, uint32_t sample_rate) {
@@ -11226,73 +11319,7 @@ static void video_cvbs_plugin_process(video_cvbs_plugin_t *plugin,
             if (!count) return;
         }
     }
-    uint32_t in_rate = (sample_rate > 1000000u) ? sample_rate : 40000000u;
-    uint32_t out_rate = cvbs_panel_target_rate(decoder);
-    bool resampled = false;
-    if (in_rate != out_rate &&
-        cvbs_resampler_ensure(&plugin->rs, in_rate, out_rate, 0.0)) {
-        // Output bound: the ratio-scaled count plus the resampler's
-        // delayed-output headroom (soxr's HQ filter buffers whole DFT blocks).
-        size_t need = (size_t)((double)count * (double)out_rate /
-                               (double)in_rate) + 8192u;
-        size_t out_count = 0;
-        uint64_t t_rs = get_time_us();
-        bool rs_ok;
-        const int16_t *rs_data;
-        const uint64_t seq = g_cvbs_display_frame_seq;
-        if (seq != 0 && g_rs_cache.seq == seq && g_rs_cache.src == samples &&
-            g_rs_cache.count == count && g_rs_cache.in_rate == in_rate &&
-            g_rs_cache.out_rate == out_rate && g_rs_cache.data) {
-            rs_data = g_rs_cache.data;
-            out_count = g_rs_cache.n;
-            rs_ok = true;
-            plugin->rs.stale = true;
-        } else {
-            if (plugin->rs.stale) {
-                cvbs_resampler_clear(&plugin->rs);
-                plugin->rs.stale = false;
-            }
-            rs_ok = cvbs_resampler_grow(&plugin->rs, need) &&
-                    cvbs_resampler_block(&plugin->rs, samples, count, &out_count);
-            rs_data = plugin->rs.scratch;
-            if (rs_ok && seq != 0) {
-                g_rs_cache.seq = seq;
-                g_rs_cache.src = samples;
-                g_rs_cache.count = count;
-                g_rs_cache.in_rate = in_rate;
-                g_rs_cache.out_rate = out_rate;
-                g_rs_cache.data = rs_data;   // valid until the owner's next call (same thread)
-                g_rs_cache.n = out_count;
-            }
-        }
-        uint64_t rs_spent = get_time_us() - t_rs;
-        g_prof_resample_us += rs_spent;
-        // The OSD per-field "ms" is the WHOLE panel cost against the field
-        // budget (PAL 20 ms / NTSC 16.7 ms): the resampler is part of it.
-        g_field_decode_us += rs_spent;
-        if (rs_ok) {
-            // The resampler's OUTPUT rate is exact by construction: mark the
-            // declared rate TRUSTED so the decoder's rate self-calibration
-            // (the H-spacing median + the PLL refinement, both ~0.01-0.06%
-            // error) never overrides it - at this 4x-fsc decode rate that
-            // error would slip the carrier reference tens of degrees per
-            // line and scramble the hues (see cvbs_measure_hh_spacing).
-            decoder->rate_trusted = true;
-            gui_cvbs_process_buffer(decoder, rs_data, out_count, out_rate);
-            resampled = true;
-        }
-    }
-    if (!resampled) {
-        // Passthrough (already at the target) or resampler failure: the
-        // direct feed at the INPUT path's own rate claim (not exact by
-        // construction) - clear the trust flag so a stale one from an
-        // earlier resample cannot disable the self-calibration here. On
-        // failure the decoder's rate self-calibration recovers whatever
-        // rate the stream really is.
-        decoder->rate_trusted = false;
-        gui_cvbs_process_buffer(decoder, samples, count,
-                                in_rate == out_rate ? out_rate : sample_rate);
-    }
+    cvbs_decode_at_panel_rate(decoder, &plugin->rs, samples, count, sample_rate, true);
     cvbs_trace_mode_watch(decoder, "process_exit_cvbs");
 }
 
@@ -11332,6 +11359,47 @@ static bool video_tape_wants_resample(uint32_t in_rate, uint32_t out_rate) {
     return in_rate > 1000000u && in_rate > out_rate + out_rate / 50u;
 }
 
+// Tape Decode at its tape family's rate (video_tape_target_rate) when the
+// capture is faster, the rate UNTRUSTED. The Video panel's Tape Decode
+// plugin and the network monitor (gui_cvbs_process_converted) both decode
+// through here; `panel` as in cvbs_decode_at_panel_rate.
+static void cvbs_decode_at_tape_rate(cvbs_decoder_t *decoder, cvbs_resampler_t *rs,
+                                     const int16_t *samples, size_t count,
+                                     uint32_t sample_rate, bool panel) {
+    const uint32_t out_rate = video_tape_target_rate(decoder);
+    // Never trusted, converted or not: a tape's line rate is the deck's,
+    // not the capture clock's, and the decoder's self-calibration follows
+    // it, exactly as it does on a capture made at this rate. Cleared here
+    // because the monitor switches ONE decoder between CVBS and Tape Decode,
+    // and the CVBS path leaves the flag set.
+    decoder->rate_trusted = false;
+    bool resampled = false;
+    if (video_tape_wants_resample(sample_rate, out_rate) &&
+        cvbs_resampler_ensure(rs, sample_rate, out_rate, VIDEO_TAPE_RATE_TOLERANCE)) {
+        // Output bound as in cvbs_decode_at_panel_rate.
+        const size_t need = (size_t)((double)count * (double)out_rate /
+                                     (double)sample_rate) + 8192u;
+        size_t out_count = 0;
+        const uint64_t t_rs = panel ? get_time_us() : 0;
+        const bool rs_ok = cvbs_resampler_grow(rs, need) &&
+                           cvbs_resampler_block(rs, samples, count, &out_count);
+        if (panel) {
+            const uint64_t rs_spent = get_time_us() - t_rs;
+            g_prof_resample_us += rs_spent;
+            g_field_decode_us += rs_spent;   // The OSD "ms" is the whole cost per field
+        }
+        if (rs_ok) {
+            gui_cvbs_process_buffer(decoder, rs->scratch, out_count, out_rate);
+            resampled = true;
+        }
+    }
+    if (!resampled) {
+        // At or below the family rate, an undeclared rate, or a resampler
+        // failure: the stream as it comes, at the rate it claims.
+        gui_cvbs_process_buffer(decoder, samples, count, sample_rate);
+    }
+}
+
 static void video_tape_plugin_process(video_tape_plugin_t *plugin,
                                       const int16_t *samples,
                                       size_t count, uint32_t sample_rate) {
@@ -11341,35 +11409,46 @@ static void video_tape_plugin_process(video_tape_plugin_t *plugin,
         video_tape_apply_runtime_args(plugin, "process_bootstrap");
     }
     cvbs_trace_mode_watch(decoder, "process_enter_tape_decode");
-    const uint32_t out_rate = video_tape_target_rate(decoder);
-    bool resampled = false;
-    if (video_tape_wants_resample(sample_rate, out_rate) &&
-        cvbs_resampler_ensure(&plugin->rs, sample_rate, out_rate, VIDEO_TAPE_RATE_TOLERANCE)) {
-        // Output bound as in video_cvbs_plugin_process.
-        const size_t need = (size_t)((double)count * (double)out_rate /
-                                     (double)sample_rate) + 8192u;
-        size_t out_count = 0;
-        const uint64_t t_rs = get_time_us();
-        const bool rs_ok = cvbs_resampler_grow(&plugin->rs, need) &&
-                           cvbs_resampler_block(&plugin->rs, samples, count, &out_count);
-        const uint64_t rs_spent = get_time_us() - t_rs;
-        g_prof_resample_us += rs_spent;
-        g_field_decode_us += rs_spent;   // The OSD "ms" is the whole cost per field
-        if (rs_ok) {
-            // The rate stays UNTRUSTED, unlike the CVBS plugin's: a tape's
-            // line rate is the deck's, not the capture clock's, and the
-            // decoder's self-calibration follows it, exactly as it does on a
-            // capture made at this rate.
-            gui_cvbs_process_buffer(decoder, plugin->rs.scratch, out_count, out_rate);
-            resampled = true;
-        }
-    }
-    if (!resampled) {
-        // At or below the family rate, an undeclared rate, or a resampler
-        // failure: the stream as it comes, at the rate it claims.
-        gui_cvbs_process_buffer(decoder, samples, count, sample_rate);
-    }
+    cvbs_decode_at_tape_rate(decoder, &plugin->rs, samples, count, sample_rate, true);
     cvbs_trace_mode_watch(decoder, "process_exit_tape_decode");
+}
+
+// The network monitor's decoders (net/gui_monitor_video_server.c) go
+// through the panel plugins' two conversion paths, picked by decoder mode,
+// so a monitored channel decodes at the rates the local panel does.
+struct gui_cvbs_converter {
+    cvbs_resampler_t rs;
+};
+
+gui_cvbs_converter_t *gui_cvbs_converter_create(void) {
+    return (gui_cvbs_converter_t *)calloc(1, sizeof(gui_cvbs_converter_t));
+}
+
+void gui_cvbs_converter_destroy(gui_cvbs_converter_t *converter) {
+    if (!converter) return;
+    cvbs_resampler_destroy(&converter->rs);
+    free(converter);
+}
+
+void gui_cvbs_converter_reset(gui_cvbs_converter_t *converter) {
+    if (!converter) return;
+    cvbs_resampler_clear(&converter->rs);
+    converter->rs.stale = false;
+}
+
+void gui_cvbs_process_converted(cvbs_decoder_t *decoder,
+                                gui_cvbs_converter_t *converter,
+                                const int16_t *buf, size_t count,
+                                uint32_t sample_rate) {
+    if (!decoder || !buf || count == 0) return;
+    if (!converter) {
+        decoder->rate_trusted = false;
+        gui_cvbs_process_buffer(decoder, buf, count, sample_rate);
+    } else if (decoder->decoder_mode == CVBS_DECODER_MODE_TAPE) {
+        cvbs_decode_at_tape_rate(decoder, &converter->rs, buf, count, sample_rate, false);
+    } else {
+        cvbs_decode_at_panel_rate(decoder, &converter->rs, buf, count, sample_rate, false);
+    }
 }
 
 static void cvbs_vtable_process(void *state, const int16_t *samples, size_t count, uint32_t sample_rate) {

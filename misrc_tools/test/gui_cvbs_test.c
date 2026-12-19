@@ -3701,6 +3701,134 @@ static void check_tape_decode_rate(void) {
     }
 }
 
+// The network monitor's decoders convert through gui_cvbs_process_converted,
+// the local panel's two rate paths picked by decoder mode. Fed the same
+// blocks, a monitor decoder gives the panel plugin's picture byte for byte,
+// at the panel's rate (CVBS 17.9 / 14.3 MSPS, trusted; Tape Decode 20 / 24
+// MSPS, self-calibrated), and stays out of the panel's time accounting.
+static void monitor_sink_count(void *context, const uint8_t *rgb, unsigned width,
+                               unsigned height, uint64_t timestamp_us) {
+    (void)rgb;
+    (void)width;
+    (void)height;
+    (void)timestamp_us;
+    ++*(int *)context;
+}
+
+typedef struct {
+    uint64_t profile[4];
+    double field_ms;
+} panel_accounting_t;
+
+static panel_accounting_t panel_accounting(void) {
+    panel_accounting_t a;
+    gui_cvbs_profile_get(&a.profile[0], &a.profile[1], &a.profile[2], &a.profile[3]);
+    a.field_ms = g_field_decode_avg_ms;
+    return a;
+}
+
+static void check_monitor_converter(void) {
+    enum { FIELDS = 12 };
+    static const struct {
+        int system;                  // 0 PAL, 1 NTSC
+        bool tape;
+        cvbs_tape_format_t family;
+        uint32_t decode_rate;
+        const char *name;
+    } cases[] = {
+        {0, false, CVBS_TAPE_FORMAT_VHS,  17900000u, "CVBS PAL"},
+        {1, false, CVBS_TAPE_FORMAT_VHS,  14300000u, "CVBS NTSC"},
+        {0, true,  CVBS_TAPE_FORMAT_VHS,  20000000u, "Tape Decode PAL VHS"},
+        {1, true,  CVBS_TAPE_FORMAT_SVHS, 24000000u, "Tape Decode NTSC S-VHS"},
+    };
+    const double rate = 40000000.0;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        size_t length = 0;
+        gen_cfg_t cfg = {cases[c].system == 0, rate, FIELDS, true, -1, &length};
+        int16_t *sig = gen_baseband(&cfg);
+        assert(sig && length > 0);
+        // [0] through the panel plugin, [1] through the converter as the
+        // monitor feeds it; both set up by the plugin's own init.
+        video_cvbs_plugin_t *cvbs[2] = {NULL, NULL};
+        video_tape_plugin_t *tape[2] = {NULL, NULL};
+        cvbs_decoder_t *dec[2];
+        for (int k = 0; k < 2; k++) {
+            if (cases[c].tape) {
+                tape[k] = calloc(1, sizeof(*tape[k]));
+                assert(tape[k] && video_tape_plugin_init(tape[k]));
+                dec[k] = &tape[k]->decoder;
+                dec[k]->overlay.selected_tape_format = cases[c].system;
+                dec[k]->tape_format = cases[c].family;
+                video_tape_apply_runtime_args(tape[k], "test");
+            } else {
+                cvbs[k] = calloc(1, sizeof(*cvbs[k]));
+                assert(cvbs[k] && video_cvbs_plugin_init(cvbs[k]));
+                dec[k] = &cvbs[k]->decoder;
+                gui_cvbs_set_format(dec[k], cases[c].system);
+            }
+            dec[k]->colour_mode = CVBS_COLOUR_AUTO;
+        }
+        int sunk = 0;
+        gui_cvbs_set_monitor_frame_sink(dec[1], monitor_sink_count, &sunk);
+        gui_cvbs_converter_t *converter = gui_cvbs_converter_create();
+        assert(converter);
+        for (size_t pos = 0; pos < length; ) {
+            size_t count = length - pos;
+            if (count > 65536u) count = 65536u;
+            if (cases[c].tape) video_tape_plugin_process(tape[0], sig + pos, count, (uint32_t)rate);
+            else video_cvbs_plugin_process(cvbs[0], sig + pos, count, (uint32_t)rate);
+            const panel_accounting_t before = panel_accounting();
+            gui_cvbs_process_converted(dec[1], converter, sig + pos, count, (uint32_t)rate);
+            const panel_accounting_t after = panel_accounting();
+            assert(memcmp(before.profile, after.profile, sizeof(before.profile)) == 0);
+            assert(before.field_ms == after.field_ms);
+            pos += count;
+        }
+        gui_cvbs_swap_buffers(dec[0]);
+        gui_cvbs_swap_buffers(dec[1]);
+        printf("Monitor %s: decoded at %.1f MSPS, rate %s, frames %d (panel %d), %d to the sink\n",
+               cases[c].name, dec[1]->sample_rate_hz / 1e6,
+               dec[1]->rate_trusted ? "trusted" : "self-calibrated",
+               dec[1]->state.frames_decoded, dec[0]->state.frames_decoded, sunk);
+        assert(dec[0]->sample_rate_hz == cases[c].decode_rate);
+        assert(dec[1]->sample_rate_hz == cases[c].decode_rate);
+        assert(dec[1]->rate_trusted == !cases[c].tape && dec[0]->rate_trusted == dec[1]->rate_trusted);
+        assert(dec[1]->pll.locked && dec[1]->state.frames_decoded >= FIELDS / 2);
+        assert(dec[1]->state.frames_decoded == dec[0]->state.frames_decoded && sunk > 0);
+        assert(dec[1]->frame_width == dec[0]->frame_width && dec[1]->frame_height == dec[0]->frame_height);
+        assert(dec[0]->display_front && dec[1]->display_front);
+        assert(memcmp(dec[0]->display_front, dec[1]->display_front,
+                      (size_t)dec[0]->frame_width * (size_t)dec[0]->frame_height * 3u) == 0);
+
+        if (!cases[c].tape && cases[c].system == 0) {
+            // The monitor switches its one decoder per channel between the
+            // modes (reset, then the new mode): Tape Decode must not keep
+            // the CVBS path's trusted rate.
+            assert(dec[1]->rate_trusted);
+            gui_cvbs_reset(dec[1]);
+            gui_cvbs_converter_reset(converter);
+            dec[1]->decoder_mode = CVBS_DECODER_MODE_TAPE;
+            dec[1]->tape_format = CVBS_TAPE_FORMAT_VHS;
+            for (size_t pos = 0; pos < length / 4; pos += 65536u) {
+                const size_t count = length / 4 - pos < 65536u ? length / 4 - pos : 65536u;
+                gui_cvbs_process_converted(dec[1], converter, sig + pos, count, (uint32_t)rate);
+            }
+            printf("Monitor CVBS PAL switched to Tape Decode: %.1f MSPS, rate %s\n",
+                   dec[1]->sample_rate_hz / 1e6, dec[1]->rate_trusted ? "trusted" : "self-calibrated");
+            assert(!dec[1]->rate_trusted && dec[1]->sample_rate_hz == 20000000u);
+        }
+
+        gui_cvbs_converter_destroy(converter);
+        for (int k = 0; k < 2; k++) {
+            if (tape[k]) video_tape_plugin_destroy(tape[k]);
+            if (cvbs[k]) video_cvbs_plugin_destroy(cvbs[k]);
+            free(tape[k]);
+            free(cvbs[k]);
+        }
+        free(sig);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--raw-h-replay")) {
         run_raw_h_replay(argv[2]);
@@ -3755,6 +3883,7 @@ int main(int argc, char **argv) {
     check_vector_paths_match();
     check_secam_carrier_table();
     check_tape_decode_rate();
+    check_monitor_converter();
     // Rate awareness: the SAME geometry decodes at 40 MSPS and 25 MSPS
     // (the legacy decoder only worked at exactly 40 MSPS).
     run_format(true, 40000000.0, true);

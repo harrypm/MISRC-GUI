@@ -643,6 +643,26 @@ void gui_cvbs_process_buffer(cvbs_decoder_t *decoder,
                               const int16_t *buf, size_t count,
                               uint32_t sample_rate);
 
+// The Video panel's rate conversion in front of gui_cvbs_process_buffer,
+// for a decoder fed outside the panel (the network monitor), so it decodes
+// at the rates the panel does. By decoder->decoder_mode:
+//   CVBS         at the panel's rate just above 4x fsc (14.3 MSPS NTSC,
+//                17.9 MSPS PAL / SECAM), the rate trusted;
+//   Tape Decode  at its tape family's rate (20 MSPS VHS / Betamax / Video8,
+//                24 MSPS S-VHS / Hi8 / U-matic) when the capture is faster,
+//                the rate self-calibrated.
+// One converter per decoder, used on that decoder's thread only. Reset it
+// wherever the decoder is reset (a gap, a mode or settings change), so the
+// filter does not carry samples across the cut.
+typedef struct gui_cvbs_converter gui_cvbs_converter_t;
+gui_cvbs_converter_t *gui_cvbs_converter_create(void);
+void gui_cvbs_converter_destroy(gui_cvbs_converter_t *converter);
+void gui_cvbs_converter_reset(gui_cvbs_converter_t *converter);
+void gui_cvbs_process_converted(cvbs_decoder_t *decoder,
+                                gui_cvbs_converter_t *converter,
+                                const int16_t *buf, size_t count,
+                                uint32_t sample_rate);
+
 // Cumulative throughput profile (microseconds since process start): the
 // panel resampler, the per-sample process_buffer pass, the per-line pixel
 // decode inside it, and the number of decoded lines. Headless harness
