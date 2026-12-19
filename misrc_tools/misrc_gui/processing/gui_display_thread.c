@@ -13,6 +13,7 @@
 #include "../../common/buffer_manager.h"
 #include "../../common/buffer.h"
 #include "../../common/threading.h"
+#include "../../common/misrc_debug.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,11 @@ extern atomic_int do_exit;
 #define DISPLAY_FRAME_SAMPLES 65536
 #define DISPLAY_FRAME_SIZE (DISPLAY_FRAME_SAMPLES * sizeof(int16_t) * 2)
 #define DISPLAY_CHANNEL_SIZE (DISPLAY_FRAME_SAMPLES * sizeof(int16_t))
+/* Backlog bound in frames (1.64 ms each at 40 MSPS): above TRIM queued
+ * frames (~0.42 s) the thread discards down to KEEP in one cut. Well above
+ * the CVBS shedding thresholds (gui_cvbs.c) and any device delivery burst. */
+#define DISPLAY_BACKLOG_TRIM 256u
+#define DISPLAY_BACKLOG_KEEP 32u
 
 /*
  * Independent mixed-rate playback display loop (player only).
@@ -51,6 +57,8 @@ static int display_thread_independent(display_thread_t *dt) {
             void *buf = bufmgr_read_begin(bufmgr, id, frame_bytes, 20);
             if (!buf) continue;
             const int16_t *samples = (const int16_t *)buf;
+            /* CVBS load shedding follows this channel's own FIFO. */
+            gui_cvbs_set_display_backlog((unsigned)(bufmgr_fill_level(bufmgr, id) / frame_bytes));
 
             uint32_t rate = atomic_load(&app->rf_source_rate_hz[ch]);
             if (!rate) rate = atomic_load(&app->sample_rate);
@@ -114,6 +122,29 @@ static int display_thread_func(void *ctx) {
             /* Timeout - no new data, loop and check for exit */
             continue;
         }
+
+        /* Bound the backlog. The CVBS decoders shed picture work first
+         * (gui_cvbs_set_display_backlog); if the panels still cannot keep
+         * up, discard the backlog here in ONE cut instead of letting the
+         * FIFO fill (1.7 s of latency) and then drop single blocks at the
+         * producer dozens of times a second - every lost block splices the
+         * decoders' sample stream, so one cut every few seconds replaces a
+         * picture that never stays locked. */
+        unsigned backlog = (unsigned)(bufmgr_fill_level(bufmgr, BUF_DISPLAY) / DISPLAY_FRAME_SIZE);
+        if (backlog > DISPLAY_BACKLOG_TRIM) {
+            unsigned cut = 0;
+            for (; backlog - cut > DISPLAY_BACKLOG_KEEP; ++cut) {
+                if (cut && !bufmgr_read_begin(bufmgr, BUF_DISPLAY, DISPLAY_FRAME_SIZE, 0)) break;
+                bufmgr_read_end(bufmgr, BUF_DISPLAY, DISPLAY_FRAME_SIZE);
+            }
+            gui_cvbs_note_display_cut((uint64_t)cut * DISPLAY_FRAME_SAMPLES);
+            uint64_t total = atomic_fetch_add(&dt->frames_dropped, cut) + cut;
+            if (misrc_debug_enabled())
+                fprintf(stderr, "[DISPLAY] backlog %u blocks: cut %u (%llu cut in total)\n",
+                        backlog, cut, (unsigned long long)total);
+            continue;
+        }
+        gui_cvbs_set_display_backlog(backlog);
 
         /* Split into channels */
         const int16_t *samples_a = (const int16_t *)buf;

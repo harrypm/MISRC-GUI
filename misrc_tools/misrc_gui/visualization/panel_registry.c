@@ -198,13 +198,26 @@ static void panel_prof_tick(gui_app_t *app) {
                         s_prof_names[t] ? s_prof_names[t] : "?", per,
                         (unsigned)(s_prof_calls[t] / (s_prof_frames ? s_prof_frames : 1)));
     }
+    // CVBS split per display frame (all CVBS feeds together): resampler,
+    // per-sample pass, and the per-line pixel decode inside that pass.
+    static uint64_t prev_rs, prev_proc, prev_lines_us;
+    uint64_t rs = 0, proc = 0, lines_us = 0;
+    gui_cvbs_profile_get(&rs, &proc, &lines_us, NULL);
+    const double fr = (double)(s_prof_frames ? s_prof_frames : 1);
+    if (proc != prev_proc || rs != prev_rs)
+        len += snprintf(line + len, sizeof(line) - (size_t)len,
+                        " [cvbs rs=%.0f pass=%.0f lines=%.0f us/frame]",
+                        (double)(rs - prev_rs) / fr, (double)(proc - prev_proc) / fr,
+                        (double)(lines_us - prev_lines_us) / fr);
+    prev_rs = rs; prev_proc = proc; prev_lines_us = lines_us;
     size_t cap = app->buffers.buffers[BUF_DISPLAY].buffer_size;
     size_t fill = cap ? bufmgr_fill_level(&app->buffers, BUF_DISPLAY) : 0;
     snprintf(line + len, sizeof(line) - (size_t)len,
-             " | per-frame %.0fus lockwait %.0fus | DISP %u%% drops %u",
+             " | per-frame %.0fus lockwait %.0fus | DISP %u%% drops %u shed L%d",
              sum, (double)s_prof_lock_us / (double)(s_prof_frames ? s_prof_frames : 1),
              cap ? (unsigned)(fill * 100 / cap) : 0u,
-             (unsigned)atomic_load(&app->buffers.stats[BUF_DISPLAY].write_drops));
+             (unsigned)atomic_load(&app->buffers.stats[BUF_DISPLAY].write_drops),
+             gui_cvbs_display_shed_level());
     fprintf(stderr, "%s\n", line);
     memset(s_prof_us, 0, sizeof(s_prof_us));
     memset(s_prof_calls, 0, sizeof(s_prof_calls));

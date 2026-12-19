@@ -141,6 +141,14 @@ void gui_rf_preview_worker_reset(gui_rf_preview_worker_t *worker);
  * copying. Worker drains old input/reset state, preserving the latest complete
  * frame for a frozen UI; resume reacquires from new input. */
 void gui_rf_preview_worker_set_paused(gui_rf_preview_worker_t *worker, bool paused);
+/* Any thread, nonblocking (the simulated sources' backpressure): signal time
+ * admitted to the input queue and not yet released by the worker, in us, and
+ * the input blocks lost so far (rejected, dropped or discarded while paused). */
+uint64_t gui_rf_preview_worker_queued_us(gui_rf_preview_worker_t *worker);
+uint64_t gui_rf_preview_worker_lost_blocks(gui_rf_preview_worker_t *worker);
+/* A lossless synthetic source is producing (call per batch): for the next
+ * 0.5 s queued input is not discarded for age (RF_QUEUE_MAX_US). */
+void gui_rf_preview_worker_note_lossless_source(void);
 /* Never waits for queue space or a decoder/render mutex. A rejected block is
  * reported as a gap at the next accepted block. Caller retains input ownership. */
 bool gui_rf_preview_worker_submit(gui_rf_preview_worker_t *worker,

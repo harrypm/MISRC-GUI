@@ -72,6 +72,7 @@ static void rescue_forward_signal(int sig)
 #include "../visualization/gui_oscilloscope.h"   // --wave
 #include "../input/gui_capture.h"
 #include "../input/gui_device_sim.h"   // --simulate-device
+#include "../input/gui_simulated.h"    // gui_simulated_bind_app
 #if defined(_WIN32) && defined(ENABLE_MWADC)
 #include "../input/gui_mwadc_bundle.h"  // mwadc_ffi.dll inside MISRC.exe
 #endif
@@ -2175,6 +2176,7 @@ int main(int argc, char **argv) {
     // --simulate-device feeder threads: after the fork above, which keeps
     // only the calling thread.
     gui_device_sim_start();
+    gui_simulated_bind_app(&app);   // the simulated devices' lossless pacing reads its pipeline
 
     // Initialize raylib window
     unsigned int window_flags = FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT;

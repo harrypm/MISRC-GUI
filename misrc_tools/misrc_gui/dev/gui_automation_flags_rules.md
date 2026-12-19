@@ -56,7 +56,7 @@ GUI autoload trigger flag.**
   Kind `cxadc-clockgen` (Linux): two cxadc cards plus simulated CXADC ADC ClockGen audio
   (cxadc modifiers apply); `--select-device "CXADC Clockgen"`. Stand-ins for every other Mode
   (Test Gen samples, no USB): `misrc` (= `hsdaoh`, `--select-device "MISRC (simulated)"`),
-  `misrc-clockgen` (Linux, `--select-device "MISRC Clockgen"`), `fx3` (`FX3ADC`), `ddd`
+  `misrc-clockgen` (Linux, `--select-device "[MISRC] Clockgen"`), `fx3` (`FX3ADC`), `ddd`
   (`Domesday`), `ddd-clockgen` (Linux, `--select-device "Clockgen (simulated)"`), `rtlsdr`
   (`RTL-SDR`). Logs `[SIM] stand-in capture: ...`. [2026-12-15]
 - Capture start: `--auto-capture`; record cycle: `--auto-record <seconds>`.

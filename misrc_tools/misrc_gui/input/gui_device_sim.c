@@ -11,15 +11,18 @@
  *  - list / open / arm / start / stop / restore with the real call order and rules (a live
  *    re-arm may change only the front end; re-locking takes ~1.5 s, opening ~0.3 s);
  *  - stream geometry, field layout and formats as mwadc reports them (Y16, RG10, RGB24);
- *  - frames paced in real time; a frame thread that falls behind skips frames and reports
- *    gap_frames, as the card does;
+ *  - frames paced in real time at most, and never lost: the frame thread waits while MISRC's
+ *    pipeline is behind (gui_sim_pacer_t, gui_simulated.h) and the time base slips instead;
+ *    only +drops loses frames (one about every 10 s, reported as gap_frames like the card);
  *  - each ADC sees two tones plus noise; the analog gain, input offset, centre and CP gain
  *    act on it with the formulas in gui_mwadc.h, so the level controls move the trace;
  *  - line-in: 1 kHz left / 440 Hz right, RF-locked positions, never ahead of the RF.
  */
 
 #include "gui_device_sim.h"
+#include "gui_simulated.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -129,21 +132,53 @@ static bool sim_standin_kind(const char *kind, char *mods, char *err, size_t err
 
 // Clockgen audio stream ------------------------------------------------------
 
+// Locked to the synthetic RF (gui_simulated_rf_clock), as a clockgen's audio shares the ADC
+// clock: frames come due as RF samples are produced, so the audio follows the RF when the
+// lossless pacing slows it, and a reader that falls behind gets the whole backlog later.
 struct gui_sim_audio {
     unsigned rate, channels, bytes;
-    uint64_t t0_ns, delivered;
+    uint32_t epoch, rf_rate;        // RF clock the positions below refer to
+    uint64_t rf_base, due_base;     // RF sample and audio frame of the lock point
+    uint64_t delivered;
     double ph_l, ph_r, ph_hs, fields;
 };
 static double s_audio_fields = 59.94;
+// The open stream's delivered position on the RF clock (gui_device_sim_audio_lag_ms).
+static atomic_bool s_audio_open;
+static atomic_bool s_audio_reading; // the reader has taken frames (a backend may open the card
+                                    // well before its read loop starts, e.g. after a sync-start)
+static atomic_uint_fast32_t s_audio_epoch;
+static atomic_uint_fast64_t s_audio_rf_pos;
 
 void gui_device_sim_audio_set_field_rate(double fields_per_s) {
     if (fields_per_s > 1.0) s_audio_fields = fields_per_s;
 }
 
-static uint64_t audio_now_ns(void) {
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+// Audio frames due by now: nothing before an RF clock runs; a new RF stream (epoch) locks
+// its sample 0 to the frames delivered so far.
+static uint64_t audio_due(gui_sim_audio_t *a) {
+    uint32_t rf_rate, epoch;
+    uint64_t rf;
+    gui_simulated_rf_clock(&rf_rate, &rf, &epoch);
+    if (!rf_rate) return a->delivered;
+    if (epoch != a->epoch) {
+        a->epoch = epoch;
+        a->rf_base = 0;
+        a->due_base = a->delivered;
+    }
+    a->rf_rate = rf_rate;
+    if (rf < a->rf_base) return a->delivered;
+    return a->due_base + (uint64_t)((double)(rf - a->rf_base) * a->rate / rf_rate);
+}
+
+unsigned gui_device_sim_audio_lag_ms(void) {
+    if (!atomic_load(&s_audio_open) || !atomic_load(&s_audio_reading)) return 0;
+    uint32_t rf_rate, epoch;
+    uint64_t rf;
+    gui_simulated_rf_clock(&rf_rate, &rf, &epoch);
+    if (!rf_rate || epoch != (uint32_t)atomic_load(&s_audio_epoch)) return 0;
+    const uint64_t pos = atomic_load(&s_audio_rf_pos);
+    return rf > pos ? (unsigned)((rf - pos) * 1000u / rf_rate) : 0;
 }
 
 gui_sim_audio_t *gui_device_sim_audio_open(gui_sim_clockgen_t kind, unsigned rate_hz,
@@ -157,14 +192,20 @@ gui_sim_audio_t *gui_device_sim_audio_open(gui_sim_clockgen_t kind, unsigned rat
     a->channels = channels;
     a->bytes = sample_bytes;
     a->fields = s_audio_fields;
-    a->t0_ns = audio_now_ns();
+    // Lock to the RF stream running now, if any: audio starts at its current sample.
+    uint32_t rf_rate;
+    gui_simulated_rf_clock(&rf_rate, &a->rf_base, &a->epoch);
+    a->rf_rate = rf_rate;
+    atomic_store(&s_audio_epoch, a->epoch);
+    atomic_store(&s_audio_rf_pos, a->rf_base);
+    atomic_store(&s_audio_reading, false);
+    atomic_store(&s_audio_open, true);
     return a;
 }
 
 long gui_device_sim_audio_read(gui_sim_audio_t *a, void *buf, unsigned long max_frames) {
     if (!a || !buf) return -1;
-    const uint64_t due = (uint64_t)((double)(audio_now_ns() - a->t0_ns) * 1e-9 * a->rate);
-    if (due > a->delivered + a->rate / 2) a->delivered = due - a->rate / 20; // a stalled reader loses the backlog
+    const uint64_t due = audio_due(a);
     if (due <= a->delivered) return 0;
     unsigned long n = (unsigned long)(due - a->delivered);
     if (n > max_frames) n = max_frames;
@@ -196,10 +237,17 @@ long gui_device_sim_audio_read(gui_sim_audio_t *a, void *buf, unsigned long max_
         }
     }
     a->delivered += n;
+    if (a->rf_rate) {
+        atomic_store(&s_audio_rf_pos, a->rf_base + (uint64_t)((double)(a->delivered - a->due_base) *
+                                                              a->rf_rate / a->rate));
+        atomic_store(&s_audio_epoch, a->epoch);
+        atomic_store(&s_audio_reading, true);
+    }
     return (long)n;
 }
 
 void gui_device_sim_audio_close(gui_sim_audio_t *a) {
+    if (a) atomic_store(&s_audio_open, false);
     free(a);
 }
 static void sim_cxadc_start(void);
@@ -675,9 +723,12 @@ static void *frame_thread(void *arg) {
         sim_log(MWADC_LOG_ERROR, "no memory for a frame");
         goto done;
     }
-    // The card fills a pool of frame buffers: it skips frames only once the reader is a whole pool
-    // behind (gap_frames), not when one callback runs late.
-    const uint64_t pool = d->pool ? d->pool : 6;
+    // Lossless: before each frame the thread waits while MISRC's pipeline is behind, and a
+    // frame that is late (throttled, or slow to build) slips the time base instead of being
+    // skipped. Only +drops loses frames.
+    gui_sim_pacer_t pacer;
+    gui_sim_pacer_init(&pacer, d->channel ? "magewell-ch2" : "magewell", (uint32_t)geo.sample_rate_hz,
+                       d->channel == 0);
     const uint64_t drop_every = d->card.drops ? (uint64_t)(10e9 / (double)frame_ns) + 1 : 0;
     uint64_t seq = 0;
     const uint64_t t0 = now_ns();
@@ -688,10 +739,13 @@ static void *frame_thread(void *arg) {
             const uint64_t left = deadline - t;
             sleep_ns(left > 20000000ull ? 20000000ull : left);
         }
+        while (!atomic_load(&d->stop_req) &&
+               !gui_sim_pacer_room(&pacer, gui_simulated_bound_app(), spf * sizeof(uint32_t))) {
+        }
         if (atomic_load(&d->stop_req)) break;
         uint32_t gap = 0;
         const uint64_t t = now_ns();
-        if (t > deadline + pool * frame_ns) gap = (uint32_t)((t - deadline) / frame_ns - pool + 1);
+        if (t > deadline + frame_ns) deadline = t; // behind: the time base slips
         if (drop_every && seq && (seq + gap) % drop_every == 0) gap++;
         if (gap) {
             atomic_fetch_add(&d->rf_timeline, spf * gap);
@@ -760,6 +814,7 @@ static void *frame_thread(void *arg) {
         };
         d->fn(d->user, &f);
         atomic_fetch_add(&d->rf_timeline, spf);
+        (void)gui_sim_pacer_advance(&pacer, spf); // the deadline paces; this counts and logs
         seq++;
         deadline += frame_ns;
     }
@@ -1083,8 +1138,14 @@ unsigned char TryAcquireSRWLockExclusive(void *lock) {
 //  - rate from crystal / tenxfsc / tenbit as the driver produces it;
 //  - tenbit: 16-bit little-endian words, else unsigned 8-bit;
 //  - level and sixdb scale the signal, center_offset shifts it, read live;
-//  - a reader that falls more than 250 ms behind loses the backlog, as the
-//    driver's ring buffer overwrites it.
+//  - lossless capture: while MISRC's pipeline is behind (gui_sim_pacer_t, gui_simulated.h)
+//    the cards' shared clock stops, so both streams slip together and the two-card
+//    alignment holds; nothing is dropped and nothing bursts afterwards;
+//  - a reader that stops reading a card altogether (the backend's rate probe and two-card
+//    sync-start read one card at a time) falls behind the free-running card and, past
+//    250 ms, loses whole 2 MiB releases as the driver's ring overwrites them: the probe and
+//    sync-start measure that live edge. Logged under MISRC_DEBUG; never seen during capture;
+//  - card 0 leads: its sample clock drives the simulated clockgen audio.
 
 #ifndef GUI_DEVICE_SIM_CXADC
 
@@ -1108,7 +1169,9 @@ static bool sim_cxadc_add(char *mods, char *err, size_t err_len) {
 #include <unistd.h>
 
 #include "gui_cxadc.h"
+#include "../core/gui_app.h"
 #include "../signal/gui_testgen.h"
+#include "../../common/misrc_debug.h"
 
 typedef struct {
     int idx;
@@ -1185,6 +1248,28 @@ static uint64_t cx_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+// The cards' shared clock: wall time minus the time MISRC's pipeline held the stream. The
+// hold is one interval for all cards (whichever writer sees the pipeline busy starts it,
+// whichever sees it free ends it), so the cards stay on one timeline.
+static atomic_uint_fast64_t s_cx_slip_ns, s_cx_busy_since_ns;
+
+static uint64_t cx_clock_ns(uint64_t now) {
+    const uint64_t since = atomic_load(&s_cx_busy_since_ns);
+    uint64_t v = now - atomic_load(&s_cx_slip_ns);
+    if (since && now > since) v -= now - since;
+    return v;
+}
+
+static void cx_clock_hold(bool busy, uint64_t now) {
+    if (busy) {
+        uint_fast64_t idle = 0;
+        atomic_compare_exchange_strong(&s_cx_busy_since_ns, &idle, now);
+        return;
+    }
+    const uint64_t since = atomic_exchange(&s_cx_busy_since_ns, 0);
+    if (since && now > since) atomic_fetch_add(&s_cx_slip_ns, now - since);
+}
+
 static void *cx_writer(void *arg) {
     const sim_cx_card_t *card = arg;
     char fifo[320];
@@ -1228,7 +1313,11 @@ static void *cx_writer(void *arg) {
         // release the stream the same way so the rate probe and the two-card
         // sync-start (gui_cxadc.c) find real boundary crossings.
         const uint64_t release = 2u * 1024u * 1024u;
-        const uint64_t t0 = cx_now_ns();
+        char name[16];
+        snprintf(name, sizeof(name), "cxadc%d", card->idx);
+        gui_sim_pacer_t pacer;
+        gui_sim_pacer_init(&pacer, name, rate, card->idx == 0);
+        const uint64_t t0 = cx_clock_ns(cx_now_ns());
         uint64_t sent = 0, next_param_ns = 0;
         double gain = 1.0;
         int offset = 0;
@@ -1242,12 +1331,22 @@ static void *cx_writer(void *arg) {
                 offset = cx_param(card->idx, "center_offset", 0);
                 next_param_ns = now + 200000000ull;
             }
-            uint64_t due = (uint64_t)((double)(now - t0) * 1e-9 * byte_rate);
+            // A hold ends when the pipeline has room again; with the clock stopped no
+            // data comes due, so the check cannot wait for the next write.
+            if (atomic_load(&s_cx_busy_since_ns))
+                cx_clock_hold(gui_simulated_downstream_busy(gui_simulated_bound_app(), 0) != NULL, now);
+            const uint64_t clock = cx_clock_ns(now);
+            uint64_t due = clock > t0 ? (uint64_t)((double)(clock - t0) * 1e-9 * byte_rate) : 0;
             due -= due % release;
             if (due > sent + (uint64_t)(byte_rate * 0.25) + release) {
-                // the ring overwrote the backlog: drop whole releases so the
-                // reader's position stays on the 2 MiB grid
-                sent += ((due - sent) / release - 1) * release;
+                // the reader stopped reading this card: the ring overwrote the
+                // backlog; drop whole releases so its position stays on the 2 MiB grid
+                const uint64_t lost = ((due - sent) / release - 1) * release;
+                sent += lost;
+                gui_app_t *app = gui_simulated_bound_app();
+                if (misrc_debug_enabled())
+                    fprintf(stderr, "[SIM] cxadc%d: reader away, driver ring overwrote %.1f MiB (%s)\n",
+                            card->idx, lost / 1048576.0, app && app->is_capturing ? "capturing" : "not capturing");
             }
             if (due <= sent) {
                 usleep(1000);
@@ -1260,6 +1359,9 @@ static void *cx_writer(void *arg) {
                 usleep(1000);
                 continue;
             }
+            const bool room = gui_sim_pacer_room(&pacer, gui_simulated_bound_app(), want / bps * sizeof(uint32_t));
+            cx_clock_hold(!room, now);
+            if (!room) continue;
             for (size_t i = 0; i < want; i += bps) {
                 double v = loop[pos] * gain;
                 if (++pos == loop_len) pos = 0;
@@ -1286,6 +1388,7 @@ static void *cx_writer(void *arg) {
             }
             if (off < want) break; // the backend closed the card
             sent += want;
+            (void)gui_sim_pacer_advance(&pacer, want / bps); // the release grid paces; this counts
         }
         close(fd);
     }

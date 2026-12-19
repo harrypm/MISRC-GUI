@@ -52,6 +52,11 @@
 #define DEMOD_FFT_N          8192    // I/Q spectrum points (two-sided; fine enough to zoom)
 #define DEMOD_ZOOM_MAX       32      // spectrum zoom 1x .. 32x
 #define DEMOD_SWEEP_N        4096    // sweep spectrum points across the swept range
+// "Not swept yet" sweep point. A finite value, not NAN: this file builds with
+// -ffast-math, where isnan() folds to false (every point read "swept" and
+// the first max/average kept the NAN). Real points are >= -200 dBFS.
+#define DEMOD_SWEEP_UNSET    (-1000.0f)
+#define DEMOD_SWEPT(db)      ((db) > -999.0f)
 #define DEMOD_WF_W           1024    // waterfall texture columns
 #define DEMOD_WF_H           256     // waterfall history rows
 #define DEMOD_FIR_TAPS       31      // channel filter (Hamming windowed sinc)
@@ -241,7 +246,7 @@ typedef struct {
     bool sweep_on;
     double sweep_lo, sweep_hi, sweep_centre;
     int sweep_step, sweep_steps, sweep_wait, sweep_avg_n;
-    float *sweep_db;                  // DEMOD_SWEEP_N, dBFS (NAN = not swept yet)
+    float *sweep_db;                  // DEMOD_SWEEP_N, dBFS (DEMOD_SWEEP_UNSET = not swept yet)
     float *sweep_acc;                 // DEMOD_FFT_N linear power of this step
     bool sweep_wf_clear, sweep_launch_done;
     // Band listening (harrypm 2026-11-27: "clean linear left/right scrubbing
@@ -340,14 +345,15 @@ static bool demod_active_device_is_sdr(const gui_app_t *app) {
 static struct { double tune_hz; int input; int region; int zone; int zoom; double sweep_lo, sweep_hi; bool from_flag; }
     s_radio_launch = { 0.0, 0, -1, -1, 1, 0.0, 0.0, false };
 static bool s_radio_region_applied;
-// Settings keys of --radio (-1 / NAN = not given).
+// Settings keys of --radio (-1 / false = not given). No NAN sentinels: the
+// GUI builds with -ffast-math, where isnan() folds to false.
 static struct {
     int mode, bw, out, agc, gain_auto, band;
     float sql_db, vol, gain_db;
     double freq_hz;
     uint32_t rate;
-    bool tune_given;
-} s_radio_set = { -1, -1, -1, -1, -1, -1, NAN, NAN, NAN, 0.0, 0, false };
+    bool tune_given, sql_given, vol_given;
+} s_radio_set = { -1, -1, -1, -1, -1, -1, 0.0f, 0.0f, 0.0f, 0.0, 0, false, false, false };
 
 // <number>[k|M] -> value (Hz). False on junk.
 static bool radio_parse_hz(const char *v, double *out) {
@@ -431,17 +437,19 @@ bool gui_demod_apply_launch_arg(const char *arg) {
             double v;
             if (!radio_parse_hz(kv + 3, &v) || v < 100.0 || v > 2.4e6) goto bad;
             s_radio_set.bw = (int)(v + 0.5);
-        } else if (strcmp(kv, "sql=off") == 0) s_radio_set.sql_db = 0.0f;
+        } else if (strcmp(kv, "sql=off") == 0) { s_radio_set.sql_db = 0.0f; s_radio_set.sql_given = true; }
         else if (strncmp(kv, "sql=", 4) == 0) {
             char *e = NULL;
             const double db = strtod(kv + 4, &e);
             if (!e || *e || db < -100.0 || db >= 0.0) goto bad;
             s_radio_set.sql_db = (float)db;
+            s_radio_set.sql_given = true;
         } else if (strncmp(kv, "vol=", 4) == 0) {
             char *e = NULL;
             const double v = strtod(kv + 4, &e);
             if (!e || *e || v < 0.0 || v > 2.0) goto bad;
             s_radio_set.vol = (float)v;
+            s_radio_set.vol_given = true;
         } else if (strcmp(kv, "out=12") == 0) s_radio_set.out = 0;
         else if (strcmp(kv, "out=34") == 0) s_radio_set.out = 1;
         else if (strncmp(kv, "freq=", 5) == 0) {
@@ -528,8 +536,8 @@ void gui_demod_apply_launch_settings(gui_app_t *app) {
     if (s_radio_set.mode >= 0) st->demod_mode = s_radio_set.mode;
     if (s_radio_set.bw >= 0) st->demod_bandwidth_hz = s_radio_set.bw;
     else if (s_radio_set.mode >= 0 || s_radio_set.band >= 0) st->demod_bandwidth_hz = 0;   // Auto
-    if (!isnan(s_radio_set.sql_db)) st->demod_squelch = s_radio_set.sql_db == 0.0f ? 0.0f : (s_radio_set.sql_db + 100.0f) / 100.0f;
-    if (!isnan(s_radio_set.vol)) st->demod_volume = s_radio_set.vol;
+    if (s_radio_set.sql_given) st->demod_squelch = s_radio_set.sql_db == 0.0f ? 0.0f : (s_radio_set.sql_db + 100.0f) / 100.0f;
+    if (s_radio_set.vol_given) st->demod_volume = s_radio_set.vol;
     if (s_radio_set.out >= 0) st->demod_output_pair = s_radio_set.out;
     if (s_radio_launch.region >= 0) { st->demod_region = s_radio_launch.region; s_radio_region_applied = true; }
     if (s_radio_set.gain_auto == 1) st->rtlsdr_gain_mode = 0;
@@ -889,6 +897,8 @@ static struct {
     atomic_uint_fast64_t w[2];         // samples written per channel (monotonic)
     atomic_uint_fast32_t rate_hz[2];
     atomic_uint_fast32_t gen;          // discontinuity: the worker resyncs
+    atomic_uint_fast64_t rpos;         // the worker's read position (UINT64_MAX = not reading)
+    atomic_uint_fast64_t dropped;      // samples the worker skipped (fell behind)
     atomic_int need;                   // bit0 CH A, bit1 CH B (0 = feed off)
     atomic_int panels;
     _Atomic(demod_state_t *) active;   // the panel that owns the audio
@@ -897,6 +907,16 @@ static struct {
     bool started;
     thrd_t thread;
 } s_feed;
+
+void gui_demod_feed_status(uint64_t *backlog_samples, uint64_t *dropped_samples) {
+    if (backlog_samples) {
+        const uint64_t r = atomic_load(&s_feed.rpos);
+        const uint64_t w0 = atomic_load(&s_feed.w[0]), w1 = atomic_load(&s_feed.w[1]);
+        const uint64_t w = w0 > w1 ? w0 : w1;
+        *backlog_samples = r != UINT64_MAX && atomic_load(&s_feed.active) && w > r ? w - r : 0;
+    }
+    if (dropped_samples) *dropped_samples = atomic_load(&s_feed.dropped);
+}
 
 static bool radio_feed_owns(const demod_state_t *s) {
     return atomic_load(&s_feed.active) == s;
@@ -979,7 +999,7 @@ static int radio_feed_worker(void *arg) {
     for (;;) {
         demod_state_t *s = atomic_load(&s_feed.active);
         gui_app_t *app = atomic_load(&s_feed.app);
-        if (!s || !app) { synced = false; thrd_sleep_ms(5); continue; }
+        if (!s || !app) { synced = false; atomic_store(&s_feed.rpos, UINT64_MAX); thrd_sleep_ms(5); continue; }
         atomic_store(&s_feed.busy, s);
         if (atomic_load(&s_feed.active) != s) { atomic_store(&s_feed.busy, NULL); continue; }
         // Not drawn any more (harrypm 2026-11-27: the radio kept running after
@@ -995,6 +1015,7 @@ static int radio_feed_worker(void *arg) {
                 fprintf(stderr, "[RADIO] panel not shown: feed, audio and band view released\n");
             }
             atomic_store(&s_feed.busy, NULL);
+            atomic_store(&s_feed.rpos, UINT64_MAX);
             synced = false;
             continue;
         }
@@ -1011,15 +1032,18 @@ static int radio_feed_worker(void *arg) {
         }
         uint64_t avail = w - r;
         if (avail > RADIO_RING - RADIO_CHUNK) {   // fell behind: drop, keep the newest
+            atomic_fetch_add(&s_feed.dropped, avail - RADIO_RING / 4);
             r = w - RADIO_RING / 4;
             avail = w - r;
         }
+        atomic_store(&s_feed.rpos, r);
         if (avail < 2048) { atomic_store(&s_feed.busy, NULL); thrd_sleep_ms(2); continue; }
         const size_t n = avail > RADIO_CHUNK ? RADIO_CHUNK : (size_t)avail;
         const int ch_i = input == 2 ? 1 : 0;
         radio_ring_copy(ch_i, r, buf_a, n);
         if (input == 0) radio_ring_copy(1, r, buf_b, n);
         r += n;
+        atomic_store(&s_feed.rpos, r);
         double fs = (double)atomic_load(&s_feed.rate_hz[ch_i]);
         if (fs <= 0.0) fs = demod_input_rate(app);
         if (!atomic_flag_test_and_set(&s->chain_lock)) {
@@ -1254,7 +1278,7 @@ static bool demod_sweep_start(demod_state_t *s, gui_app_t *app, double lo, doubl
     if (!s->sweep_db) s->sweep_db = malloc(sizeof(float) * DEMOD_SWEEP_N);
     if (!s->sweep_acc) s->sweep_acc = calloc(DEMOD_FFT_N, sizeof(float));
     if (!s->sweep_db || !s->sweep_acc || !demod_spectrum_alloc(s)) return false;
-    for (int i = 0; i < DEMOD_SWEEP_N; i++) s->sweep_db[i] = NAN;
+    for (int i = 0; i < DEMOD_SWEEP_N; i++) s->sweep_db[i] = DEMOD_SWEEP_UNSET;
     s->sweep_lo = lo;
     s->sweep_hi = hi;
     s->sweep_steps = (int)ceil((hi - lo) / (0.8 * s->view_fs));
@@ -1317,13 +1341,13 @@ static void demod_sweep_capture(demod_state_t *s, gui_app_t *app, const int16_t 
         const int idx = (int)((s->sweep_centre + f - s->sweep_lo) / span * DEMOD_SWEEP_N);
         if (idx < 0 || idx >= DEMOD_SWEEP_N) continue;
         const float db = 10.0f * log10f(s->sweep_acc[k] * norm + 1e-20f);
-        if (isnan(s->sweep_db[idx]) || db > s->sweep_db[idx]) s->sweep_db[idx] = db;
+        if (!DEMOD_SWEPT(s->sweep_db[idx]) || db > s->sweep_db[idx]) s->sweep_db[idx] = db;
     }
     if (++s->sweep_step >= s->sweep_steps) {   // a full sweep: floor + one waterfall row
         s->sweep_step = 0;
         float sample[DEMOD_SWEEP_N / 8];
         int ns = 0;
-        for (int i = 0; i < DEMOD_SWEEP_N; i += 8) if (!isnan(s->sweep_db[i])) sample[ns++] = s->sweep_db[i];
+        for (int i = 0; i < DEMOD_SWEEP_N; i += 8) if (DEMOD_SWEPT(s->sweep_db[i])) sample[ns++] = s->sweep_db[i];
         if (ns > 0) {
             qsort(sample, (size_t)ns, sizeof(float), demod_cmp_float);
             s->floor_db = s->spec_valid ? 0.8f * s->floor_db + 0.2f * sample[ns / 2] : sample[ns / 2];
@@ -1336,7 +1360,7 @@ static void demod_sweep_capture(demod_state_t *s, gui_app_t *app, const int16_t 
         for (int x = 0; x < DEMOD_WF_W; x++) {
             const int i0 = x * DEMOD_SWEEP_N / DEMOD_WF_W, i1 = (x + 1) * DEMOD_SWEEP_N / DEMOD_WF_W;
             float m = -200.0f;
-            for (int i = i0; i < i1; i++) if (!isnan(s->sweep_db[i]) && s->sweep_db[i] > m) m = s->sweep_db[i];
+            for (int i = i0; i < i1; i++) if (DEMOD_SWEPT(s->sweep_db[i]) && s->sweep_db[i] > m) m = s->sweep_db[i];
             float v = (m - lo) / DEMOD_SPEC_SPAN_DB;
             v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
             memcpy(row + (size_t)x * 4, s->lut[(int)(v * 255.0f + 0.5f)], 4);
@@ -1382,7 +1406,7 @@ static void demod_sweep_live(demod_state_t *s, const int16_t *a, const int16_t *
     }
     for (int i = ia; i <= ib; i++) {
         if (slice[i] <= -199.0f) continue;
-        s->sweep_db[i] = isnan(s->sweep_db[i]) ? slice[i] : 0.5f * s->sweep_db[i] + 0.5f * slice[i];
+        s->sweep_db[i] = !DEMOD_SWEPT(s->sweep_db[i]) ? slice[i] : 0.5f * s->sweep_db[i] + 0.5f * slice[i];
     }
     const double now = GetTime();
     if (now - s->sweep_row_t < 0.1 || !s->wf_pixels) return;
@@ -1394,7 +1418,7 @@ static void demod_sweep_live(demod_state_t *s, const int16_t *a, const int16_t *
     for (int x = 0; x < DEMOD_WF_W; x++) {
         const int i0 = x * DEMOD_SWEEP_N / DEMOD_WF_W, i1 = (x + 1) * DEMOD_SWEEP_N / DEMOD_WF_W;
         float m = -200.0f;
-        for (int i = i0; i < i1; i++) if (!isnan(s->sweep_db[i]) && s->sweep_db[i] > m) m = s->sweep_db[i];
+        for (int i = i0; i < i1; i++) if (DEMOD_SWEPT(s->sweep_db[i]) && s->sweep_db[i] > m) m = s->sweep_db[i];
         float v = (m - lo) / DEMOD_SPEC_SPAN_DB;
         v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
         memcpy(row + (size_t)x * 4, s->lut[(int)(v * 255.0f + 0.5f)], 4);
@@ -1548,9 +1572,9 @@ static void demod_render_spectrum(demod_state_t *s, Rectangle spec, Rectangle wf
             const int i0 = px * DEMOD_SWEEP_N / w;
             int i1 = (px + 1) * DEMOD_SWEEP_N / w;
             if (i1 <= i0) i1 = i0 + 1;
-            float m = NAN;
-            for (int i = i0; i < i1 && i < DEMOD_SWEEP_N; i++) if (!isnan(s->sweep_db[i]) && (isnan(m) || s->sweep_db[i] > m)) m = s->sweep_db[i];
-            if (isnan(m)) { have_prev = false; continue; }
+            float m = DEMOD_SWEEP_UNSET;
+            for (int i = i0; i < i1 && i < DEMOD_SWEEP_N; i++) if (DEMOD_SWEPT(s->sweep_db[i]) && s->sweep_db[i] > m) m = s->sweep_db[i];
+            if (!DEMOD_SWEPT(m)) { have_prev = false; continue; }
             float v = (m - lo) / DEMOD_SPEC_SPAN_DB;
             v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
             const Vector2 cur = { spec.x + (float)px, spec.y + spec.height - v * spec.height };

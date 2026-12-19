@@ -192,6 +192,49 @@ its normal height. Rows without a right pad (window under 900 px) show it in the
 slot (else the readout slot) while it is up. Verified by screenshot with a 2025 Hi8 capture
 (PROVISIONAL_TAIL_ENDPOINT); the narrow-window fallback was not checked on screen.
 
+### Lossless synthetic sources (2026-12-16)
+
+Prompt (harrypm): "there should be zero drops this is synthetic... do a cleanup pass of the
+simulator mode". Supersedes the wall-clock-only pacing above (the cxadc "reader more than
+250 ms behind loses the backlog", the Magewell frame thread skipping frames when late, the
+clockgen audio dropping a stalled reader's backlog, Test Gen's fixed 2 ms batch sleep).
+
+- One pacer for every synthetic producer (`gui_sim_pacer_t`, input/gui_simulated.h): the
+  Test Gen / stand-in generator thread, each cxadc FIFO writer, the Magewell frame thread.
+  The nominal rate against the wall clock is the upper bound; before each batch the producer
+  waits while any stage downstream of BUF_CAPTURE_RF is above its low-water mark
+  (`gui_simulated_downstream_busy`): capture + display queue (6 blocks; a batch may not take
+  it past 24, under CVBS shedding's 32), RF Preview input queue (40 ms of signal or slot age,
+  the worker rejects at 200 ms), Radio feed ring (1 Mi samples of 4 Mi), record FIFOs and the
+  spill while recording (64 MiB), BUF_CAPTURE_AUDIO (16 MiB) and the simulated clockgen
+  reader (250 ms). Behind the clock by more than 50 ms, the clock re-bases (no catch-up
+  burst). The stream may run slower than real time; nothing is dropped.
+- While a synthetic producer runs (`gui_rf_preview_worker_note_lossless_source`, per batch,
+  0.5 s hold) the RF Preview worker does not discard queued input for age: a stalled worker
+  then delays the stream instead of losing blocks (seen once under load as `preview lost`).
+- The generator writes the same batch until it fits (the "BUF_CAPTURE_RF full, frame
+  dropped" branch is gone). Test Gen runs at the stand-ins' 40 MSPS nominal rate (it was a
+  fixed 2 ms sleep, ~13 MSPS).
+- The clockgen audio is locked to the master producer's sample clock
+  (`gui_simulated_rf_clock`), as a clockgen shares the ADC clock; frames are due as RF is
+  produced. Its lag counts only once the reader has started (CXADC opens the card before the
+  two-card sync-start; counting it earlier held the RF and the sync-start never finished).
+- CXADC cards share one clock that stops while the pipeline holds the stream, so both
+  cards slip together and the two-card sync-start alignment holds. A card the reader stops
+  reading altogether (the backend's rate probe and sync-start read one card at a time) still
+  loses whole 2 MiB releases past 250 ms like the driver's ring: the probe measures that
+  live edge (letting card 1's time base slip instead made the capture-start probe read
+  27.000 MHz). Logged as `[SIM] cxadc<N>: reader away, driver ring overwrote ...`; not seen
+  in the runs below.
+- Magewell keeps `+drops` (one frame about every 10 s, gap_frames) and `+armfail` as they were.
+- `MISRC_DEBUG`: the master producer logs `[SIMPACE] <name> <rate> MSPS (avg, nominal)
+  throttled N% by <stage> | RF drops, DISP drops, display cuts, CVBS shed frames, RF Preview
+  lost blocks, Radio dropped samples, record drops, audio drops, Missed, Errors` every 2 s,
+  and `[SIMPACE] <name> held for N s by <stage>` while a stage stops draining.
+- CVBS shedding level 1 (gui_cvbs.c) now also needs the display FIFO to have gone 250 ms
+  without draining to 4 blocks: a Magewell 2048x2048 frame lands as 64 blocks at once every
+  105 ms and is not an overload. Level 2 (128 blocks) is unchanged.
+
 ## mwadc_ffi.dll in the Windows release (2026-12-14)
 
 Request (harrypm): "just pre-compile and cache and bundle the dll"; "MISRC-Cache repo

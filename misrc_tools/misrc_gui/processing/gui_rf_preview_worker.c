@@ -525,10 +525,22 @@ static uint64_t rf_now_us(const gui_rf_preview_worker_t *w) {
     return get_time_us();
 }
 
+/* Last time a lossless synthetic source produced input (gui_simulated.c). */
+static atomic_uint_fast64_t s_rf_lossless_source_us;
+#define RF_LOSSLESS_SOURCE_HOLD_US 500000u
+
+void gui_rf_preview_worker_note_lossless_source(void) {
+    atomic_store_explicit(&s_rf_lossless_source_us, get_time_us(), memory_order_relaxed);
+}
+
 /* The live input-age bound. A paused step's lead-in has no live edge to keep
- * up with: it is decoded in full however long that takes. */
+ * up with: it is decoded in full however long that takes. Nor has a
+ * synthetic source: it waits for this queue (gui_rf_preview_worker_queued_us)
+ * instead of running ahead, so a stalled worker delays it, never loses it. */
 static bool rf_slot_expired(const gui_rf_preview_worker_t *w, const rf_input_slot_t *slot) {
     if (slot->info.preview_only && slot->info.step_preview) return false;
+    const uint64_t lossless = atomic_load_explicit(&s_rf_lossless_source_us, memory_order_relaxed);
+    if (lossless && get_time_us() - lossless < RF_LOSSLESS_SOURCE_HOLD_US) return false;
     return rf_now_us(w) - slot->enqueue_us > RF_QUEUE_MAX_US;
 }
 
@@ -1811,6 +1823,30 @@ void gui_rf_preview_worker_reset(gui_rf_preview_worker_t *w) {
 #ifdef _WIN32
     SetEvent(w->input_event);
 #endif
+}
+
+uint64_t gui_rf_preview_worker_queued_us(gui_rf_preview_worker_t *w) {
+    if (!w) return 0;
+    const uint64_t write = atomic_load_explicit(&w->write_index, memory_order_acquire);
+    const uint64_t read = atomic_load_explicit(&w->read_index, memory_order_acquire);
+    if (write == read) return 0;
+    // duration_end_us of the newest slot is written before write_index is
+    // published; the freed mark trails it.
+    const uint64_t end = w->queue[(write - 1) % RF_QUEUE_SLOTS].duration_end_us;
+    const uint64_t freed = atomic_load_explicit(&w->freed_duration_us, memory_order_acquire);
+    uint64_t queued = end > freed ? end - freed : 0;
+    // The worker also discards a slot older than RF_QUEUE_MAX_US: a decoder
+    // slower than real time ages the queue faster than its signal length.
+    const uint64_t enqueued = w->queue[read % RF_QUEUE_SLOTS].enqueue_us;
+    const uint64_t now = rf_now_us(w);
+    if (now > enqueued && now - enqueued > queued) queued = now - enqueued;
+    return queued;
+}
+
+uint64_t gui_rf_preview_worker_lost_blocks(gui_rf_preview_worker_t *w) {
+    if (!w) return 0;
+    return atomic_load_explicit(&w->dropped, memory_order_relaxed) +
+           atomic_load_explicit(&w->pause_drops, memory_order_relaxed);
 }
 
 void gui_rf_preview_worker_set_paused(gui_rf_preview_worker_t *w, bool paused) {

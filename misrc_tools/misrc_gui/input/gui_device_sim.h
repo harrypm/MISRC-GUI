@@ -71,9 +71,11 @@ typedef enum {
 bool gui_device_sim_clockgen_present(gui_sim_clockgen_t kind);
 
 // A simulated clockgen capture stream: interleaved frames of `channels` samples of
-// `sample_bytes` (2 = s16le, 3 = s24_3le, 4 = s32le) at rate_hz, paced to the wall clock.
-// Channel 0 1 kHz, channel 1 440 Hz (-12 dBFS); a third channel is the head switch, a square
-// wave at the field rate. read returns the frames written (0 = none due yet, like -EAGAIN).
+// `sample_bytes` (2 = s16le, 3 = s24_3le, 4 = s32le) at rate_hz, locked to the synthetic RF
+// stream's sample clock (gui_simulated_rf_clock) as a clockgen shares the ADC clock; nothing
+// is due before an RF stream runs, and nothing is ever discarded. Channel 0 1 kHz, channel 1
+// 440 Hz (-12 dBFS); a third channel is the head switch, a square wave at the field rate.
+// read returns the frames written (0 = none due yet, like -EAGAIN).
 typedef struct gui_sim_audio gui_sim_audio_t;
 gui_sim_audio_t *gui_device_sim_audio_open(gui_sim_clockgen_t kind, unsigned rate_hz,
                                            unsigned channels, unsigned sample_bytes);
@@ -81,6 +83,9 @@ long gui_device_sim_audio_read(gui_sim_audio_t *a, void *buf, unsigned long max_
 void gui_device_sim_audio_close(gui_sim_audio_t *a);
 // Head-switch field rate for streams opened after this (default 59.94, NTSC).
 void gui_device_sim_audio_set_field_rate(double fields_per_s);
+// How far the open stream's reader trails the RF clock, in ms (0 without a stream): the
+// synthetic RF producers wait above 250 ms (gui_simulated_downstream_busy).
+unsigned gui_device_sim_audio_lag_ms(void);
 
 // True once any simulated device was added.
 bool gui_device_sim_any(void);

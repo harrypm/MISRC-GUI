@@ -41,6 +41,10 @@ void gui_demod_panel_register(void);
 
 // True if the Demod panel is usable (always; DSP is self-contained).
 bool gui_demod_available(void);
+// Any thread (the simulated sources' backpressure): input samples the Radio
+// worker has not read yet (0 without an active Radio panel), and the samples
+// it skipped because it fell behind.
+void gui_demod_feed_status(uint64_t *backlog_samples, uint64_t *dropped_samples);
 
 // --radio <key=value,...>: launch state of new Radio panels:
 // tune=<Hz> (signed offset of the tuning line from the I/Q centre; k / M
