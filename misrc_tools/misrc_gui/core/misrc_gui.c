@@ -427,6 +427,7 @@ static int gui_run_update_cli(gui_update_cli_mode_t mode, const char *manifest_s
     return install_ok ? 0 : 1;
 }
 
+#if !defined(__ANDROID__)   // only the desktop reconnect path asks
 static bool gui_status_is_permission_denied(const gui_app_t *app) {
     if (!app) return false;
     return strstr(app->status_message, "Permission denied") != NULL ||
@@ -434,6 +435,7 @@ static bool gui_status_is_permission_denied(const gui_app_t *app) {
            strstr(app->status_message, "device not granted") != NULL ||
            strstr(app->status_message, "USB open failed") != NULL;
 }
+#endif
 
 static bool gui_primary_modifier_down(void)
 {

@@ -12380,7 +12380,7 @@ void gui_handle_interactions(gui_app_t *app) {
             const bool settings_mwadc_b_off = settings_mwadc_mode && !gui_ui_mwadc_channel_b_on(app);
             settings_b_disabled = settings_b_disabled || settings_mwadc_b_off;
 #else
-            const bool settings_mwadc_mode = false;
+            // No settings_mwadc_mode here: every use is under ENABLE_MWADC.
             const bool settings_mwadc_b_off = false;
 #endif
             bool settings_b_controls_disabled = settings_b_disabled || !app->settings.capture_b;
