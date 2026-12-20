@@ -8320,8 +8320,11 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
             break;
         }
         SetClipboardText(cmd);
-        // The status bar shows the start of the message, so the samples go
-        // first (the whole command made them fall off the end).
+        // The status bar shows only the start of a normal message, so the
+        // samples go first (the whole command made them fall off the end).
+        // Not found carries "failed": the bar then shows it in full as an
+        // error (the status_is_error keywords in render_main_panels), else
+        // the hint was cut off.
         char what[96];
         if (m.has_in && m.has_out) {
             snprintf(what, sizeof(what), "IN %" PRIu64 " - OUT %" PRIu64 " samples", m.in, m.out);
@@ -8332,8 +8335,12 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
         } else {
             snprintf(what, sizeof(what), "No IN / OUT set (I / O at the playhead)");
         }
-        snprintf(msg, sizeof(msg), "%s: FLAC-Chop command copied (%s)%s", what, cn,
-                 found ? "" : " - FLAC-Chop not found: install it, or set flac_chop_path in the settings");
+        if (found) {
+            snprintf(msg, sizeof(msg), "%s: FLAC-Chop command copied (%s)", what, cn);
+        } else {
+            snprintf(msg, sizeof(msg), "%s: command copied (%s), but finding FLAC-Chop failed - "
+                     "install it, or set flac_chop_path in the settings", what, cn);
+        }
         fprintf(stderr, "[CUT] %s FLAC-Chop command: %s\n", cn, cmd);
         if (!found) {
             fprintf(stderr, "[CUT] FLAC-Chop not found in its install locations or on PATH; "
