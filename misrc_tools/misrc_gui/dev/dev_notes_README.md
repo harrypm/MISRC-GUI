@@ -634,7 +634,9 @@ Recent capture regressions showed that small callback-gating changes can silentl
     (Windows per user in `%LOCALAPPDATA%\Programs`, macOS `.app`, Linux .deb or an AppImage next to MISRC's,
     in `~/Applications` or `~/Downloads`).
   - The status bar leads with the IN / OUT samples (the whole command used to push them off the end), and
-    says when no marks are set or FLAC-Chop is not found.
+    says when no marks are set. When FLAC-Chop is not found it says "failed", so the bar shows that line
+    in full as an error.
+  - Checked live on the Forgejo Linux AppImage: the pasted line opened FLAC-Chop v1.2.2 with the marks.
   - Prompt log: `prompt_cut_markers_readme.md`, follow-up 2.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)

@@ -154,7 +154,8 @@ With IN / OUT set, the copied line itself was right. In the 2026-12-19 container
   - Otherwise POSIX quotes it `'..'`.
   - Windows uses the 8.3 path when the real one has a space or a non-ASCII letter, so cmd and PowerShell both run it without quotes. Where the volume keeps no short names it writes `& "<exe>"`, PowerShell's form (the Windows Terminal default; cmd cannot take a leading `&`).
   - A buffer that is too small now leaves an empty string, never a cut-off line.
-- Status bar: `IN <n> - OUT <n> samples: FLAC-Chop command copied (CH A)`; `IN <n> samples, no OUT`; `No IN / OUT set (I / O at the playhead)`; plus ` - FLAC-Chop not found: install it, or set flac_chop_path in the settings`. The whole command still goes to stderr as `[CUT]`.
+- Status bar: `IN <n> - OUT <n> samples: FLAC-Chop command copied (CH A)`, or `IN <n> samples, no OUT`, or `No IN / OUT set (I / O at the playhead)` at the start. The whole command still goes to stderr as `[CUT]`.
+  - Not found: `<samples>: command copied (CH A), but finding FLAC-Chop failed - install it, or set flac_chop_path in the settings`. "failed" is one of the status bar's error words (`status_is_error` in `render_main_panels`), so the bar shows the whole line, on two rows if needed. The first version put a plain hint at the end, and the live check below showed the bar cut it off.
 - The key has no field in the Settings panel. It is written empty on the first save, so it only has to be filled in.
   - The settings file is JSON with escapes (format 2), so a hand-typed Windows path needs `/` or `\\`: `C:\Tools\...` is refused as an unknown escape and `C:\new\...` is read with a newline. The wiki example uses `/`, which the Windows file calls accept (`GetFullPathNameW` turns it into `\`).
 - Docs: `--help` (`--markers`), `gui_automation_flags_rules.md`, and the wiki Home page's cut-marker bullets (with the settings-file table link).
@@ -166,8 +167,14 @@ With IN / OUT set, the copied line itself was right. In the 2026-12-19 container
   - The finder on POSIX, in a temp HOME / PATH / APPIMAGE: nothing installed; on PATH; not executable on PATH; configured; configured but missing; configured relative; AppImage next to MISRC's, the newest wins, a non-runnable or non-FLAC-Chop one is skipped, PATH comes first.
   - macOS: a configured `.app`, and `~/Applications/FLAC-Chop.app`. These use only POSIX calls, so they were also built on Linux with `-D__APPLE__` (gcc and clang, `-Wall -Wextra -Wformat=2 -Wshadow`) and passed. On a Mac with FLAC-Chop in `/Applications` the test expects that copy.
   - Windows: a relative stand-in for `%LOCALAPPDATA%`, nothing installed, and a configured path made absolute. Built with Fedora 44's mingw64-gcc in a throwaway container, with and without `-D_POSIX_C_SOURCE=200809L` (the CI flag): no warnings.
+- Running the Windows test under Wine (Fedora 44 `wine-core`) hung in Wine's own prefix setup three times: with no display, with Mono / Gecko turned off, and under Xvfb. So the Windows branch is checked by compiling only; Windows CI builds the test but does not run it.
 - Suite 78/78 in build-local; guard tests 58 (full) / 53 (static).
+- Live check, Forgejo AppImage `dev-2026-12-20-6342226` in the fc-shots container (Ubuntu 22.04, Xvfb), with FLAC-Chop v1.2.2's AppImage in the same folder:
+  - `--markers a:in=2000000,out=8000000,menu=open` on `tape_20msps.flac`, then Copy FLAC-Chop command. The clipboard held `/w/linux_FLAC-Chop_v1.2.2_x86.AppImage --gui '/w/tape_20msps.flac' --in 2000000 --out 8000000 --units samples`: found next to MISRC's AppImage through `$APPIMAGE`, which is set in extract-and-run mode too. The status bar read `IN 2000000 - OUT 8000000 samples: FLAC-Cho...`.
+  - The clipboard text, run by bash as pasted, opened FLAC-Chop with IN 00:00:00.100, OUT 00:00:00.400, start sample 2,000,000 and length 6,000,000.
+  - Clear IN / OUT, then copy: `... --gui '/w/tape_20msps.flac' --units samples`, and the status bar read `No IN / OUT set (I / O at the playhead): FLAC-Cho...`.
+  - FLAC-Chop hidden: the command said `flac-chop` and stderr logged the not-found line, but the status bar looked the same as when it was found. Hence the "failed" wording above.
 
 ### Not yet confirmed by harrypm
 
-- The copied command runs as pasted on Windows, macOS and Linux with FLAC-Chop installed the usual way.
+- The copied command runs as pasted on Windows and macOS with FLAC-Chop installed the usual way (Linux checked above).
