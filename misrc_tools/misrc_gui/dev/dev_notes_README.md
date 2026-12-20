@@ -627,6 +627,15 @@ Recent capture regressions showed that small callback-gating changes can silentl
     Clang's macOS warnings from the Clay border widths, a dead CXADC helper and the pop-out stubs are
     gone (f6667d5).
 - Prompt log with all numbers: `prompt_cvbs_pal_secam_realtime_bug.md`.
+- 2026-12-20, the cut-marker menu's *Copy FLAC-Chop command* (harrypm: "broken and does not provide samples
+  number"):
+  - The line started with a bare `flac-chop`, which only the Linux .deb puts on PATH, so it failed when pasted.
+    It now starts with FLAC-Chop's own path: settings `flac_chop_path`, then where the releases install it
+    (Windows per user in `%LOCALAPPDATA%\Programs`, macOS `.app`, Linux .deb or an AppImage next to MISRC's,
+    in `~/Applications` or `~/Downloads`).
+  - The status bar leads with the IN / OUT samples (the whole command used to push them off the end), and
+    says when no marks are set or FLAC-Chop is not found.
+  - Prompt log: `prompt_cut_markers_readme.md`, follow-up 2.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
 

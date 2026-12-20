@@ -119,3 +119,55 @@ The triangles are drawn counter-clockwise on screen.
 - Back step: no visible replay, and the 80 ms settle is enough.
 - Clip indicators stay clear on the Daimler file.
 - Saved panels restore in the real app.
+
+## Follow-up 2: the copied FLAC-Chop command (2026-12-20)
+
+### Input (harrypm)
+
+- "also the copy flac chop command is broken and does not provide samples number etc"
+
+### What was wrong
+
+With IN / OUT set, the copied line itself was right. In the 2026-12-19 container check of the b03e3ff AppImage, FLAC-Chop v1.2.2 opened `tape_20msps.flac` with IN 2,000,000 and OUT 8,000,000 from it. What failed around it:
+
+1. The line started with a bare `flac-chop`, and only the Linux .deb puts that on PATH (`/usr/bin/flac-chop`). FLAC-Chop's other releases (checked in its `assets/installer/flac-chop.iss`, CI and `scripts/build-deb.sh`):
+   - Windows: the installer is per user, in `%LOCALAPPDATA%\Programs\FLAC-Chop\flac-chop.exe`, with no PATH change;
+   - macOS: `FLAC-Chop.app/Contents/MacOS/FLAC-Chop`;
+   - Linux: an AppImage anywhere.
+
+   So the pasted line failed with "not recognized" / "command not found".
+2. The status bar showed `Copied: <the whole command>`. The sample numbers came after the capture's full path and fell off the end of the bar.
+3. With no marks set, the line had no `--in` / `--out`, and nothing said so.
+
+### Output
+
+- `gui_cut_flac_chop_locate()` (`input/gui_cut_markers.c`) finds the executable, in this order:
+  1. settings `flac_chop_path` (new key; on macOS the `.app` is enough; a relative path is made absolute, since the command runs in a terminal's folder);
+  2. Windows: `%LOCALAPPDATA%\Programs\FLAC-Chop\flac-chop.exe`, then `%ProgramFiles%\FLAC-Chop\flac-chop.exe`;
+  3. macOS: `/Applications/FLAC-Chop.app`, then `~/Applications/FLAC-Chop.app`;
+  4. `flac-chop` on PATH (only PATH: on Windows a NULL `SearchPathW` path would also take MISRC's own folder and the system folders, which a terminal does not search). The command then says just `flac-chop`;
+  5. Linux: the newest runnable `*FLAC-Chop*.AppImage` (case ignored) next to MISRC's own AppImage (`$APPIMAGE`), in `~/Applications` or in `~/Downloads`.
+
+  Not found: the command says `flac-chop` and the status bar says so.
+- `gui_cut_marks_flac_chop_command()` takes the executable:
+  - It is left bare when every shell runs it so: ASCII letters, digits and `/ . _ - + : ~`, no leading `~`. That set adds `\` on Windows; POSIX adds UTF-8 instead, and leaves out `\`, which escapes in sh.
+  - Otherwise POSIX quotes it `'..'`.
+  - Windows uses the 8.3 path when the real one has a space or a non-ASCII letter, so cmd and PowerShell both run it without quotes. Where the volume keeps no short names it writes `& "<exe>"`, PowerShell's form (the Windows Terminal default; cmd cannot take a leading `&`).
+  - A buffer that is too small now leaves an empty string, never a cut-off line.
+- Status bar: `IN <n> - OUT <n> samples: FLAC-Chop command copied (CH A)`; `IN <n> samples, no OUT`; `No IN / OUT set (I / O at the playhead)`; plus ` - FLAC-Chop not found: install it, or set flac_chop_path in the settings`. The whole command still goes to stderr as `[CUT]`.
+- The key has no field in the Settings panel. It is written empty on the first save, so it only has to be filled in.
+  - The settings file is JSON with escapes (format 2), so a hand-typed Windows path needs `/` or `\\`: `C:\Tools\...` is refused as an unknown escape and `C:\new\...` is read with a newline. The wiki example uses `/`, which the Windows file calls accept (`GetFullPathNameW` turns it into `\`).
+- Docs: `--help` (`--markers`), `gui_automation_flags_rules.md`, and the wiki Home page's cut-marker bullets (with the settings-file table link).
+
+### Tests
+
+- `gui_cut_markers` (`test/gui_cut_markers_test.c`):
+  - The command: the new signature; NULL / empty executable; executables that stay bare and ones that get quoted (both platforms, including a `'` in a POSIX path and `,` on Windows); OUT only; no marks; the exact buffer edge (line + NUL fits, every size below fails).
+  - The finder on POSIX, in a temp HOME / PATH / APPIMAGE: nothing installed; on PATH; not executable on PATH; configured; configured but missing; configured relative; AppImage next to MISRC's, the newest wins, a non-runnable or non-FLAC-Chop one is skipped, PATH comes first.
+  - macOS: a configured `.app`, and `~/Applications/FLAC-Chop.app`. These use only POSIX calls, so they were also built on Linux with `-D__APPLE__` (gcc and clang, `-Wall -Wextra -Wformat=2 -Wshadow`) and passed. On a Mac with FLAC-Chop in `/Applications` the test expects that copy.
+  - Windows: a relative stand-in for `%LOCALAPPDATA%`, nothing installed, and a configured path made absolute. Built with Fedora 44's mingw64-gcc in a throwaway container, with and without `-D_POSIX_C_SOURCE=200809L` (the CI flag): no warnings.
+- Suite 78/78 in build-local; guard tests 58 (full) / 53 (static).
+
+### Not yet confirmed by harrypm
+
+- The copied command runs as pasted on Windows, macOS and Linux with FLAC-Chop installed the usual way.
