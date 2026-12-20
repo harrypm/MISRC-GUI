@@ -151,6 +151,11 @@ GUI autoload trigger flag.**
   plays; out <= in, other keys or values print the accepted form and exit 1;
   logs `[AUTO] --markers`). Keys I / O set IN / OUT at the playhead. The
   copied command is also logged as `[CUT] ... FLAC-Chop command:`. [2026-11-19]
+  The command starts with FLAC-Chop's own path (`gui_cut_flac_chop_locate`:
+  settings `flac_chop_path`, then the release install places, then PATH), and
+  the status bar leads with the IN / OUT samples; when FLAC-Chop is not found
+  the command says `flac-chop` and stderr logs `[CUT] FLAC-Chop not found`.
+  [2026-12-20]
 - Saved per-channel panel setup (settings `panel_view_a/b`, `video_decoder_a/b`):
   restored at launch before `--panel-view`, which still overrides it; logs
   `[AUTO] saved panels: ...`. The Video decoder button has no own flag yet

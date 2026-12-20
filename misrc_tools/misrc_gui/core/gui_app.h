@@ -489,6 +489,9 @@ typedef struct {
                                              // position-synced feed in
                                              // gui_playback.c plays it via
                                              // Audio Mon)
+    char flac_chop_path[FILE_PATH_MAX];      // FLAC-Chop executable (or .app) for
+                                             // the copied cut command; empty =
+                                             // look in its install locations
 
     // Server/Client networking (cxadc_vhs_server-style peer mode).
     // net_mode: 0=Local (default, no networking), 1=Server (host/master),

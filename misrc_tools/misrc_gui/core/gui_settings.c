@@ -862,6 +862,7 @@ void gui_settings_save(const gui_settings_t *settings) {
     gui_settings_write_string(f, "playback_file_a", settings->playback_file_a, true);
     gui_settings_write_string(f, "playback_file_b", settings->playback_file_b, true);
     gui_settings_write_string(f, "playback_audio_file", settings->playback_audio_file, true);
+    gui_settings_write_string(f, "flac_chop_path", settings->flac_chop_path, true);
     gui_settings_write_string(f, "panel_view_a", settings->panel_view_a, true);
     gui_settings_write_string(f, "panel_view_b", settings->panel_view_b, true);
     gui_settings_write_string(f, "video_decoder_a", settings->video_decoder_a, true);
@@ -1611,6 +1612,9 @@ void gui_settings_load(gui_settings_t *settings) {
     }
     if ((value = find_value(content, "playback_audio_file")) != NULL) {
         gui_settings_load_string(settings->playback_audio_file, sizeof(settings->playback_audio_file), value);
+    }
+    if ((value = find_value(content, "flac_chop_path")) != NULL) {
+        gui_settings_load_string(settings->flac_chop_path, sizeof(settings->flac_chop_path), value);
     }
     if ((value = find_value(content, "panel_view_a")) != NULL) {
         gui_settings_load_string(settings->panel_view_a, sizeof(settings->panel_view_a), value);

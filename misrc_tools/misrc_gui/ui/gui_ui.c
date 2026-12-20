@@ -8309,15 +8309,36 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
         snprintf(msg, sizeof(msg), "%s cut marks cleared", cn);
         break;
     case GUI_CUT_ACTION_COPY_COMMAND: {
-        char cmd[1200];
-        if (!gui_cut_marks_flac_chop_command(&m, path, cmd, sizeof(cmd))) {
+        // The command carries FLAC-Chop's own path: its releases do not put
+        // it on PATH, so a bare flac-chop failed in a terminal.
+        static char exe[FILE_PATH_MAX + 64];
+        static char cmd[2 * FILE_PATH_MAX + 256];
+        const bool found = gui_cut_flac_chop_locate(app->settings.flac_chop_path, exe, sizeof(exe));
+        if (!gui_cut_marks_flac_chop_command(&m, exe, path, cmd, sizeof(cmd))) {
             snprintf(msg, sizeof(msg), "%s: FLAC-Chop command too long for the clipboard buffer", cn);
             ok = false;
             break;
         }
         SetClipboardText(cmd);
-        snprintf(msg, sizeof(msg), "Copied: %s", cmd);
+        // The status bar shows the start of the message, so the samples go
+        // first (the whole command made them fall off the end).
+        char what[96];
+        if (m.has_in && m.has_out) {
+            snprintf(what, sizeof(what), "IN %" PRIu64 " - OUT %" PRIu64 " samples", m.in, m.out);
+        } else if (m.has_in) {
+            snprintf(what, sizeof(what), "IN %" PRIu64 " samples, no OUT", m.in);
+        } else if (m.has_out) {
+            snprintf(what, sizeof(what), "OUT %" PRIu64 " samples, no IN", m.out);
+        } else {
+            snprintf(what, sizeof(what), "No IN / OUT set (I / O at the playhead)");
+        }
+        snprintf(msg, sizeof(msg), "%s: FLAC-Chop command copied (%s)%s", what, cn,
+                 found ? "" : " - FLAC-Chop not found: install it, or set flac_chop_path in the settings");
         fprintf(stderr, "[CUT] %s FLAC-Chop command: %s\n", cn, cmd);
+        if (!found) {
+            fprintf(stderr, "[CUT] FLAC-Chop not found in its install locations or on PATH; "
+                            "the command says flac-chop (settings key flac_chop_path)\n");
+        }
         break;
     }
     default:

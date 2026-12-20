@@ -40,11 +40,33 @@ void gui_cut_marks_clear(int ch);
 // shows. in / out of UINT64_MAX leave that mark unset.
 void gui_cut_marks_preset(int ch, uint64_t in, uint64_t out);
 
+// The FLAC-Chop executable for the copied command. FLAC-Chop's releases do
+// not put it on PATH (the Windows installer puts it in %LOCALAPPDATA%\Programs,
+// macOS has the .app, Linux an AppImage anywhere), so a bare "flac-chop"
+// fails in a terminal. In order:
+//   configured  the flac_chop_path setting: the executable, or on macOS the .app
+//               (a relative path is made absolute)
+//   Windows     %LOCALAPPDATA%\Programs\FLAC-Chop\flac-chop.exe, then
+//               %ProgramFiles%\FLAC-Chop\flac-chop.exe (an 8.3 path when the
+//               real one has a space or a non-ASCII letter, so cmd and
+//               PowerShell both run it without quotes)
+//   macOS       /Applications/FLAC-Chop.app, then ~/Applications/FLAC-Chop.app
+//   any         flac-chop(.exe) on PATH (the Linux .deb's /usr/bin/flac-chop):
+//               buf is then just "flac-chop"
+//   Linux       the newest executable *FLAC-Chop*.AppImage beside MISRC's own
+//               AppImage, in ~/Applications or in ~/Downloads
+// False when none is found; buf is then "flac-chop".
+bool gui_cut_flac_chop_locate(const char *configured, char *buf, size_t size);
+
 // FLAC-Chop launch line for path with the set marks:
-//   flac-chop --gui "<path>" [--in N] [--out N] --units samples
-// The path is quoted for the host shell (Windows "..", POSIX '..').
-// False when path is empty or buf is too small.
-bool gui_cut_marks_flac_chop_command(const gui_cut_marks_t *m, const char *path,
-                                     char *buf, size_t size);
+//   <exe> --gui "<path>" [--in N] [--out N] --units samples
+// exe NULL or empty means flac-chop. The file is always quoted: '..' on
+// POSIX, ".." on Windows. The executable is left bare when it has no space,
+// shell character (or on Windows non-ASCII letter), which cmd and PowerShell
+// both run; otherwise POSIX quotes it '..' and Windows writes PowerShell's
+// & "<exe>", the Windows Terminal default. False when path is empty or buf
+// is too small.
+bool gui_cut_marks_flac_chop_command(const gui_cut_marks_t *m, const char *exe,
+                                     const char *path, char *buf, size_t size);
 
 #endif // GUI_CUT_MARKERS_H
