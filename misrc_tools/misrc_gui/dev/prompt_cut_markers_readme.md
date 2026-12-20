@@ -174,6 +174,7 @@ With IN / OUT set, the copied line itself was right. In the 2026-12-19 container
   - The clipboard text, run by bash as pasted, opened FLAC-Chop with IN 00:00:00.100, OUT 00:00:00.400, start sample 2,000,000 and length 6,000,000.
   - Clear IN / OUT, then copy: `... --gui '/w/tape_20msps.flac' --units samples`, and the status bar read `No IN / OUT set (I / O at the playhead): FLAC-Cho...`.
   - FLAC-Chop hidden: the command said `flac-chop` and stderr logged the not-found line, but the status bar looked the same as when it was found. Hence the "failed" wording above.
+  - Re-checked on the AppImage from Forgejo run #11 (`dev-2026-12-20-ea4c3e8`). With FLAC-Chop hidden, the bar showed the whole line in red on its own row, readouts on a second row: `IN 2000000 - OUT 8000000 samples: command copied (CH A), but finding FLAC-Chop failed - install it, or set flac_chop_path in the settings`. With FLAC-Chop back, it showed the normal one-row `IN 2000000 - OUT 8000000 samples: FLAC-Cho...` again.
 
 ### Not yet confirmed by harrypm
 
