@@ -668,6 +668,22 @@ Recent capture regressions showed that small callback-gating changes can silentl
     and met `--debug` (found by the Windows runner in Forgejo run #15); it is now built with
     `MISRC_CAPTURE_EMBEDDED` and uses the command line the GUI gives it.
   - Guide: `docs/DEBUGGING.md`. Prompt log: `prompt_debug_mode_readme.md`.
+- 2026-12-21, Test Gen decoders and the CVBS time base (harrypm: "it should not start both channels CVBS in
+  test mode as we know RF A is CVBS and RF B is FM RF", "20us/div for cvbs in trigger mode"):
+  - On capture start from a Test Gen feed (Test Signal, simulated HSDAOH / MISRC clockgen), CH A's Video
+    panels get the CVBS decoder and CH B's get RF Preview with the Test Gen tape format
+    (`gui_video_testgen_rf()`, 302d7bf). `--video decoder=` still wins. The Fmt button moves CH B too.
+  - A waveform entering CVBS trigger mode opens at zoom 8, 20 us/div at 40 MSPS (2c8748a). Clearing the
+    generator's CVBS default (the simulated MISRC does on its first frame) puts the stock zoom back
+    (f3be71c): untriggered at 20 us/div the lines piled up. `--wave zoom=` wins at launch.
+  - Trap: `gui_waveform_overlay_test` compiles `gui_oscilloscope.c` in, so any new call from that file to
+    another module needs a stub in `test/gui_waveform_overlay_harness.c` (the first build of 302d7bf
+    failed to link there).
+  - harrypm: RF Preview on simulated tape RF "is a mess", "Not accurate". Not looked into; the wiki shows
+    simulated tape RF as waveform and FFT only.
+  - Forgejo run #19 (f3be71c): every build and test job passed. Release download link check failed once on
+    a runner DNS lookup (`release-assets.githubusercontent.com`), the same asset resolved earlier in the
+    job and from here. Windows arm64 has no runner there.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
 
