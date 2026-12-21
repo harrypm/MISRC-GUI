@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MISRC GUI simulator</title>
+<!-- Threads need cross-origin isolation; this adds it on hosts that cannot
+     send COOP/COEP headers (GitHub Pages). Must load before misrc_gui.js. -->
+<script src="coi-serviceworker.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #101014; color: #ccc;
+               font: 14px system-ui, sans-serif; overflow: hidden; }
+  #canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #status { position: fixed; inset: 0; display: flex; align-items: center;
+            justify-content: center; flex-direction: column; gap: 8px;
+            pointer-events: none; text-align: center; padding: 16px; }
+  #status.hidden { display: none; }
+  #status .err { color: #f88; max-width: 40em; }
+</style>
+</head>
+<body>
+<canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+<div id="status"><div id="status-text">Loading MISRC GUI simulator...</div></div>
+<script>
+  // Command-line arguments come from the page URL, e.g.
+  //   index.html?args=--auto-capture%20--gen-system%20pal
+  // The default starts Test Gen (the simulated device) capturing.
+  const params = new URLSearchParams(window.location.search);
+  const argText = params.has('args') ? params.get('args')
+                                     : '--select-device Simulated --auto-capture';
+  const statusBox = document.getElementById('status');
+  const statusText = document.getElementById('status-text');
+  function showError(text) {
+    statusBox.classList.remove('hidden');
+    statusText.innerHTML = '<div class="err"></div>';
+    statusText.firstChild.textContent = text;
+  }
+  if (!window.crossOriginIsolated) {
+    statusText.textContent = 'Waiting for cross-origin isolation (one reload)...';
+  }
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    arguments: argText.split(/\s+/).filter((s) => s.length > 0),
+    print: (text) => console.log(text),
+    printErr: (text) => console.warn(text),
+    setStatus: (text) => { if (text) statusText.textContent = text; },
+    onRuntimeInitialized: () => statusBox.classList.add('hidden'),
+    onAbort: (what) => showError('The simulator stopped: ' + what),
+  };
+  window.addEventListener('error', (e) => showError(String(e.message || e)));
+  if (window.crossOriginIsolated) {
+    const script = document.createElement('script');
+    script.src = 'misrc_gui.js';
+    document.body.appendChild(script);
+  } else if (!('serviceWorker' in navigator) || !window.isSecureContext) {
+    showError('This browser cannot run the simulator here: it needs threads ' +
+              '(SharedArrayBuffer), which need https or localhost and service workers.');
+  } else {
+    // coi-serviceworker reloads the page once; if that did not make it
+    // cross-origin isolated, say so instead of waiting for ever.
+    setTimeout(() => showError('The page is not cross-origin isolated, so threads ' +
+      '(SharedArrayBuffer) are unavailable. Reload once; if this stays, the ' +
+      'browser blocks the service worker (private mode?).'), 8000);
+  }
+</script>
+</body>
+</html>

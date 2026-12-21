@@ -23,6 +23,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__EMSCRIPTEN__)
+#include <stdlib.h>
+#include <unistd.h>
 #else
 #include "shm_anon.h"
 #include <unistd.h>
@@ -84,6 +87,17 @@ int rb_init(ringbuffer_t *rb, char *name, size_t size) {
 		return 6;
 	}
 	CloseHandle(h);
+#elif defined(__EMSCRIPTEN__)
+	/* WebAssembly has one linear memory and no mmap aliasing, so the second
+	 * half is a real copy: rb_mirror() keeps both halves equal for every
+	 * byte a writer commits. Readers still see `size` contiguous bytes at
+	 * any offset, at the cost of one extra memcpy per write. */
+	(void)name;
+	rb->buffer = calloc(2, size);
+	if (!rb->buffer) {
+		return 4;
+	}
+	rb->fd = -1;
 #else
 	// First, make sure the size is a multiple of the page size
 	long page_size = sysconf(_SC_PAGESIZE);
@@ -143,6 +157,20 @@ static size_t rb_advance(const ringbuffer_t *rb, size_t cursor, size_t size) {
 	return size >= to_wrap ? size - to_wrap : cursor + size;
 }
 
+#ifdef __EMSCRIPTEN__
+/* Copy the bytes just written at offset off (length size, which may run past
+ * buffer_size into the second half) to their other copy, so that
+ * buffer[i] == buffer[i + buffer_size] holds for every committed byte. */
+static void rb_mirror(ringbuffer_t *rb, size_t off, size_t size) {
+	size_t n = rb->buffer_size;
+	size_t low = size < n - off ? size : n - off;
+	memcpy(rb->buffer + off + n, rb->buffer + off, low);
+	if (size > low) {
+		memcpy(rb->buffer, rb->buffer + n, size - low);
+	}
+}
+#endif
+
 static bool rb_can_write(const ringbuffer_t *rb, size_t tail, size_t size) {
 	size_t head = atomic_load_explicit(&rb->head, memory_order_acquire);
 	size_t used = rb_distance(rb, head, tail);
@@ -159,6 +187,9 @@ int rb_put(ringbuffer_t *rb, void *data, size_t size) {
 	size_t tail = atomic_load_explicit(&rb->tail, memory_order_relaxed);
 	if (!rb_can_write(rb, tail, size)) return 1;
 	memcpy(rb->buffer + rb_offset(rb, tail), data, size);
+#ifdef __EMSCRIPTEN__
+	rb_mirror(rb, rb_offset(rb, tail), size);
+#endif
 	atomic_store_explicit(&rb->tail, rb_advance(rb, tail, size), memory_order_release);
 	return 0;
 }
@@ -172,6 +203,9 @@ void* rb_write_ptr(ringbuffer_t *rb, size_t size) {
 int rb_write_finished(ringbuffer_t *rb, size_t size) {
 	size_t tail = atomic_load_explicit(&rb->tail, memory_order_relaxed);
 	if (!rb_can_write(rb, tail, size)) return 1;
+#ifdef __EMSCRIPTEN__
+	rb_mirror(rb, rb_offset(rb, tail), size);
+#endif
 	atomic_store_explicit(&rb->tail, rb_advance(rb, tail, size), memory_order_release);
 	return 0;
 }
@@ -207,6 +241,9 @@ void rb_close(ringbuffer_t *rb) {
 #ifdef _WIN32
 	UnmapViewOfFile(rb->buffer);
 	UnmapViewOfFile(rb->_buffer2);
+#elif defined(__EMSCRIPTEN__)
+	free(rb->buffer);
+	rb->buffer = NULL;
 #else
 	munmap(rb->buffer, rb->buffer_size);
 	munmap(rb->buffer+rb->buffer_size, rb->buffer_size);

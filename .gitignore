@@ -1,6 +1,7 @@
 # Build output dirs
 /build/
 /build-android/
+/build-web/
 /build-gha/
 /build-local/
 /builddir/

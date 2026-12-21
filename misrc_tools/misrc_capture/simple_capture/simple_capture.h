@@ -20,12 +20,14 @@
 #define SIMPLE_CAPTURE_H
 #include <stdint.h>
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
 	/* Android has no V4L2/MediaFoundation/AVFoundation. The simple_capture
 	 * API is satisfied by simple_capture_android.c, a no-device stub (CXADC /
 	 * V4L2 capture is out of scope for the basic Android release, which is
 	 * simulated-device only). Check this BEFORE __linux__ because the NDK
-	 * clang defines both __ANDROID__ and __linux__. */
+	 * clang defines both __ANDROID__ and __linux__. The browser build
+	 * (Emscripten) has no capture devices either and uses the same stub. */
+	#include <stddef.h>
 	typedef uint32_t sc_codec_t;
 	#define SC_CODEC_GREY  0x59455659  /* 'GREY' FourCC-style placeholders */
 	#define SC_CODEC_RGB24 0x52474224
