@@ -232,6 +232,15 @@ Found on the way:
   - With FLAC-Chop v1.2.2's AppImage in `~/Downloads` the clipboard held `/tmp/h/Downloads/linux_FLAC-Chop_v1.2.2_x86.AppImage --gui '<video RF>' --in 17088931641 --units samples`. Run by bash as pasted, FLAC-Chop opened with Time and IN 00:07:07.223, start sample 17,088,931,641, OUT at the end of the file (00:08:35.614), length 3,535,640,775.
     - FLAC-Chop's own Navigate slider still drew the IN handle at the far left there. That is FLAC-Chop's display, not the command; not looked into.
 
+### On the runners
+
+Forgejo run #17 (commit 70e863a), 2026-12-21:
+
+- All 13 core jobs passed. Windows arm64 has no runner there, so the run was closed by hand afterwards.
+- `gui_cut_markers` passed on Windows x64 (0.13 s), macOS arm64 (0.15 s) and macOS x86_64 (0.22 s): its first run on any of the three. On Windows that covers the finder, the made-absolute configured path, the exact line `flac-chop --gui "C:/caps/my tape.flac" --in 20000000 --out 1340000000 --units samples`, and the path with spaces and `&`. So with marks set, the Windows build writes the positions too.
+- Linux x86_64: 78 passed, 2 skipped as before (`gui_polyline_ab`, `thread_rtkit`).
+- No `::warning` / `::error` line in any of the 13 logs. Compiler warning counts as in run #16 (Linux x86_64 225, arm64 112, Windows 40, macOS arm64 189, macOS x86_64 167, Android 49), none in the marker files.
+
 ### Not yet confirmed by harrypm
 
 - That copying with no marks set was the route behind the report. If the marks were set and the line still came without `--in` / `--out`, the steps and the platform are needed: no such route was found on Linux, and the Windows GUI cannot be run here.

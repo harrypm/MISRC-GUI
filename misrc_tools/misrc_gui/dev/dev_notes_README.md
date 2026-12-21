@@ -648,6 +648,8 @@ Recent capture regressions showed that small callback-gating changes can silentl
     in both Windows jobs and the macOS job.
   - Test traps for live checks: `xdotool key` is too short for raylib to see (hold the key 0.15 s), and
     an error status line takes a second row, which moves CH B's row by 12 px.
+  - Forgejo run #17 (70e863a): all 13 core jobs passed; `gui_cut_markers` passed on Windows x64 and both
+    Macs, its first run there.
   - Prompt log: `prompt_cut_markers_readme.md`, follow-up 3.
 - 2026-12-21, debug mode (harrypm: "make the debugging mode full scope add a small debugging guide"):
   - `--debug` turns on everything at once: the verbose logs (`MISRC_DEBUG`), the paused / step / audio
