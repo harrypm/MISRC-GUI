@@ -994,6 +994,10 @@ static void waveform_clear_generator_signal(waveform_panel_state_t *state) {
     state->trigger_enabled = false;
     state->trigger_mode = TRIGGER_MODE_RISING;
     state->trigger_level = 0;
+    // The CVBS default's 20 us/div goes with its trigger: untriggered at
+    // that zoom the lines pile up (the simulated MISRC hit this).
+    if (s_wave_launch_zoom <= 0.0f && state->zoom_scale == ZOOM_SCALE_CVBS)
+        state->zoom_scale = ZOOM_SCALE_DEFAULT;
     state->config_dirty = true;
     waveform_state_unlock(state);
 }
