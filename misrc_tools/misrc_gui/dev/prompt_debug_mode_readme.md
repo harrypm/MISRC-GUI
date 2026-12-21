@@ -7,6 +7,8 @@ On main, from 179456c. User guide: `docs/DEBUGGING.md`.
 - "do we have a --debug mode?"
 - "okay make the debugging mode full scope add a small debugging guide, then lets commit and push the new
   release, only use GH action runners for the release use local git for testing"
+- After the release, to "Shall I add the `--debug` and `--debug-log <file>` rows to README.md's options
+  table, and load wiki commit 3753fae into the Forgejo wiki?": "yes, commmit and push"
 
 ## What there was
 
@@ -60,8 +62,9 @@ Three things made a complete log hard to get:
   - `--help` lists `--debug`, `--debug-log <file>` and what `--debug-view` is.
 - `assets/appimage/AppRun`: both flags count as a GUI launch (desktop integration as for `--debug-view`).
 - `docs/DEBUGGING.md` (new) and its row in `docs/README.md`; `TECHNICAL.md`'s AppRun line names the new flags.
-- `README.md` is not touched (hands-off rule). Its options table still lists only `--debug-view`; the row
-  for `--debug` was proposed to harrypm.
+- `README.md`: left alone for the release (hands-off rule). On harrypm's yes after it, the GUI flags table
+  got two rows, `--debug` (with a link to the guide) and `--debug-log <file>`. Nothing else in the file was
+  changed; the `--debug-view` row keeps its text.
 
 ## Decisions (mine, not yet confirmed by harrypm)
 

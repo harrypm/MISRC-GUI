@@ -393,6 +393,8 @@ These flags open the GUI window (no capture args):
 | `--help` / `-h` | — | Print usage and exit |
 | `--version` | — | Print version and exit |
 | `--smoke-test` | — | Exit 0 if the binary loads OK (no window) |
+| `--debug` | — | Debug mode: every log and trace, plus a console on Windows ([guide](docs/DEBUGGING.md)) |
+| `--debug-log` | `<file>` | Debug mode, with the output written to `<file>` |
 | `--debug-view` | — | Verbose runtime logs |
 | `--config` | `<path>` | Load settings from `<path>` instead of the platform default |
 | `--auto-connect` | — | Auto-trigger server/client connection (requires `--config`) |
