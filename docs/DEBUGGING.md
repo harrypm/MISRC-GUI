@@ -1,8 +1,8 @@
 # Debugging MISRC GUI
 
 How to get a debug log from MISRC GUI on Windows, macOS and Linux, and what to
-send with a problem report. The Android app has no command line and no debug
-mode.
+send with a problem report. The Android and iOS apps have no command line and
+no debug mode.
 
 ## Debug mode
 

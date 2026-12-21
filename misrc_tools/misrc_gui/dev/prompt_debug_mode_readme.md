@@ -89,7 +89,8 @@ Three things made a complete log hard to get:
   the absolute path, and the log file itself: stdout and stderr lines in the order printed, a new run starts
   it empty, a continued run appends, the header lines, a folder that does not exist.
 - `test/debug_cli_test.py` (`debug_cli`): the built `misrc_gui` with `--version`. `--debug` before and after
-  another flag leaves stdout the version alone and puts the header first on stderr; `--debug-log` leaves
+  another flag leaves stdout the version alone and puts the header first on stderr; with both streams
+  sent to one file, as a shell does for `> log.txt 2>&1`, the header and the version are in it; `--debug-log` leaves
   both streams empty and the file complete; a relative name lands in the working folder; a restarted
   instance continues the file; capture options still reach the capture CLI, which never sees `--debug`;
   no file name exits 1; a file that cannot be opened does not stop the program.

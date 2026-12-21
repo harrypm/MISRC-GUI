@@ -6,6 +6,9 @@ Covers what the unit test (gui_debug_test.c) cannot see from the outside:
 - --debug is a GUI flag wherever it stands: it must not route the launch
   into the capture CLI, and --version still prints only the version on stdout;
 - the debug header is the first thing printed;
+- --debug with both streams redirected to one file (a shell's
+  "> log.txt 2>&1") writes there: on Windows the debug console must not
+  take the output away from a file or a pipe;
 - --debug-log sends stdout and stderr to the file, and nothing to the
   streams the program was started with;
 - a relative log name ends up under the working folder (POSIX);
@@ -91,6 +94,20 @@ def main():
                   f"{args}: the header shows the command line")
             check("unrecognized option" not in err and "invalid option" not in err,
                   f"{args}: --debug stays out of the capture CLI")
+
+        # --debug with both streams sent to one file, as a shell does for
+        # "> log.txt 2>&1" (the runs above used pipes).
+        shell_log = tmp / "shell.log"
+        env = dict(os.environ)
+        for name in ("MISRC_GUI_DEBUG", "MISRC_DEBUG", "MISRC_GUI_ELEVATED", "MISRC_GL_RESCUE_ACTIVE", "DISPLAY"):
+            env.pop(name, None)
+        env["HOME"] = str(tmp)
+        with open(shell_log, "wb") as sink:
+            res = subprocess.run([GUI, "--debug", "--version"], cwd=str(tmp), env=env, stdin=subprocess.DEVNULL,
+                                 stdout=sink, stderr=subprocess.STDOUT, timeout=60)
+        text = lines_of(shell_log.read_text(encoding="utf-8", errors="replace"))
+        check(res.returncode == 0 and bool(text) and text[0] == f"{HEADER}{version} debug log" and version in text,
+              f"--debug redirected to a file: the header and the version are in it ({text[:2]!r})")
 
         # --debug-log: everything in the file, nothing on the streams.
         log = tmp / "run.log"
