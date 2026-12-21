@@ -105,6 +105,10 @@ host_cpu_family = host_machine.cpu_family()
 
 host_system = host_machine.system()
 windows_static_deps = host_system == 'windows' or host_system == 'cygwin'
+# Browser build (Emscripten, web/emscripten-cross.ini): simulator only. No USB
+# devices, no CLI tools, no tests; the GUI is linked to misrc_gui.js + .wasm.
+# See web/README.md.
+is_web = host_system == 'emscripten'
 if host_system == 'windows'
   ldflags += ['-lshell32']
 endif
@@ -218,7 +222,11 @@ if host_system == 'windows' and fs.exists(meson.current_source_dir() / '..' / '.
   hsdaoh_vendored_prefix = meson.current_source_dir() / '..' / '.deps' / 'install-win'
 endif
 hsdaoh_vendored_pc = hsdaoh_vendored_prefix / 'lib' / 'pkgconfig' / 'hsdaoh.pc'
-if fs.exists(hsdaoh_vendored_pc)
+if is_web
+  # web/build-deps-web.sh installs a zero-device hsdaoh stub (no USB in a
+  # browser) into .deps/install-web.
+  hsdaoh_dep = dependency('hsdaoh')
+elif fs.exists(hsdaoh_vendored_pc)
   vendored_pc_dir = hsdaoh_vendored_prefix / 'lib' / 'pkgconfig'
   hs_cflags = run_command('pkg-config', '--cflags', 'hsdaoh',
                           env: {'PKG_CONFIG_PATH': vendored_pc_dir}, check: true).stdout().strip().split()
@@ -386,7 +394,7 @@ if host_system == 'windows' and not get_option('mwadc').disabled()
   else
     message('Building the Magewell raw-ADC backend; cargo not found, so mwadc_ffi.dll is not built')
   endif
-elif host_system != 'android' and not get_option('mwadc').disabled()
+elif host_system != 'android' and not is_web and not get_option('mwadc').disabled()
   # Linux / macOS desktop: no mwadc_ffi yet, so the backend is built for the
   # device simulator only (--simulate-device magewell, gui_device_sim.c), to
   # check the Magewell UX without a card. gui_mwadc.c is compiled unmodified
@@ -395,7 +403,7 @@ elif host_system != 'android' and not get_option('mwadc').disabled()
   mwadc_enabled = true
   message('Building the Magewell raw-ADC backend for --simulate-device only (no card support on this OS)')
 elif get_option('mwadc').enabled()
-  error('The Magewell raw-ADC backend (mwadc) is not available on Android')
+  error('The Magewell raw-ADC backend (mwadc) is not available on Android or the web build')
 endif
 
 # RTL-SDR support (optional, librtlsdr + libusb-1.0 on all platforms).
@@ -493,7 +501,8 @@ endif
 # The CLI tools (misrc_extract, misrc_capture) are not built for Android: an
 # APK has no terminal to run them, and they would only add cross-link risk.
 # The Android build target is the libmisrc_gui.so NativeActivity library below.
-if host_system != 'android'
+# The web build has no command line either.
+if host_system != 'android' and not is_web
   extract_exe = executable('misrc_extract',
                 sources_extract,
                 dependencies: [],
@@ -760,7 +769,7 @@ if raylib_dep.found()
   # Desktop builds must have real pop-out windows: a missing GLFW is a build
   # error (default popout_panels=enabled), never a silent fall back to the
   # Android full-screen panel. -Dpopout_panels=disabled opts out explicitly.
-  if host_system == 'android' or get_option('popout_panels').disabled()
+  if host_system == 'android' or is_web or get_option('popout_panels').disabled()
     message('Pop-out panels off: in-app panel full screen instead')
     gui_deps += [declare_dependency(compile_args: ['-DMISRC_POPOUT_DISABLED=1'])]
   elif not meson.get_compiler('c').links(popout_probe, dependencies: raylib_dep,
@@ -789,7 +798,12 @@ if raylib_dep.found()
   # OpenH264 is mandatory for the Monitor Client's video feature. Do not
   # silently produce an apparently successful GUI without H.264 support.
   openh264_dep = dependency('openh264', required: false, static: windows_static_deps or host_system == 'android')
-  if openh264_dep.found()
+  if is_web
+    # The browser build has no network Monitor (a page cannot open raw
+    # TCP/UDP sockets), so the H.264 Monitor video decoder is left out.
+    message('Web build: Monitor H.264 video left out (no network modes)')
+    openh264_define = '-DMISRC_HAVE_OPENH264=0'
+  elif openh264_dep.found()
     gui_deps += [openh264_dep]
     # GUI is C, while the static OpenH264 archive uses the C++ runtime.
     # Link the runtime AFTER OpenH264 to resolve RTTI/new/delete on MinGW
@@ -929,6 +943,28 @@ if raylib_dep.found()
     gui_ldflags += ['-Wl,-framework,AVFoundation', '-Wl,-framework,CoreMedia', '-Wl,-framework,Security']
     sources_gui += 'misrc_capture/simple_capture/simple_capture_avfoundation.m'
     sources_gui += 'misrc_gui/input/gui_cxadc_macos.c'
+  elif is_web
+    # raylib PLATFORM=Web (Emscripten GLFW, WebGL 2 = GLES 3.0). Threads are
+    # Web Workers sharing one SharedArrayBuffer memory, so the page must be
+    # cross-origin isolated (COOP/COEP headers, or web/coi-serviceworker.js
+    # on hosts such as GitHub Pages that cannot set headers).
+    # ASYNCIFY lets the desktop `while (!WindowShouldClose())` loop run
+    # unchanged: raylib's web WindowShouldClose() yields to the browser with
+    # emscripten_sleep(). IGNORE_INDIRECT keeps the instrumentation to the
+    # direct main -> WindowShouldClose path (decoders stay uninstrumented).
+    # -msimd128: wasm SIMD (every current browser; Safari since 16.4) so
+    # the -ftree-vectorize loops vectorize as they do with SSE/NEON.
+    gui_cflags += ['-DGRAPHICS_API_OPENGL_ES3', '-msimd128']
+    gui_ldflags += ['-sUSE_GLFW=3', '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2',
+                    '-sASYNCIFY=1', '-sASYNCIFY_IGNORE_INDIRECT=1', '-sASYNCIFY_STACK_SIZE=65536',
+                    '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=512MB', '-sMAXIMUM_MEMORY=4GB',
+                    '-sSTACK_SIZE=2MB', '-sDEFAULT_PTHREAD_STACK_SIZE=2MB',
+                    '-sPTHREAD_POOL_SIZE=24', '-sENVIRONMENT=web,worker',
+                    '-sEXIT_RUNTIME=0', '-sFORCE_FILESYSTEM=1',
+                    '-sEXPORTED_RUNTIME_METHODS=FS,callMain',
+                    '-sEXPORTED_FUNCTIONS=_main,_malloc,_free',
+                    '--profiling-funcs', '-lm']
+    sources_gui += 'misrc_capture/simple_capture/simple_capture_android.c'
   endif
 
   gui_includes = include_directories('misrc_gui/ui')
@@ -989,7 +1025,7 @@ if raylib_dep.found()
     dependencies: [raylib_dep.partial_dependency(compile_args: true, includes: true)],
     c_args: polyline_cflags, pic: true)
   gui_extra_link_with += [polyline_lib]
-  if host_system != 'android'
+  if host_system != 'android' and not is_web
     misrc_capture_cli_lib = static_library('misrc_capture_cli',
                 'misrc_capture/misrc_capture.c',
                 version_target,
@@ -1013,6 +1049,17 @@ if raylib_dep.found()
                 link_with: gui_extra_link_with,
                 c_args: gui_cflags,
                 install: true)
+  elif is_web
+    # misrc_gui.js + misrc_gui.wasm; web/index.html is the page around them.
+    misrc_gui_exe = executable('misrc_gui',
+                sources_gui,
+                dependencies: gui_deps,
+                include_directories: gui_includes,
+                link_args: gui_ldflags,
+                link_with: gui_extra_link_with,
+                c_args: gui_cflags,
+                name_suffix: 'js',
+                install: true)
   else
     # Captured into misrc_gui_exe so the update_cli test can depend on the
     # real built binary (it drives the headless update CLI end to end).
@@ -1027,6 +1074,10 @@ if raylib_dep.found()
                 install: true)
   endif
 
+  if is_web
+    message('Web build: GUI only (no tests, no CLI tools)')
+    subdir_done()
+  endif
   if host_system != 'android'
     font_test = executable('gui_font_test',
       ['test/gui_font_test.c', 'common/file_utils.c'],

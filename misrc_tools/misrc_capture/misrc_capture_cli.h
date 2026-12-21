@@ -13,7 +13,7 @@
  * these declarations are absent; the GUI main() guards its routing accordingly.
  */
 
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 
 /* Run the full misrc_capture CLI capture flow (getopt, device open, capture,
  * file writing, progress). Returns the CLI process exit code. */
@@ -22,6 +22,6 @@ int misrc_capture_main(int argc, char **argv);
 /* Print the full misrc_capture CLI usage/options to stderr (non-exiting). */
 void misrc_capture_print_usage(void);
 
-#endif /* !__ANDROID__ */
+#endif /* !__ANDROID__ && !__EMSCRIPTEN__ */
 
 #endif /* MISRC_CAPTURE_CLI_H */

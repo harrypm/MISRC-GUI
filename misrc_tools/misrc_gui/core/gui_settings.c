@@ -45,7 +45,14 @@
 // Stock threads = min(8, available cores) so an 8+-core system gets 8,
 // a smaller system gets its core count, and a detection failure falls
 // back to 0 (auto).
-#if !defined(__ANDROID__)
+#if defined(__EMSCRIPTEN__)
+// Browser build: no CLI lib; the browser reports navigator.hardwareConcurrency.
+#include <unistd.h>
+static uint32_t get_num_cores(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (uint32_t)n : 0;
+}
+#elif !defined(__ANDROID__)
 extern uint32_t get_num_cores(void);
 #endif
 

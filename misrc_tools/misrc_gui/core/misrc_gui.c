@@ -334,11 +334,11 @@ static void print_usage(const char *program_name) {
             MIRSC_TOOLS_VERSION,
             program_name ? program_name : "misrc_gui",
             program_name ? program_name : "misrc_gui");
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     /* Append the full misrc_capture CLI option list (single source of truth). */
     misrc_capture_print_usage();
 #else
-    fprintf(stdout, "(Headless CLI capture mode is not available in the Android build.)\n");
+    fprintf(stdout, "(Headless CLI capture mode is not available in the Android or browser build.)\n");
 #endif
 }
 // Headless update CLI (--check-update / --update-dry-run / --install-update):
@@ -2059,7 +2059,7 @@ int main(int argc, char **argv) {
         }
         has_capture_arg = true;
     }
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     // Headless CLI capture mode: run as the full misrc_capture CLI (no window).
     // misrc_capture_main handles --device-list/--devices, -a/-b/-r/-x, -f, -n/-t,
     // resample/audio opts, and prints full CLI usage on an incomplete combo.

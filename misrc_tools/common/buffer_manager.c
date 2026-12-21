@@ -171,6 +171,16 @@ static void bufmgr_build_budget_configs(buffer_config_t *configs, uint32_t budge
     if (record_each < 128 * BUFMGR_MB) record_each = 128 * BUFMGR_MB;
     size_t record_size = (record_each > (size_t)-1) ? (size_t)-1 : (size_t)record_each;
 
+#ifdef __EMSCRIPTEN__
+    /* Browser build: one 32-bit linear memory (4 GB at most) and every ring
+     * is held twice (the copy mirror in ringbuffer.c). The only sources there
+     * are the simulator and Player mode, which wait for the pipeline instead
+     * of dropping, so short rings are enough whatever the budget setting. */
+    rf = 64 * BUFMGR_MB;
+    audio = 8 * BUFMGR_MB;
+    display = 32 * BUFMGR_MB;
+    record_size = 16 * BUFMGR_MB;
+#endif
     configs[BUF_CAPTURE_RF] = (buffer_config_t){ .name = "capture_rf", .size = rf, .lazy_init = false };
     configs[BUF_CAPTURE_AUDIO] = (buffer_config_t){ .name = "capture_audio", .size = audio, .lazy_init = false };
     configs[BUF_RECORD_A] = (buffer_config_t){ .name = "record_a", .size = record_size, .lazy_init = true };

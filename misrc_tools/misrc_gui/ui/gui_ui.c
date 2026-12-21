@@ -732,6 +732,14 @@ static bool gui_ui_selected_device_is_playback(const gui_app_t *app)
 }
 
 
+// DEVICE_TYPE_DDD exists only with ENABLE_DDD (libusb); builds without libusb
+// (the browser build) have no DdD entries at all.
+#ifdef ENABLE_DDD
+#define GUI_UI_TYPE_IS_DDD(t) ((t) == DEVICE_TYPE_DDD)
+#else
+#define GUI_UI_TYPE_IS_DDD(t) ((void)(t), false)
+#endif
+
 #ifdef ENABLE_DDD
 // DdD is single-channel (channel A only); channel B has no signal source.
 static bool gui_ui_selected_device_is_ddd(const gui_app_t *app)
@@ -7024,7 +7032,7 @@ static void render_toolbar(gui_app_t *app, bool ddd_compact_labels) {
         app->selected_device >= 0 && app->selected_device < app->device_count
             ? &app->devices[app->selected_device] : NULL;
     gui_ui_format_device_label(selected_device,
-        selected_device && selected_device->type == DEVICE_TYPE_DDD ? ddd_compact_labels : toolbar_compact,
+        selected_device && GUI_UI_TYPE_IS_DDD(selected_device->type) ? ddd_compact_labels : toolbar_compact,
                                device_dropdown_buf, sizeof(device_dropdown_buf));
     bool cxadc_clockgen_mode = false;
     bool cxadc_mode = gui_ui_selected_device_is_cxadc(app, &cxadc_clockgen_mode);
@@ -10599,7 +10607,7 @@ void gui_render_layout(gui_app_t *app) {
                                                              overlay_max_width);
         }
         for (int i = 0; i < app->device_count; i++) {
-            bool ddd_option = app->devices[i].type == DEVICE_TYPE_DDD;
+            bool ddd_option = GUI_UI_TYPE_IS_DDD(app->devices[i].type);
             int option_max_width = overlay_max_width;
             if (ddd_option && !ddd_compact_labels) {
                 int left = device_dropdown_data.found

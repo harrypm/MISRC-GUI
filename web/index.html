@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MISRC GUI simulator</title>
+<!-- Threads need cross-origin isolation; this adds it on hosts that cannot
+     send COOP/COEP headers (GitHub Pages). Must load before misrc_gui.js. -->
+<script src="coi-serviceworker.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #101014; color: #ccc;
+               font: 14px system-ui, sans-serif; overflow: hidden; }
+  #canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #status { position: fixed; inset: 0; display: flex; align-items: center;
+            justify-content: center; flex-direction: column; gap: 8px;
+            pointer-events: none; text-align: center; padding: 16px; }
+  #status.hidden { display: none; }
+  #status .err { color: #f88; max-width: 40em; }
+  #open { position: fixed; left: 150px; bottom: 3px; padding: 1px 10px;
+          font: 12px system-ui, sans-serif; color: #ddd; background: #2c2c34;
+          border: 1px solid #555; border-radius: 4px; cursor: pointer; opacity: 0.85; }
+  #open:hover { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+<div id="status"><div id="status-text">Loading MISRC GUI simulator...</div></div>
+<!-- Player mode: the file stays in this tab (read into the page's memory). -->
+<button id="open" title="Play a MISRC FLAC capture (it stays on this computer)">Open FLAC...</button>
+<input id="open-input" type="file" accept=".flac,.wav,audio/*" multiple hidden>
+<script>
+  // Command-line arguments come from the page URL, e.g.
+  //   index.html?args=--auto-capture%20--gen-system%20pal
+  // The default starts Test Gen (the simulated device) capturing.
+  // ?file=<url> (same site, e.g. a small bundled sample) is fetched into the
+  // page's file system before start and opened in Player mode, like
+  // `misrc_gui <file>` on the desktop.
+  const params = new URLSearchParams(window.location.search);
+  const fileUrl = params.get('file');
+  const argText = params.has('args') ? params.get('args')
+                : (fileUrl ? '' : '--select-device Simulated --auto-capture');
+  const statusBox = document.getElementById('status');
+  const statusText = document.getElementById('status-text');
+  function showError(text) {
+    statusBox.classList.remove('hidden');
+    statusText.innerHTML = '<div class="err"></div>';
+    statusText.firstChild.textContent = text;
+  }
+  if (!window.crossOriginIsolated) {
+    statusText.textContent = 'Waiting for cross-origin isolation (one reload)...';
+  }
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    arguments: argText.split(/\s+/).filter((s) => s.length > 0),
+    print: (text) => console.log(text),
+    printErr: (text) => console.warn(text),
+    setStatus: (text) => { if (text) statusText.textContent = text; },
+    onRuntimeInitialized: () => statusBox.classList.add('hidden'),
+    onAbort: (what) => showError('The simulator stopped: ' + what),
+    preRun: [() => {
+      if (!fileUrl) return;
+      const name = '/home/web_user/' + decodeURIComponent(fileUrl.split('/').pop().split('?')[0]);
+      Module.addRunDependency('file');
+      statusText.textContent = 'Loading ' + name.split('/').pop() + '...';
+      fetch(fileUrl).then((r) => {
+        if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+        return r.arrayBuffer();
+      }).then((data) => {
+        FS.writeFile(name, new Uint8Array(data));
+        Module.arguments.push(name);
+      }, (e) => showError('Could not load ' + fileUrl + ': ' + e.message))
+        .finally(() => Module.removeRunDependency('file'));
+    }],
+  };
+
+  // "Open FLAC...": hand the picked files to the GUI's own drag-and-drop
+  // handler (Emscripten's GLFW copies them into the file system and raylib
+  // reports them as dropped), dropped on the CH1 row. The handler picks the
+  // channel by the drop point; drag a file onto the CH2 row for CH2.
+  document.getElementById('open').addEventListener('click', () =>
+    document.getElementById('open-input').click());
+  document.getElementById('open-input').addEventListener('change', (e) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    const canvas = document.getElementById('canvas');
+    const r = canvas.getBoundingClientRect();
+    // A DataTransfer made by script has no file system entries, so let the
+    // GLFW drop code take its plain file-list path for this one event.
+    const proto = DataTransferItem.prototype;
+    const saved = Object.getOwnPropertyDescriptor(proto, 'webkitGetAsEntry');
+    if (saved) Object.defineProperty(proto, 'webkitGetAsEntry', { value: undefined, configurable: true });
+    const at = { bubbles: true, clientX: r.left + r.width * 0.4, clientY: r.top + r.height * 0.3 };
+    // The GUI takes the drop point from the pointer position, so move it there.
+    canvas.dispatchEvent(new MouseEvent('mousemove', at));
+    try {
+      canvas.dispatchEvent(new DragEvent('drop', { ...at, cancelable: true, dataTransfer: dt }));
+    } finally {
+      if (saved) Object.defineProperty(proto, 'webkitGetAsEntry', saved);
+    }
+    e.target.value = '';
+  });
+  window.addEventListener('error', (e) => showError(String(e.message || e)));
+  if (window.crossOriginIsolated) {
+    const script = document.createElement('script');
+    script.src = 'misrc_gui.js';
+    document.body.appendChild(script);
+  } else if (!('serviceWorker' in navigator) || !window.isSecureContext) {
+    showError('This browser cannot run the simulator here: it needs threads ' +
+              '(SharedArrayBuffer), which need https or localhost and service workers.');
+  } else {
+    // coi-serviceworker reloads the page once; if that did not make it
+    // cross-origin isolated, say so instead of waiting for ever.
+    setTimeout(() => showError('The page is not cross-origin isolated, so threads ' +
+      '(SharedArrayBuffer) are unavailable. Reload once; if this stays, the ' +
+      'browser blocks the service worker (private mode?).'), 8000);
+  }
+</script>
+</body>
+</html>
