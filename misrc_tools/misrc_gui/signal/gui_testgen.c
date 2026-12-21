@@ -51,6 +51,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>   // ssize_t (not pulled in by the headers above on Emscripten)
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
