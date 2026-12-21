@@ -1188,9 +1188,6 @@ static void gui_field_step_pump(gui_app_t *app) {
     }
 }
 
-// Cut markers from the keyboard: I / O set IN / OUT at the playhead of every
-// channel with a running playback file (the marker menu's Set IN / Set OUT).
-// Same gate as the field-step arrows; Ctrl / Cmd chords are left alone.
 // Player mode: the first time a channel opens a playback file, its Video
 // panels take the decoder / TV system the file name implies (harrypm
 // 2026-11-26; gui_video_name_hint). A changed path counts as a new open;
@@ -1312,6 +1309,9 @@ static void gui_debug_field_step(gui_app_t *app) {
     if (--left <= 0) state = 2;
 }
 
+// Cut markers from the keyboard: I / O set IN / OUT at the playhead of every
+// channel with a running playback file (the marker menu's Set IN / Set OUT).
+// Same gate as the field-step arrows; Ctrl / Cmd chords are left alone.
 static void gui_cut_marker_keys(gui_app_t *app) {
     const bool playback_dev = app->selected_device >= 0 && app->selected_device < app->device_count &&
                               app->devices[app->selected_device].type == DEVICE_TYPE_PLAYBACK;

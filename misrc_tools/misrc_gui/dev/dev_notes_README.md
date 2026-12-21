@@ -638,6 +638,17 @@ Recent capture regressions showed that small callback-gating changes can silentl
     in full as an error.
   - Checked live on the Forgejo Linux AppImage: the pasted line opened FLAC-Chop v1.2.2 with the marks.
   - Prompt log: `prompt_cut_markers_readme.md`, follow-up 2.
+- 2026-12-21, the same command again (harrypm: "the flac chop command still does not have position data"):
+  - With IN / OUT set the line had its positions on every route tried on the v1.3.1 AppImage (menu, **I** /
+    **O**, playing, paused, after seeks and field steps). With no marks set it had none, and FLAC-Chop
+    opened the file at its start.
+  - Copying with no marks now sends the playhead as IN (`gui_cut_marks_for_command()`); set marks go out
+    unchanged. Copying sets no mark.
+  - The Windows and macOS halves of the command code had never run in a test: `gui_cut_markers` now runs
+    in both Windows jobs and the macOS job.
+  - Test traps for live checks: `xdotool key` is too short for raylib to see (hold the key 0.15 s), and
+    an error status line takes a second row, which moves CH B's row by 12 px.
+  - Prompt log: `prompt_cut_markers_readme.md`, follow-up 3.
 - 2026-12-21, debug mode (harrypm: "make the debugging mode full scope add a small debugging guide"):
   - `--debug` turns on everything at once: the verbose logs (`MISRC_DEBUG`), the paused / step / audio
     traces, raylib's log and the Windows console. `--debug-log <file>` writes all of it to a file instead.

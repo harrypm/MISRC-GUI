@@ -321,6 +321,16 @@ int main(void) {
     CHECK(gui_cut_marks_flac_chop_command(&both, NULL, "/caps/it's.flac", cmd, sizeof(cmd)) &&
           strstr(cmd, "'/caps/it'\\''s.flac'") != NULL, "POSIX quote escape");
 #endif
+#ifdef _WIN32
+    // A Windows capture path with spaces and '&' (harrypm's own layout): one
+    // quoted word in cmd and in PowerShell, the positions after it.
+    const char *win_tape = "L:\\000 RF Captures & Decode Stuff\\Tape_03\\video_rf_20msps.flac";
+    CHECK(gui_cut_marks_flac_chop_command(&both, bare[0], win_tape, cmd, sizeof(cmd)) &&
+          strstr(cmd, " --gui \"L:\\000 RF Captures & Decode Stuff\\Tape_03\\video_rf_20msps.flac\""
+                      " --in 20000000 --out 1340000000 --units samples") != NULL,
+          "a Windows path with spaces and & stays one word, positions after it");
+    printf("  %s\n", cmd);
+#endif
     gui_cut_marks_t in_only = { true, false, 7, 0 };
     CHECK(gui_cut_marks_flac_chop_command(&in_only, NULL, "x.flac", cmd, sizeof(cmd)) &&
           strstr(cmd, "--in 7 --units samples") && !strstr(cmd, "--out"), "IN only");
@@ -330,6 +340,40 @@ int main(void) {
     gui_cut_marks_t none = { false, false, 0, 0 };
     CHECK(gui_cut_marks_flac_chop_command(&none, NULL, "x.flac", cmd, sizeof(cmd)) &&
           !strstr(cmd, "--in") && !strstr(cmd, "--out") && strstr(cmd, "--units samples"), "no marks");
+
+    // What the Copy item sends: the set marks as they are, and with none set
+    // the playhead as IN, so the copied line always carries a position (it
+    // had none then: harrypm 2026-12-21, "the flac chop command still does
+    // not have position data").
+    bool from_playhead = true;
+    gui_cut_marks_t send = gui_cut_marks_for_command(&both, 777, &from_playhead);
+    CHECK(!from_playhead && send.has_in && send.has_out && send.in == both.in && send.out == both.out,
+          "set marks are sent as they are");
+    from_playhead = true;
+    send = gui_cut_marks_for_command(&in_only, 777, &from_playhead);
+    CHECK(!from_playhead && send.has_in && send.in == 7 && !send.has_out, "IN only is sent as it is");
+    from_playhead = true;
+    send = gui_cut_marks_for_command(&out_only, 777, &from_playhead);
+    CHECK(!from_playhead && !send.has_in && send.has_out && send.out == 9, "OUT only is sent as it is");
+    send = gui_cut_marks_for_command(&none, 6441271296ULL, &from_playhead);
+    CHECK(from_playhead && send.has_in && send.in == 6441271296ULL && !send.has_out,
+          "no marks: the playhead is sent as IN");
+    CHECK(gui_cut_marks_flac_chop_command(&send, NULL, "x.flac", cmd, sizeof(cmd)) &&
+          strstr(cmd, " --in 6441271296 --units samples") && !strstr(cmd, "--out"),
+          "no marks: the line carries the playhead");
+    printf("  %s\n", cmd);
+    send = gui_cut_marks_for_command(&none, 0, NULL);
+    CHECK(send.has_in && send.in == 0 && gui_cut_marks_flac_chop_command(&send, NULL, "x.flac", cmd, sizeof(cmd)) &&
+          strstr(cmd, " --in 0 --units samples"), "no marks at the start of the file: --in 0");
+    send = gui_cut_marks_for_command(NULL, 5, &from_playhead);
+    CHECK(from_playhead && send.has_in && send.in == 5 && !send.has_out, "NULL marks count as none");
+    // Every case of marks leaves a position on the line.
+    const gui_cut_marks_t *cases[] = { &both, &in_only, &out_only, &none };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        send = gui_cut_marks_for_command(cases[i], 12345, NULL);
+        CHECK(gui_cut_marks_flac_chop_command(&send, NULL, "x.flac", cmd, sizeof(cmd)) &&
+              (strstr(cmd, " --in ") || strstr(cmd, " --out ")), "the copied line has a position");
+    }
 
     // The buffer edge: the whole line plus its NUL fits, one byte less fails.
     const char *long_exe = quoted[0][0];
@@ -350,6 +394,6 @@ int main(void) {
     locate_tests();
 
     if (failures) { printf("%d cut marker failure(s)\n", failures); return 1; }
-    puts("Cut markers: per-file, IN before OUT, preset binding, FLAC-Chop found and its command ok");
+    puts("Cut markers: per-file, IN before OUT, preset binding, FLAC-Chop found, its command ok and never without a position");
     return 0;
 }

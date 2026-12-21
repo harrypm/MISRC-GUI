@@ -179,3 +179,67 @@ With IN / OUT set, the copied line itself was right. In the 2026-12-19 container
 ### Not yet confirmed by harrypm
 
 - The copied command runs as pasted on Windows and macOS with FLAC-Chop installed the usual way (Linux checked above).
+
+## Follow-up 3: the copied command with no marks set (2026-12-21)
+
+### Input (harrypm)
+
+- "bug the flac chop command still does not have position data"
+
+### What was wrong
+
+The second report of the same thing, after v1.3.1. Reproduced on the released v1.3.1 Linux AppImage with Boeing Tape 01 (video RF on CH A, HiFi RF on CH B, 40 MSPS, linked), driven by mouse and keyboard under Xvfb:
+
+- With IN / OUT set, every route gave a line with positions:
+  - marks set from the menu, playing: `--in 1301676032 --out 5968953344`;
+  - marks set with **I** / **O** while playing: `--in 6547046400 --out 6686441472`, on both channels;
+  - paused: seek, **I**, seek, **O**, two field steps, **O** again: `--in 3830277813 --out 17090531641`.
+- With no IN / OUT set, the line was `flac-chop --gui '<file>' --units samples`: no position at all. FLAC-Chop then opens the file at its start, and the place found in the player is lost. Follow-up 2 only made the status bar say so; the command stayed empty of positions. This is the one route that matches the report, and it is the natural one: pause on the spot, open the marker menu, copy.
+
+Which route harrypm used was not asked. The fix covers the route found; the list under "Not yet confirmed" says what is still open.
+
+Found on the way:
+
+- The Windows and macOS halves of the command code (finding FLAC-Chop, 8.3 paths, cmd / PowerShell quoting) had never run in a test. `gui_cut_markers` was not in either Windows job (not even built there) nor in the macOS job; follow-up 2 only compiled the Windows half.
+- **I** then **O** at the same playhead (paused, no seek between) leaves OUT only: OUT at or before IN clears IN. The status line that says so is cut off in the bar (`CH B OUT at 0:02:41.032 (sample 6441271296) - I...`). Left as it is; see open points.
+- A test trap, not a fault: `xdotool key i` presses and releases inside one frame, and raylib then sees no press. Hold the key (`keydown`, 0.15 s, `keyup`).
+- A second test trap: the status bar takes two rows for an error line ("... finding FLAC-Chop failed ..."), which moves CH B's row up by 12 px, so fixed click positions miss after a status change.
+
+### Output
+
+- `gui_cut_marks_for_command()` (`input/gui_cut_markers.c`): the marks the copied line carries. The channel's own marks as they are; with neither set, the playhead as IN.
+- `ui/gui_ui.c`, *Copy FLAC-Chop command*: builds the line from that, with the playhead from `gui_playback_get_cue_samples_channel()` (the same position Set IN uses: the exact cue while paused, the live sample while playing).
+  - No marks: `<exe> --gui <file> --in <playhead> --units samples`.
+  - Status bar: `IN <n> samples (playhead, no IN / OUT set): FLAC-Chop command copied (CH A)`.
+  - IN only, OUT only, and both: unchanged.
+- The menu, the keys and the marks themselves are unchanged: copying does not set a mark.
+- CI (`.github/workflows/build.yml`): both Windows jobs and the macOS job now build `gui_cut_markers_test` and run `gui_cut_markers`.
+- Comment only: the comment of `gui_cut_marker_keys()` in `core/misrc_gui.c` had drifted above another function; it is back on its own.
+
+### Tests
+
+- `gui_cut_markers` (`test/gui_cut_markers_test.c`): set marks are sent as they are (both, IN only, OUT only); no marks sends the playhead as IN, also at sample 0 and for a NULL marks pointer; every case of marks leaves `--in` or `--out` on the line. Windows: a capture path with spaces and `&` stays one quoted word with the positions after it.
+- Guard contract "cut marker command contract (always a position)" (`test/ci_guard_tests.py`): the Copy case builds the line from `gui_cut_marks_for_command()` and never from the raw marks; the Windows and macOS jobs build and run the test.
+- Windows half compiled with Fedora 44's mingw64-gcc 16.2.1 (`-Wall -Wextra -Wformat=2 -Wshadow`, with and without `-D_POSIX_C_SOURCE=200809L`): no warnings.
+- Local gate: suite 80/80, guard tests 60 (full) / 55 (static), build-deps check PASS.
+- Live check of the local build (`dev-2026-12-21-3514b5c-dirty`) in the fc-shots container, same tape:
+  - playing, no marks, CH A: `flac-chop --gui '<video RF>' --in 1097465856 --units samples`;
+  - paused, no marks, CH A: `--in 1227489280`, the same on a second copy;
+  - **I**, seek, **O**: `--in 1227489280 --out 17088931641` (CH A), and the HiFi file with the same two numbers from CH B's menu;
+  - Clear, copy: `--in 17088931641` (the playhead again), on CH A and on CH B;
+  - Set OUT only, copy: `--out 17088931641`, no `--in` added.
+  - Status bar: `IN 17088931641 samples (playhead, no IN / OUT s...` on one row with FLAC-Chop found, the whole line in red with it hidden.
+  - With FLAC-Chop v1.2.2's AppImage in `~/Downloads` the clipboard held `/tmp/h/Downloads/linux_FLAC-Chop_v1.2.2_x86.AppImage --gui '<video RF>' --in 17088931641 --units samples`. Run by bash as pasted, FLAC-Chop opened with Time and IN 00:07:07.223, start sample 17,088,931,641, OUT at the end of the file (00:08:35.614), length 3,535,640,775.
+    - FLAC-Chop's own Navigate slider still drew the IN handle at the far left there. That is FLAC-Chop's display, not the command; not looked into.
+
+### Not yet confirmed by harrypm
+
+- That copying with no marks set was the route behind the report. If the marks were set and the line still came without `--in` / `--out`, the steps and the platform are needed: no such route was found on Linux, and the Windows GUI cannot be run here.
+- The playhead going in as IN (not OUT) when no marks are set.
+- The copied command as pasted on Windows and macOS (still open from follow-up 2).
+
+### Open points (not changed, no sign-off)
+
+- **I** and **O** at the same playhead leave OUT only, and the note that IN was cleared is cut off in the status bar.
+- A mark set from one channel's menu applies to that channel only; the keys set both. Copying from the other channel's menu then sends the playhead.
+- *Clear IN / OUT* sits directly above *Copy FLAC-Chop command* in the menu, 20 px rows.

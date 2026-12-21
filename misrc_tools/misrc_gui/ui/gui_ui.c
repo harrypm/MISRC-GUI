@@ -8314,7 +8314,12 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
         static char exe[FILE_PATH_MAX + 64];
         static char cmd[2 * FILE_PATH_MAX + 256];
         const bool found = gui_cut_flac_chop_locate(app->settings.flac_chop_path, exe, sizeof(exe));
-        if (!gui_cut_marks_flac_chop_command(&m, exe, path, cmd, sizeof(cmd))) {
+        // With no IN / OUT set the playhead goes in as IN: the command used
+        // to carry no position at all then.
+        bool from_playhead = false;
+        const gui_cut_marks_t send = gui_cut_marks_for_command(
+            &m, gui_playback_get_cue_samples_channel(app, ch), &from_playhead);
+        if (!gui_cut_marks_flac_chop_command(&send, exe, path, cmd, sizeof(cmd))) {
             snprintf(msg, sizeof(msg), "%s: FLAC-Chop command too long for the clipboard buffer", cn);
             ok = false;
             break;
@@ -8326,14 +8331,14 @@ bool gui_ui_cut_marker_action(gui_app_t *app, int channel, gui_cut_action_t acti
         // error (the status_is_error keywords in render_main_panels), else
         // the hint was cut off.
         char what[96];
-        if (m.has_in && m.has_out) {
+        if (from_playhead) {
+            snprintf(what, sizeof(what), "IN %" PRIu64 " samples (playhead, no IN / OUT set)", send.in);
+        } else if (m.has_in && m.has_out) {
             snprintf(what, sizeof(what), "IN %" PRIu64 " - OUT %" PRIu64 " samples", m.in, m.out);
         } else if (m.has_in) {
             snprintf(what, sizeof(what), "IN %" PRIu64 " samples, no OUT", m.in);
-        } else if (m.has_out) {
-            snprintf(what, sizeof(what), "OUT %" PRIu64 " samples, no IN", m.out);
         } else {
-            snprintf(what, sizeof(what), "No IN / OUT set (I / O at the playhead)");
+            snprintf(what, sizeof(what), "OUT %" PRIu64 " samples, no IN", m.out);
         }
         if (found) {
             snprintf(msg, sizeof(msg), "%s: FLAC-Chop command copied (%s)", what, cn);

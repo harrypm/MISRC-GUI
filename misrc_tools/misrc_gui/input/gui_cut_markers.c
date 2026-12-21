@@ -89,6 +89,19 @@ void gui_cut_marks_preset(int ch, uint64_t in, uint64_t out) {
     c->preset = true;
 }
 
+gui_cut_marks_t gui_cut_marks_for_command(const gui_cut_marks_t *m, uint64_t playhead,
+                                          bool *from_playhead) {
+    gui_cut_marks_t send = {0};
+    if (m) send = *m;
+    const bool none = !send.has_in && !send.has_out;
+    if (none) {
+        send.has_in = true;
+        send.in = playhead;
+    }
+    if (from_playhead) *from_playhead = none;
+    return send;
+}
+
 // ---- Where FLAC-Chop is installed ------------------------------------------
 
 static bool cut_copy(char *buf, size_t size, const char *s) {

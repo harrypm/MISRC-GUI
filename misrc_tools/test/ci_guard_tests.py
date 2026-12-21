@@ -1356,6 +1356,50 @@ def check_debug_view_contract(gui_c_path: Path) -> int:
     return 0
 
 
+def check_cut_marker_command_contract(repo_root: Path) -> int:
+    """Copy FLAC-Chop command (input/gui_cut_markers.c, ui/gui_ui.c).
+
+    The copied line always carries a position: the channel's IN / OUT, or the
+    playhead as IN when neither is set (reported twice as a command "without
+    position data"). The Copy item must build the line from
+    gui_cut_marks_for_command(), never from the raw marks. The Windows and
+    macOS halves of the command (finding FLAC-Chop, quoting for cmd and
+    PowerShell) only run on those runners, so their jobs must run the test.
+    """
+    ui_c = read_text(repo_root / "misrc_tools/misrc_gui/ui/gui_ui.c")
+    copy_at = ui_c.find("case GUI_CUT_ACTION_COPY_COMMAND: {")
+    end_at = ui_c.find("default:", copy_at)
+    if copy_at < 0 or end_at < 0:
+        return fail("gui_ui.c: the Copy FLAC-Chop command case was not found")
+    copy_case = ui_c[copy_at:end_at]
+    for snippet in (
+        "const gui_cut_marks_t send = gui_cut_marks_for_command(",
+        "&m, gui_playback_get_cue_samples_channel(app, ch), &from_playhead);",
+        "gui_cut_marks_flac_chop_command(&send, exe, path, cmd, sizeof(cmd))",
+        "SetClipboardText(cmd);",
+    ):
+        if snippet not in copy_case:
+            return fail(f"gui_ui.c: the Copy FLAC-Chop command case must keep: {snippet}")
+    if "gui_cut_marks_flac_chop_command(&m," in ui_c:
+        return fail("gui_ui.c: the FLAC-Chop command must not be built from the raw marks "
+                    "(with none set it has no position)")
+    markers_c = read_text(repo_root / "misrc_tools/misrc_gui/input/gui_cut_markers.c")
+    for snippet in ("gui_cut_marks_t gui_cut_marks_for_command(", "send.in = playhead;"):
+        if snippet not in markers_c:
+            return fail(f"gui_cut_markers.c: missing {snippet}")
+    meson = read_text(repo_root / "misrc_tools/meson.build")
+    if "test('gui_cut_markers', cut_markers_test" not in meson:
+        return fail("meson.build: the gui_cut_markers test is missing")
+    workflow = read_text(repo_root / ".github/workflows/build.yml")
+    if workflow.count("flac_writer_affinity_test gui_debug_test gui_cut_markers_test\n") != 2 or \
+            workflow.count("flac_writer_affinity gui_debug debug_cli gui_cut_markers\n") != 2:
+        return fail("build.yml: both Windows jobs must build and run the gui_cut_markers test")
+    if workflow.count('meson compile -C "$BUILD_DIR" gui_debug_test gui_cut_markers_test\n') != 1 or \
+            workflow.count("--print-errorlogs gui_debug debug_cli gui_cut_markers\n") != 1:
+        return fail("build.yml: the macOS build job must build and run the gui_cut_markers test")
+    return 0
+
+
 def check_debug_mode_contract(repo_root: Path) -> int:
     """--debug / --debug-log <file> (core/gui_debug.c, docs/DEBUGGING.md).
 
@@ -1414,9 +1458,9 @@ def check_debug_mode_contract(repo_root: Path) -> int:
         return fail("misrc_capture.c: main() must call file_init_utf8_argv() only when it is not built into the GUI")
     # The log file's Windows and macOS branches only run on those runners.
     workflow = read_text(repo_root / ".github/workflows/build.yml")
-    if workflow.count("--no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli") != 2:
+    if workflow.count("--no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli ") != 2:
         return fail("build.yml: both Windows jobs must run the gui_debug and debug_cli tests")
-    if workflow.count('meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs gui_debug debug_cli') != 1:
+    if workflow.count('meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs gui_debug debug_cli ') != 1:
         return fail("build.yml: the macOS build job must run the gui_debug and debug_cli tests")
     guide = repo_root / "docs/DEBUGGING.md"
     if not guide.is_file():
@@ -3503,6 +3547,7 @@ def main() -> int:
         ("optional-dep guard consistency", lambda: check_optional_dep_guard_consistency(repo_root)),
         ("debug-view runtime contract", lambda: check_debug_view_contract(gui_c_path)),
         ("debug mode contract (--debug / --debug-log)", lambda: check_debug_mode_contract(repo_root)),
+        ("cut marker command contract (always a position)", lambda: check_cut_marker_command_contract(repo_root)),
         ("settings persistence contract", lambda: check_settings_persistence_contract(gui_settings_c_path)),
         ("UI scale integration contract", lambda: check_ui_scale_integration_contract(
             repo_root, gui_c_path, gui_settings_c_path, meson_path)),

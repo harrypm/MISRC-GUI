@@ -58,6 +58,15 @@ void gui_cut_marks_preset(int ch, uint64_t in, uint64_t out);
 // False when none is found; buf is then "flac-chop".
 bool gui_cut_flac_chop_locate(const char *configured, char *buf, size_t size);
 
+// The marks the copied command carries: the channel's own, or, with neither
+// IN nor OUT set, the playhead as IN. A command always holds a position
+// that way: with none, FLAC-Chop opened the file at its start and the place
+// found in the player was lost (harrypm 2026-12-21: "the flac chop command
+// still does not have position data"). *from_playhead (may be NULL) says
+// which it was.
+gui_cut_marks_t gui_cut_marks_for_command(const gui_cut_marks_t *m, uint64_t playhead,
+                                          bool *from_playhead);
+
 // FLAC-Chop launch line for path with the set marks:
 //   <exe> --gui "<path>" [--in N] [--out N] --units samples
 // exe NULL or empty means flac-chop. The file is always quoted: '..' on
