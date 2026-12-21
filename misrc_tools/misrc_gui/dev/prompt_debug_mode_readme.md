@@ -153,6 +153,19 @@ Run #15 (a2a47c7):
   `--debug-log ../w/appimage-session.log` from `/tmp` with `tape_20msps.flac` wrote 205 lines in 10 s, and
   the AppImage's own stdout and stderr stayed at 0 bytes.
 
+Run #16 (dd72545, the fix): every core job passed.
+
+- Windows x64: `gui_debug` and `debug_cli` passed, now with the capture CLI launch (on the terminal and with
+  a log file) and the start with no console and no standard handles.
+- macOS Intel and Apple Silicon: both tests passed, now with the start on closed descriptors.
+- Linux x86_64: 78 tests passed, 2 skipped as before. Linux arm64 and Android built. The guard-test jobs on
+  Linux, macOS and Windows passed.
+- No `::warning` / `::error` line in any of the 13 logs. Compiler warning counts are those of run #15 on
+  every system; Windows has 40, as in run #13.
+
+Release v1.3.1 is tagged on dd72545, the commit run #16 tested. GitHub builds it once, for the tag: the
+commit on top of it holds these notes only and carries `[skip ci]`.
+
 ## Not verified
 
 - macOS with the administrator restart and `--debug-log` (it needs a person at the password prompt).
