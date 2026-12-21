@@ -85,6 +85,8 @@ mark_done()  { touch "$PREFIX/.done-$1"; }
 
 if ! done_stamp raylib; then
   log "raylib 5.5 (PLATFORM=Web, ES 3.0)"
+  python3 "$SCRIPT_DIR/patches/raylib-web-resize.py" "$SRC/raylib-5.5"
+  rm -rf "$SRC/build-raylib"
   cmake_build "$SRC/raylib-5.5" "$SRC/build-raylib" \
     -DPLATFORM=Web -DOPENGL_VERSION="ES 3.0" \
     -DBUILD_EXAMPLES=OFF -DCUSTOMIZE_BUILD=OFF
