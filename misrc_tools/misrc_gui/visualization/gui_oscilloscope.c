@@ -2379,6 +2379,9 @@ static bool waveform_panel_handle_click(void *state_ptr, struct gui_app *app, in
                        % GUI_TESTGEN_FORMAT_COUNT;
         app->settings.gen_tape_format = next_fmt;
         gui_settings_save(&app->settings);
+        // CH2 carries the tape RF: its RF Preview panels follow the format.
+        gui_video_testgen_rf(app, 1, gui_testgen_clamp_system(app->settings.video_system),
+                             next_fmt, true);
         gui_app_set_status(app, next_fmt == 0 ? "Test Gen Format: VHS" :
                                  next_fmt == 1 ? "Test Gen Format: S-VHS" :
                                  next_fmt == 2 ? "Test Gen Format: Betamax" :

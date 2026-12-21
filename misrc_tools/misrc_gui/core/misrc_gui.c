@@ -1232,6 +1232,33 @@ static void gui_rtl_default_layout(gui_app_t *app) {
     was_rtl = rtl;
 }
 
+// Test Gen feed (the Test Signal device and the MISRC / MISRC Clockgen
+// stand-ins): CH1 carries CVBS and CH2 tape FM RF, so every capture start
+// from such a source puts CH1's Video panels on the CVBS decoder and CH2's
+// on RF Preview, in the Gen system and tape format (harrypm 2026-12-21:
+// "it should not start both channels CVBS in test mode as we know RF A is
+// CVBS and RF B is FM RF"). A channel with no Video panel yet gets it when
+// one appears during that capture. --video decoder= beats it.
+static void gui_testgen_default_decoders(gui_app_t *app) {
+    static bool was_capturing = false, pending[2] = { false, false };
+    const bool capturing = app->is_capturing;
+    const bool started = capturing && !was_capturing;
+    was_capturing = capturing;
+    if (!capturing) { pending[0] = pending[1] = false; return; }
+    const device_info_t *dev = app->selected_device >= 0 && app->selected_device < app->device_count
+                                   ? &app->devices[app->selected_device] : NULL;
+    const bool tg = dev && (dev->type == DEVICE_TYPE_SIMULATED ||
+                            (dev->sim_standin && (dev->type == DEVICE_TYPE_HSDAOH ||
+                                                  dev->type == DEVICE_TYPE_MISRC_CLOCKGEN)));
+    if (!tg) { pending[0] = pending[1] = false; return; }
+    if (started && !gui_video_launch_decoder_given()) pending[0] = pending[1] = true;
+    for (int ch = 0; ch < 2; ch++) {
+        if (pending[ch] && gui_video_testgen_rf(app, ch, app->settings.video_system,
+                                                app->settings.gen_tape_format, false) > 0)
+            pending[ch] = false;
+    }
+}
+
 static bool gui_apply_panel_view_spec(gui_app_t *app, const char *arg, const char *source);
 
 // Diagnostics: MISRC_DEBUG_VIEW_SWITCH=<a|b>:<view>[,<view>]@<seconds>
@@ -2884,6 +2911,7 @@ int main(int argc, char **argv) {
             gui_cut_marker_keys(&app);
             gui_playback_name_hints(&app);
             gui_rtl_default_layout(&app);
+            gui_testgen_default_decoders(&app);
             gui_debug_view_switch(&app);
             gui_debug_channel_pause(&app);
 

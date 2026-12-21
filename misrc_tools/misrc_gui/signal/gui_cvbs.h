@@ -706,6 +706,16 @@ void gui_cvbs_set_default_system(int system_select);
 // settings.video_system. Manual panel selections keep working between
 // generator changes; the next Gen change flips the panels again.
 void gui_video_follow_generator_system(gui_app_t *app, int system);
+// Test Gen decoders: channel 0 (CVBS) gets the CVBS decoder in the given
+// system (0 PAL .. 3 MESECAM, composite MESECAM = SECAM); channel 1 (tape FM
+// RF) gets RF Preview in that system with the family / preset of the Test
+// Gen tape format (0 VHS, 1 S-VHS, 2 Betamax, 3 Video8, 4 Hi8). only_rf:
+// change only panels already on RF Preview (not LaserDisc), for the Gen Fmt
+// button.
+// Returns the number of Video panels changed.
+int gui_video_testgen_rf(gui_app_t *app, int channel, int system, int gen_format, bool only_rf);
+// True when --video named a decoder (it then beats the Test Gen default).
+bool gui_video_launch_decoder_given(void);
 
 //-----------------------------------------------------------------------------
 // Status

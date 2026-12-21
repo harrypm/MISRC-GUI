@@ -10153,6 +10153,10 @@ bad:
     return false;
 }
 
+bool gui_video_launch_decoder_given(void) {
+    return s_video_launch.set && s_video_launch.decoder >= 0;
+}
+
 void gui_video_panel_apply_launch(void *state) {
     if (!state || !s_video_launch.set) return;
     video_panel_state_t *panel = (video_panel_state_t *)state;
@@ -12376,6 +12380,42 @@ void gui_video_follow_generator_system(gui_app_t *app, int system) {
 
     /* Panels created later this session start in the generator's system. */
     gui_cvbs_set_default_system(system);
+}
+
+int gui_video_testgen_rf(gui_app_t *app, int channel, int system, int gen_format, bool only_rf) {
+    if (!app || channel < 0 || channel > 1 || system < 0 || system > 3) return 0;
+    // Test Gen formats: 0 VHS, 1 S-VHS, 2 Betamax, 3 Video8, 4 Hi8.
+    static const char *const fam_token[5] = { "vhs", "vhs", "betamax", "video8", "hi8" };
+    if (gen_format < 0 || gen_format > 4) gen_format = 0;
+    char spec[64];
+    if (channel == 0)   // CH1 carries CVBS (composite has no MESECAM: SECAM)
+        snprintf(spec, sizeof(spec), "cvbs:%s", s_video_sys_names[system == 3 ? 2 : system]);
+    else
+        snprintf(spec, sizeof(spec), "rf:%s:%s", s_video_sys_names[system], fam_token[gen_format]);
+    int changed = 0;
+    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
+        /* spin */
+    }
+    channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
+    for (int slot = 0; slot < panel_slot_count(cfg); slot++) {
+        if (panel_slot_view(cfg, slot) != PANEL_VIEW_CVBS) continue;
+        video_panel_state_t *panel = (video_panel_state_t *)panel_slot_state(cfg, slot);
+        if (!panel) continue;
+        if (only_rf && (atomic_load(&panel->active_plugin) != VIDEO_PLUGIN_VHS_FM ||
+                        panel->vhs_fm.decoder.overlay.selected_tape == GUI_RF_FAMILY_LASERDISC))
+            continue;
+        if (!gui_video_panel_restore(panel, spec, strlen(spec))) continue;
+        if (channel == 1 && gen_format <= 1)
+            gui_vhs_fm_set_vhs_preset(&panel->vhs_fm.decoder,
+                                      gen_format == 1 ? GUI_VHS_PRESET_SVHS : GUI_VHS_PRESET_VHS);
+        changed++;
+    }
+    atomic_flag_clear(&app->panel_config_lock);
+    if (changed) {
+        gui_video_update_rf_routes(app);
+        fprintf(stderr, "[AUTO] Test Gen: CH%c Video -> %s\n", channel ? 'B' : 'A', spec);
+    }
+    return changed;
 }
 
 //-----------------------------------------------------------------------------

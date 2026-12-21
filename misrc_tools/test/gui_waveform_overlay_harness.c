@@ -220,6 +220,15 @@ void gui_video_follow_generator_system(gui_app_t *app, int system)
     test_follow_calls++;
 }
 
+/* Stub: the Fmt box click handler points CH2's RF Preview panels at the new
+ * Test Gen tape format via gui_video_testgen_rf (gui_cvbs.c); the harness
+ * doesn't link the video panel. */
+int gui_video_testgen_rf(gui_app_t *app, int channel, int system, int gen_format, bool only_rf)
+{
+    (void)app; (void)channel; (void)system; (void)gen_format; (void)only_rf;
+    return 0;
+}
+
 /* Stub: the generator row (waveform_render) and the Gen box click handler
  * (waveform_panel_handle_click) read the system/tape-format names and
  * clamps from gui_testgen.c; the harness doesn't link the generator. */
