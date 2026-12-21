@@ -241,9 +241,25 @@ Forgejo run #17 (commit 70e863a), 2026-12-21:
 - Linux x86_64: 78 passed, 2 skipped as before (`gui_polyline_ab`, `thread_rtkit`).
 - No `::warning` / `::error` line in any of the 13 logs. Compiler warning counts as in run #16 (Linux x86_64 225, arm64 112, Windows 40, macOS arm64 189, macOS x86_64 167, Android 49), none in the marker files.
 
+### The line harrypm pasted (same day)
+
+After the fix was on main (not released), harrypm sent the line from the running program with "no pos":
+
+`/home/harry/appimages/linux_FLAC-Chop_v1.0.4_x86.AppImage --gui '<Tape 18 video RF, 8-bit 20 MSPS>' --units samples`
+
+- The running program was the released `Linux_MISRC_GUI_v1.3.1_x86.AppImage`: it has no fix in it. The platform is Linux, not Windows as assumed above.
+- Rebuilt that set-up in the fc-shots container: the v1.3.1 AppImage, a copy of the settings file (Tape 18 video RF on CH A, no file on CH B, panels Waveform + Video with the RF Preview decoder, Loop on), FLAC-Chop v1.0.4 beside it.
+  - v1.3.1, marks cleared, copy: the pasted line, character for character.
+  - v1.3.1 with marks: **I** / **O** while playing `--in 335740928 --out 420544512`; after a click in the Video panel `--in 954335232 --out 1014759424`; paused, **I**, three field steps, **O** `--in 1129512960 --out 1130513961`; paused, menu Set IN, seek, menu Set OUT `--in 1130513961 --out 81085062513`. So nothing in this set-up loses marks: the pasted line is the no-marks copy.
+- The Linux x86_64 AppImage of run #17 (`dev-2026-12-21-70e863a`) in the same set-up, nothing set:
+  - playing `--in 185139200`; paused `--in 210108416`; two field steps on `--in 210775750` (2 x 333,667 samples); **I**, seek, **O** `--in 210775750 --out 81085062513`.
+  - The paused line, run as pasted, opened FLAC-Chop v1.0.4 with Time and IN 00:00:10.505, start sample 210,108,416, OUT at the end (01:49:59.947).
+- That AppImage was put beside the others as `/home/harry/appimages/Linux_MISRC_GUI_dev-2026-12-21-70e863a_x86.AppImage` so the fix can be used before a release.
+- Seen on the way: the finder takes the newest FLAC-Chop AppImage in the folder by file date, here v1.0.4 (v1.0.3 is the only other one there); FLAC-Chop's current release is v1.2.2.
+
 ### Not yet confirmed by harrypm
 
-- That copying with no marks set was the route behind the report. If the marks were set and the line still came without `--in` / `--out`, the steps and the platform are needed: no such route was found on Linux, and the Windows GUI cannot be run here.
+- The fixed build in harrypm's own hands.
 - The playhead going in as IN (not OUT) when no marks are set.
 - The copied command as pasted on Windows and macOS (still open from follow-up 2).
 
