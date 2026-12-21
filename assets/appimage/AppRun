@@ -54,8 +54,8 @@ EOF
 misrc_gui_is_gui_launch() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --debug-view | --auto-connect) shift ;;
-            --config) shift; [ "$#" -gt 0 ] && shift ;;
+            --debug-view | --debug | --auto-connect) shift ;;
+            --config | --debug-log) shift; [ "$#" -gt 0 ] && shift ;;
             *) return 1 ;;
         esac
     done

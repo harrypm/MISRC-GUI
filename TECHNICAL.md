@@ -51,8 +51,8 @@ the CI workflow and `scripts/build-appimage-local.sh`; not inline heredocs).
 What `AppRun` does:
 
 - Exports `RESOURCE_NAME=misrc_gui` (X11 `WM_CLASS` instance).
-- On plain GUI launches (no args, or only `--debug-view` / `--auto-connect` /
-  `--config <file>`) it installs
+- On plain GUI launches (no args, or only `--debug` / `--debug-log <file>` /
+  `--debug-view` / `--auto-connect` / `--config <file>`) it installs
   `~/.local/share/applications/misrc_gui.desktop` (`Exec` = the AppImage file
   itself) and the hicolor icon. It rewrites them only when their content changes,
   so the launcher follows whichever AppImage ran last.

@@ -1356,6 +1356,66 @@ def check_debug_view_contract(gui_c_path: Path) -> int:
     return 0
 
 
+def check_debug_mode_contract(repo_root: Path) -> int:
+    """--debug / --debug-log <file> (core/gui_debug.c, docs/DEBUGGING.md).
+
+    The mode is set up at the top of main(), before the argument loop: each
+    source file keeps its first misrc_debug_enabled() answer, and the log file
+    has to be in place before the first line is printed. Both flags are GUI
+    flags (the loop must take them, or the launch routes into the capture
+    CLI), the AppImage launcher treats them as a GUI launch, and the guide
+    the usage text names exists and is indexed.
+    """
+    gui_c = read_text(repo_root / "misrc_tools/misrc_gui/core/misrc_gui.c")
+    main_at = gui_c.find("int main(int argc, char **argv)")
+    scan_at = gui_c.find("gui_debug_scan_args(argc, argv, &debug_args);")
+    loop_at = gui_c.find("for (int i = 1; i < argc; i++) {", main_at)
+    if main_at < 0 or scan_at < main_at or loop_at < 0 or scan_at > loop_at:
+        return fail("misrc_gui.c: main() must scan for --debug / --debug-log before its argument loop")
+    for snippet in (
+        "gui_debug_enable_env();",
+        "debug_log_open = gui_debug_log_open(",
+        "gui_debug_print_header(MIRSC_TOOLS_VERSION",
+        'if (strcmp(a, "--debug") == 0) {',
+        'if (strcmp(a, "--debug-log") == 0) {',
+        "--debug-log requires a <file> value",
+        "if (debug_view && !s_debug_mode) {",
+        "char **capture_argv = gui_debug_strip_args(argc, argv, &capture_argc);",
+        "[--debug] [--debug-log <file>]",
+        "Guide: docs/DEBUGGING.md",
+    ):
+        if snippet not in gui_c:
+            return fail(f"Missing debug mode contract snippet in misrc_gui.c: {snippet}")
+    debug_c = read_text(repo_root / "misrc_tools/misrc_gui/core/gui_debug.c")
+    for name in ("MISRC_GUI_DEBUG", "MISRC_DEBUG", "MISRC_PAUSED_TRACE", "MISRC_STEP_TRACE", "MISRC_AUDIO_TRACE"):
+        if f'"{name}",' not in debug_c:
+            return fail(f"gui_debug.c: gui_debug_enable_env() must turn on {name}")
+    apprun = read_text(repo_root / "assets/appimage/AppRun")
+    for snippet in ("--debug-view | --debug | --auto-connect) shift ;;", "--config | --debug-log) shift;"):
+        if snippet not in apprun:
+            return fail(f"AppRun must treat the debug flags as a GUI launch: {snippet}")
+    meson = read_text(repo_root / "misrc_tools/meson.build")
+    for snippet in ("'misrc_gui/core/gui_debug.c',", "test('gui_debug', gui_debug_test", "test('debug_cli', path_test_python,"):
+        if snippet not in meson:
+            return fail(f"meson.build: missing debug mode source or test: {snippet}")
+    # The log file's Windows and macOS branches only run on those runners.
+    workflow = read_text(repo_root / ".github/workflows/build.yml")
+    if workflow.count("--no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli") != 2:
+        return fail("build.yml: both Windows jobs must run the gui_debug and debug_cli tests")
+    if workflow.count('meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs gui_debug debug_cli') != 1:
+        return fail("build.yml: the macOS build job must run the gui_debug and debug_cli tests")
+    guide = repo_root / "docs/DEBUGGING.md"
+    if not guide.is_file():
+        return fail("docs/DEBUGGING.md is missing (the --help text and the release notes point at it)")
+    guide_text = read_text(guide)
+    for word in ("--debug", "--debug-log", "Windows", "macOS", "Linux"):
+        if word not in guide_text:
+            return fail(f"docs/DEBUGGING.md must cover {word}")
+    if "(DEBUGGING.md)" not in read_text(repo_root / "docs/README.md"):
+        return fail("docs/README.md must index DEBUGGING.md (docs folder HARD rule)")
+    return 0
+
+
 def check_settings_persistence_contract(gui_settings_c_path: Path) -> int:
     source = read_text(gui_settings_c_path)
     required_snippets = [
@@ -1623,7 +1683,8 @@ def check_apprun_runtime_behavior(repo_root: Path, icon_path: Path) -> int:
             return fail("AppRun did not re-point the launcher to the AppImage that ran last")
 
         # 4. GUI-only flags integrate too (mirrors misrc_gui.c main()).
-        for args in (["--debug-view"], ["--config", "/tmp/x.json"], ["--auto-connect", "--config", "/tmp/x.json"]):
+        for args in (["--debug-view"], ["--debug"], ["--debug-log", "/tmp/x.log"],
+                     ["--config", "/tmp/x.json"], ["--auto-connect", "--config", "/tmp/x.json"]):
             fresh = _apprun_home(root, "home_flags_" + "_".join(a.strip("-/.") for a in args))
             _apprun_run(apprun, calls, fresh, args, appimage)
             if not (fresh / ".local/share/applications/misrc_gui.desktop").exists():
@@ -3427,6 +3488,7 @@ def main() -> int:
         ("Windows GUI link no DLL import libs", lambda: check_windows_gui_link_no_dll_import_libs(meson_path)),
         ("optional-dep guard consistency", lambda: check_optional_dep_guard_consistency(repo_root)),
         ("debug-view runtime contract", lambda: check_debug_view_contract(gui_c_path)),
+        ("debug mode contract (--debug / --debug-log)", lambda: check_debug_mode_contract(repo_root)),
         ("settings persistence contract", lambda: check_settings_persistence_contract(gui_settings_c_path)),
         ("UI scale integration contract", lambda: check_ui_scale_integration_contract(
             repo_root, gui_c_path, gui_settings_c_path, meson_path)),

@@ -601,6 +601,8 @@ if raylib_dep.found()
     # Release updater (releases page button + auto-patch manifest + confirmed
     # self-update; unit-tested by test/gui_updater_test.c)
     'misrc_gui/core/gui_updater.c',
+    # Debug mode: --debug / --debug-log (unit-tested by test/gui_debug_test.c)
+    'misrc_gui/core/gui_debug.c',
     # Input
     'misrc_gui/input/gui_capture.c',
     'misrc_gui/input/gui_cxadc.c',
@@ -1134,6 +1136,14 @@ if raylib_dep.found()
       test('update_cli', path_test_python,
         args: [files('test/update_cli_test.py'), misrc_gui_exe.full_path()],
         depends: [misrc_gui_exe])
+      # Debug mode end-to-end: the REAL misrc_gui binary with --debug and
+      # --debug-log <file> on paths that end before a window opens. Checks
+      # that --debug stays a GUI flag wherever it stands, the header comes
+      # first, the log file takes stdout and stderr, a new run starts it
+      # empty and a restarted instance continues it.
+      test('debug_cli', path_test_python,
+        args: [files('test/debug_cli_test.py'), misrc_gui_exe.full_path()],
+        depends: [misrc_gui_exe])
     endif
     if flac_dep.found()
       # gui_record.c writes through the mls_proxy_* API since bdcbb7a; the
@@ -1502,6 +1512,12 @@ cut_markers_test = executable('gui_cut_markers_test',
   ['test/gui_cut_markers_test.c', 'misrc_gui/input/gui_cut_markers.c'],
   dependencies: rf_test_deps, c_args: rf_test_cflags, link_args: ldflags)
 test('gui_cut_markers', cut_markers_test, timeout: 60)
+# Debug mode (--debug / --debug-log): the command-line scan, the environment
+# switches, and the log file taking stdout and stderr (new and continued run).
+gui_debug_test = executable('gui_debug_test',
+  ['test/gui_debug_test.c', 'misrc_gui/core/gui_debug.c'],
+  dependencies: rf_test_deps, c_args: rf_test_cflags, link_args: ldflags)
+test('gui_debug', gui_debug_test, timeout: 60)
 hifi_probe_test = executable('gui_hifi_probe_test',
   ['test/gui_hifi_probe_test.c', 'misrc_gui/signal/gui_hifi_probe.c'],
   dependencies: rf_test_deps, c_args: rf_test_cflags, link_args: ldflags)

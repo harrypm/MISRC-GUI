@@ -855,8 +855,10 @@ jobs:
           pkg-config --modversion fftw3f
           pkg-config --modversion libavcodec libavutil libswscale
           meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled -Dmwadc_dll="$(cygpath -m "$PWD/.mwadc/mwadc_ffi.dll")"
-          meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test
-          meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity
+          meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test gui_debug_test
+          # gui_debug + debug_cli: the debug log file (--debug-log) takes a
+          # Windows-only path through the C runtime, which only runs here.
+          meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli
 
           mkdir -p dist
           cp "$BUILD_DIR/misrc_gui.exe" dist/MISRC.exe
@@ -1167,8 +1169,10 @@ jobs:
           pkg-config --modversion fftw3f
           pkg-config --modversion libavcodec libavutil libswscale
           meson setup "$BUILD_DIR" misrc_tools --buildtype release -Dmodern_monitor_codecs=enabled -Drtlsdr=enabled -Dwindows_flac_affinity=enabled -Dmwadc_dll="$(cygpath -m "$PWD/.mwadc/mwadc_ffi.dll")"
-          meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test
-          meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity
+          meson compile -C "$BUILD_DIR" misrc_capture misrc_extract misrc_gui flac_writer_affinity_test gui_debug_test
+          # gui_debug + debug_cli: the debug log file (--debug-log) takes a
+          # Windows-only path through the C runtime, which only runs here.
+          meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli
 
           mkdir -p dist
           cp "$BUILD_DIR/misrc_gui.exe" dist/MISRC.exe
@@ -1502,6 +1506,10 @@ jobs:
           fi
 
           "$BUILD_DIR/misrc_gui" --smoke-test
+          # Debug mode on macOS: the unit test, then the built binary with
+          # --debug and --debug-log <file> (test/debug_cli_test.py).
+          meson compile -C "$BUILD_DIR" gui_debug_test
+          meson test -C "$BUILD_DIR" --no-rebuild --print-errorlogs gui_debug debug_cli
           set +e
           "$BUILD_DIR/misrc_capture" -h > /tmp/macos_capture_help.txt 2>&1
           RC_CAPTURE=$?

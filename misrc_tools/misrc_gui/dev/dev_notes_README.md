@@ -638,6 +638,19 @@ Recent capture regressions showed that small callback-gating changes can silentl
     in full as an error.
   - Checked live on the Forgejo Linux AppImage: the pasted line opened FLAC-Chop v1.2.2 with the marks.
   - Prompt log: `prompt_cut_markers_readme.md`, follow-up 2.
+- 2026-12-21, debug mode (harrypm: "make the debugging mode full scope add a small debugging guide"):
+  - `--debug` turns on everything at once: the verbose logs (`MISRC_DEBUG`), the paused / step / audio
+    traces, raylib's log and the Windows console. `--debug-log <file>` writes all of it to a file instead.
+    Both begin with a header: version, time, system, command line, settings file.
+  - Set up first thing in `main()` (`core/gui_debug.c`), because each source file keeps its first
+    `misrc_debug_enabled()` answer. The flags work anywhere on the command line.
+  - The log file is the way to keep the output on macOS (the administrator restart has no terminal and
+    drops environment variables) and from a Windows shortcut. A restarted instance continues the file.
+  - Windows: the debug console no longer replaces a file or a pipe the launcher gave the streams. That
+    also applies to `--debug-view`.
+  - Windows hazard: `common/utf8_argv.c` frees every argument by index at exit. Never replace or move an
+    `argv` entry there.
+  - Guide: `docs/DEBUGGING.md`. Prompt log: `prompt_debug_mode_readme.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
 

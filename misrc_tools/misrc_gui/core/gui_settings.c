@@ -177,6 +177,10 @@ static const char* get_settings_file_path(void) {
     return settings_path;
 }
 
+const char *gui_settings_file_path(void) {
+    return get_settings_file_path();
+}
+
 #if defined(_WIN32) || defined(_WIN64)
 static bool gui_settings_from_wide(char *dst, size_t cap, const wchar_t *src) {
     int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, src, -1, NULL, 0, NULL, NULL);

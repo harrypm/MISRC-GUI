@@ -19,3 +19,4 @@ enforces this layout.
 | [MONITOR_VIDEO_STAGE1.md](MONITOR_VIDEO_STAGE1.md) | Monitor video stage 1: MVD1 wire framing and RGB-to-I420 conversion |
 | [MONITOR_VIDEO_STAGE2.md](MONITOR_VIDEO_STAGE2.md) | Monitor video stage 2: decoded-frame handoff (framebox + sinks) |
 | [MACOS-CXADC.md](MACOS-CXADC.md) | macOS integration guide for CXADC capture |
+| [DEBUGGING.md](DEBUGGING.md) | Debug mode (`--debug`, `--debug-log <file>`) on Windows, macOS and Linux, what the log holds, what to send with a problem report |

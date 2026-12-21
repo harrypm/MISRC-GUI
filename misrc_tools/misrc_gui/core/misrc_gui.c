@@ -46,6 +46,7 @@ static void rescue_forward_signal(int sig)
 }
 #endif
 #include "gui_app.h"
+#include "gui_debug.h"     // --debug, --debug-log
 #include "gui_updater.h"
 #if !defined(__ANDROID__)
 #include "../../misrc_capture/misrc_capture_cli.h"
@@ -139,6 +140,9 @@ volatile atomic_int do_exit = 0;
 #define UI_FONT_ATLAS_SIZE 64
 static Font fonts[FONT_COUNT];
 
+// --debug / --debug-log (core/gui_debug.h): set once at the top of main().
+static bool s_debug_mode = false;
+
 // Clay error handler
 void clay_error_handler(Clay_ErrorData error) {
     fprintf(stderr, "Clay Error: %s\n", error.errorText.chars);
@@ -147,7 +151,8 @@ static void print_usage(const char *program_name) {
     fprintf(stdout,
             "MISRC GUI %s\n"
             "Usage:\n"
-            "  %s [--help] [--version] [--smoke-test] [--debug-view] [--config <path>] [--auto-connect]\n"
+            "  %s [--help] [--version] [--smoke-test] [--debug] [--debug-log <file>] [--debug-view]\n"
+            "     [--config <path>] [--auto-connect]\n"
             "     [--select-device <index-or-name>] [--simulate-device <kind>]\n"
             "     [--auto-capture] [--auto-record <seconds>]\n"
             "     [--check-update] [--update-dry-run] [--install-update [--yes]]\n"
@@ -169,7 +174,15 @@ static void print_usage(const char *program_name) {
             "--yes           explicit confirmation for --install-update.\n"
             "\n"
             "No arguments launch the GUI.\n"
-            "--debug-view enables verbose runtime logs.\n"
+            "--debug    debug mode: every verbose log and trace of the program, raylib's\n"
+            "           log and, on Windows, a console window to show them. Starts with\n"
+            "           the version, the system and the settings file in use.\n"
+            "           Guide: docs/DEBUGGING.md\n"
+            "--debug-log <file>  debug mode with all of that written to <file> instead\n"
+            "           (started empty on each run). The way to keep the output on\n"
+            "           macOS, where the program restarts itself with administrator\n"
+            "           rights, and from a Windows shortcut.\n"
+            "--debug-view  raylib's log and the Windows console only (older, narrower).\n"
             "--config <path> loads settings from <path> instead of the default\n"
             "           location (useful for automated GUI testing).\n"
             "--select-device <sel> pick the capture device at launch: a\n"
@@ -705,6 +718,10 @@ static int gui_find_reconnect_device(const gui_app_t *app, const gui_reconnect_t
 }
 
 #if defined(__APPLE__)
+// Debug mode: printed just before the administrator restart, which gives the
+// restarted program no terminal.
+static const char *s_macos_relaunch_note = NULL;
+
 static bool gui_append_text(char *dst, size_t dst_cap, size_t *len, const char *src)
 {
     if (!dst || !len || !src || dst_cap == 0) return false;
@@ -821,6 +838,7 @@ static int gui_macos_relaunch_as_admin_if_needed(int argc, char **argv)
         NULL
     };
 
+    if (s_macos_relaunch_note) fputs(s_macos_relaunch_note, stderr);
     pid_t pid = 0;
     int spawn_rc = posix_spawn(&pid, "/usr/bin/osascript", NULL, NULL, osascript_argv, environ);
     if (spawn_rc != 0) {
@@ -832,11 +850,26 @@ static int gui_macos_relaunch_as_admin_if_needed(int argc, char **argv)
 }
 #endif
 #if defined(_WIN32)
+// True when the stream was given a file or a pipe at launch: a shell
+// redirection, a terminal that works through pipes (MSYS2), a test harness.
+static bool gui_std_stream_redirected(DWORD which) {
+    const HANDLE handle = GetStdHandle(which);
+    if (handle == NULL || handle == INVALID_HANDLE_VALUE) return false;
+    const DWORD type = GetFileType(handle);
+    return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
+}
+
+// A stream that already has a file or a pipe keeps it: a console taking its
+// place left "MISRC.exe --debug-view > log.txt" with an empty file, and
+// showed nothing in terminals that work through pipes.
 static void gui_enable_debug_console(void) {
+    const bool out_redirected = gui_std_stream_redirected(STD_OUTPUT_HANDLE);
+    const bool err_redirected = gui_std_stream_redirected(STD_ERROR_HANDLE);
+    if (out_redirected && err_redirected) return;
     if (AttachConsole(ATTACH_PARENT_PROCESS) || AllocConsole()) {
-        FILE *stream = freopen("CONOUT$", "w", stdout);
+        FILE *stream = out_redirected ? stdout : freopen("CONOUT$", "w", stdout);
         (void)stream;
-        stream = freopen("CONOUT$", "w", stderr);
+        stream = err_redirected ? stderr : freopen("CONOUT$", "w", stderr);
         (void)stream;
         stream = freopen("CONIN$", "r", stdin);
         (void)stream;
@@ -961,6 +994,7 @@ static int gui_run_role_headless_server(const char *config_path,
     app.headless_server = true;
     gui_settings_set_override_path(config_path);
     gui_settings_load(&app.settings);
+    if (s_debug_mode) fprintf(stderr, "[DEBUG] settings file: %s\n", gui_settings_file_path());
     app.settings.net_mode = GUI_NET_MODE_SERVER;
     app.settings.capture_limit_seconds = 0;
     gui_app_init(&app);
@@ -1573,6 +1607,43 @@ static void gui_panel_settings_apply(gui_app_t *app) {
 
 int main(int argc, char **argv) {
     if (!file_init_utf8_argv(&argc, &argv)) return 1;
+    /* --debug / --debug-log <file>, wherever they stand on the command line:
+     * set up before anything else runs. Each source file keeps its first
+     * misrc_debug_enabled() answer, and the log file has to be in place
+     * before the first line is printed. */
+    gui_debug_args_t debug_args;
+    bool debug_log_open = false;
+    static char debug_log_path[FILE_PATH_MAX];
+    gui_debug_scan_args(argc, argv, &debug_args);
+    if (debug_args.enabled) {
+        char debug_log_error[FILE_PATH_MAX + 128] = "";
+        const bool debug_continues = gui_debug_run_continues();
+        s_debug_mode = true;
+        gui_debug_enable_env();
+        if (debug_args.log_path) {
+            if (gui_debug_log_absolute(debug_args.log_path, debug_log_path, sizeof(debug_log_path))) {
+#if !defined(_WIN32)
+                /* The absolute path takes the argument's place: an instance
+                 * the program restarts (macOS administrator rights) begins
+                 * in another folder. Not on Windows: nothing restarts there,
+                 * and utf8_argv.c frees every argument at exit. */
+                argv[debug_args.log_arg_index] = debug_log_path;
+#endif
+                debug_log_open = gui_debug_log_open(debug_log_path, debug_continues,
+                                                    debug_log_error, sizeof(debug_log_error));
+            } else {
+                snprintf(debug_log_error, sizeof(debug_log_error), "the file name is too long");
+            }
+        }
+#if defined(_WIN32)
+        if (!debug_log_open) gui_enable_debug_console();
+#endif
+        if (debug_args.log_path && !debug_log_open) {
+            fprintf(stderr, "misrc_gui: --debug-log: %s; the debug output stays here\n", debug_log_error);
+        }
+        gui_debug_print_header(MIRSC_TOOLS_VERSION, argc, argv,
+                               debug_log_open ? debug_log_path : NULL, debug_continues);
+    }
 #if MISRC_THRD_CORE_SET_AFFINITY
     {
         /* MISRC's own cores (common/threading.h): set before any thread
@@ -1640,6 +1711,23 @@ int main(int argc, char **argv) {
             continue;
         }
         if (strcmp(argv[i], "--debug-view") == 0) {
+            debug_view = true;
+            continue;
+        }
+        if (strcmp(a, "--debug") == 0) {
+            // Full debug mode, set up at the top of main(). A GUI flag: it
+            // must not route into the capture CLI. Includes --debug-view.
+            debug_view = true;
+            continue;
+        }
+        if (strcmp(a, "--debug-log") == 0) {
+            // --debug-log <file>: debug mode with the output in <file>.
+            // Consumes the next arg (same test as the scan at the top).
+            if (i + 1 >= argc || !gui_debug_log_value_ok(argv[i + 1])) {
+                fprintf(stderr, "--debug-log requires a <file> value\n");
+                return 1;
+            }
+            i++;
             debug_view = true;
             continue;
         }
@@ -1949,6 +2037,17 @@ int main(int argc, char **argv) {
     // misrc_capture_main handles --device-list/--devices, -a/-b/-r/-x, -f, -n/-t,
     // resample/audio opts, and prints full CLI usage on an incomplete combo.
     if (has_capture_arg && !headless_server) {
+        if (s_debug_mode) {
+            // The debug mode is already set up; the capture CLI does not
+            // know its two flags, so it gets the command line without them.
+            int capture_argc = 0;
+            char **capture_argv = gui_debug_strip_args(argc, argv, &capture_argc);
+            if (capture_argv) {
+                const int capture_rc = misrc_capture_main(capture_argc, capture_argv);
+                free(capture_argv);
+                return capture_rc;
+            }
+        }
         return misrc_capture_main(argc, argv);
     }
 #endif
@@ -2002,6 +2101,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 #if defined(__APPLE__)
+    if (s_debug_mode) {
+        s_macos_relaunch_note = debug_log_open
+            ? "[DEBUG] restarting with administrator rights; the log continues in the same file\n"
+            : "[DEBUG] restarting with administrator rights. macOS gives the restarted program no "
+              "terminal, so its output is lost: add --debug-log <file> to keep it\n";
+    }
     int elevate_rc = gui_macos_relaunch_as_admin_if_needed(argc, argv);
     if (elevate_rc > 0) {
         return 0;
@@ -2021,7 +2126,9 @@ int main(int argc, char **argv) {
 #endif
 
 #if defined(_WIN32)
-    if (debug_view) {
+    // --debug-view alone. The debug mode chose its output at the top of
+    // main(): a console here would take it back from the log file.
+    if (debug_view && !s_debug_mode) {
         gui_enable_debug_console();
     }
 #endif
@@ -2038,6 +2145,7 @@ int main(int argc, char **argv) {
     // so automated tests can launch the GUI with a pre-written config.
     gui_settings_set_override_path(config_path);
     gui_settings_load(&app.settings);
+    if (s_debug_mode) fprintf(stderr, "[DEBUG] settings file: %s\n", gui_settings_file_path());
 #if defined(__ANDROID__)
     // Render the existing UI without layout zoom on Android. The touch
     // viewport scales the whole frame, including its outer borders.

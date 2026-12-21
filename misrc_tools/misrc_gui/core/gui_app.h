@@ -882,6 +882,8 @@ void gui_settings_set_override_path(const char *path);
 // True when a --config override path is active (so startup logic can
 // respect the config instead of forcing defaults like Local mode).
 bool gui_settings_override_active(void);
+// The settings file in use: the --config path, else the platform default.
+const char *gui_settings_file_path(void);
 const char* gui_settings_get_desktop_path(void);
 
 // Best-effort folder picker for output_path. Returns true if changed.
