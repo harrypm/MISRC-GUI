@@ -323,6 +323,7 @@ struct gui_rf_decoder {
     double h_width_avg;   /* running H pulse width (5 MSPS samples): NTSC midpoint / PAL rising-edge timing */
     double first_eq, last_pulse, last_pulse_end, first_v;
     int eq_run, v_run, candidate_v_run, good_h;
+    bool eq_stepped;   /* this EQ train already absorbed its one head-switch time step */
     bool have_short_broad, have_split_broad, split_broad_weak;
     double short_broad_start, short_broad_end, split_broad_start;
     double split_tail_start, split_tail_end;
@@ -358,6 +359,14 @@ struct gui_rf_decoder {
 
 static bool rf_laserdisc(const gui_rf_decoder_t *d) {
     return d->profile==GUI_RF_PROFILE_PAL_LASERDISC || d->profile==GUI_RF_PROFILE_NTSC_LASERDISC;
+}
+
+/* An EQ train that can open a vertical: three measured half-line equalizers,
+ * or, when it absorbed a head-switch time step, the format's full count. A
+ * stepped train missing its first pulse to a dropout would otherwise take the
+ * second equalizer, half a line late, for the EQ/H parity reference. */
+static bool rf_eq_train_ready(const gui_rf_decoder_t *d) {
+    return d->eq_run>=3 && (!d->eq_stepped || d->eq_run>=d->p.eq_count);
 }
 
 static bool rf_8mm(const gui_rf_decoder_t *d) {
@@ -664,6 +673,19 @@ static double rf_track_coherence(const rf_complex_t *burst, const double *magnit
     return n ? hypot(re,im)/n : 0.0;
 }
 
+/* Coherence of unit burst phasors after removing `step` radians per line.
+ * Incremental rotation: one complex multiply per line, no per-line sincos. */
+static double rf_step_coherence(const rf_complex_t *unit, const bool *valid,
+                                int rows, double step) {
+    const double c=cos(step), s=-sin(step);
+    double rr=1.0, ri=0.0, re=0.0, im=0.0; int n=0;
+    for (int y=0; y<rows; ++y) {
+        if (valid[y]) { re+=unit[y].re*rr-unit[y].im*ri; im+=unit[y].re*ri+unit[y].im*rr; n++; }
+        const double t=rr*c-ri*s; ri=rr*s+ri*c; rr=t;
+    }
+    return n ? hypot(re,im)/n : 0.0;
+}
+
 static void rf_color_loss(gui_rf_decoder_t *d, const char *reason) {
     if (d->status.color_locked) {
         d->status.color_losses++;
@@ -694,6 +716,7 @@ static void rf_reacquire_sync(gui_rf_decoder_t *d) {
     d->v_head=d->v_count=0;
     d->in_pulse=false;d->last_kind=RF_PULSE_NONE;
     d->eq_run=d->v_run=d->candidate_v_run=0;
+    d->eq_stepped=false;
     d->have_short_broad=d->have_split_broad=false;
     d->split_follow_count=0;
     d->ready_fields=0;d->have_field=false;
@@ -1770,9 +1793,48 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
             d->track_mem[tp]=track_step; d->track_streak[tp]=1; d->track_known[tp]=true;
         }
     }
+    /* Colour-under frequency offset. The burst phase model assumes a
+     * carrier of exactly the format's H multiple (PAL VHS 40.125 fH). A
+     * recorder whose chroma reference was not locked to its source burst
+     * puts the carrier off that multiple: the Tugs PAL tape runs 133 Hz
+     * (2.1e-4) high, a steady ~3 degrees per line, ~2.5 turns over a field.
+     * Every burst was present yet the field's coherence fell to 0.07-0.11
+     * (acquire 0.40) and the whole tape decoded black-and-white; a VCR's
+     * burst-locked APC and vhs-decode follow such an offset. Take the
+     * residual per-line step that maximises this field's burst coherence,
+     * within +-10 degrees per line (~+-430 Hz; far inside the 90-degree
+     * track steps), zero included: coherence never falls below the plain
+     * track rotation's. A slope fitted from bursts two lines apart was
+     * tried first and dropped: on the Teletext Italy PAL tape (no offset)
+     * head-switch phase wander biased it +-0.1-0.8 degrees per line and
+     * the mean coherence fell 0.67 -> 0.56. Noise and monochrome stay far
+     * below the hold coherence: one fitted slope cannot align random
+     * bursts. 1-degree grid (inside the ~1.2-degree main lobe of a
+     * 300-line field), then 0.1 degree around the best. */
+    double line_drift=0.0;
+    if (!laserdisc && burst_count>8) {
+        rf_complex_t unit[RF_MAX_LINES];
+        for (int y=0; y<rows; ++y) {
+            if (!valid[y]) { unit[y].re=unit[y].im=0.0; continue; }
+            unit[y]=rf_rotate(burst[y],-track_step*y);
+            unit[y].re/=magnitudes[y]; unit[y].im/=magnitudes[y];
+        }
+        const double grid=RF_PI/180.0;
+        double best=rf_step_coherence(unit,valid,rows,0.0);
+        for (int i=-10; i<=10; ++i) if (i) {
+            const double c=rf_step_coherence(unit,valid,rows,i*grid);
+            if (c>best) { best=c; line_drift=i*grid; }
+        }
+        const double center=line_drift;
+        for (int i=-9; i<=9; ++i) if (i) {
+            const double c=rf_step_coherence(unit,valid,rows,center+i*grid*.1);
+            if (c>best) { best=c; line_drift=center+i*grid*.1; }
+        }
+    }
+    const double line_step=track_step+line_drift;
     rf_complex_t common={0,0};
     for (int y=0; y<rows; ++y) {
-        corrected[y]=rf_rotate(burst[y], -track_step*y);
+        corrected[y]=rf_rotate(burst[y], -line_step*y);
         if (valid[y]) { common.re+=corrected[y].re/magnitudes[y];
                        common.im+=corrected[y].im/magnitudes[y]; }
     }
@@ -1907,7 +1969,7 @@ static bool rf_render_field(gui_rf_decoder_t *d, double field_start, int parity,
                 if(amplitude_weight) gain[y]=(150.0/700.0)/(amplitude/amplitude_weight);
                 if(weight) {
                     if(hypot(sum.re,sum.im)>.65*weight) {
-                        phase=-atan2(sum.im,sum.re)-track_step*y;
+                        phase=-atan2(sum.im,sum.re)-line_step*y;
                         phase_supported=true;
                     }
                 }
@@ -2185,7 +2247,7 @@ static void rf_commit_pulse_mode(gui_rf_decoder_t *d, double start, double end,
     }
     if (kind==RF_PULSE_NONE) {
         if (allow_recovery && !d->have_split_broad && d->last_kind==RF_PULSE_EQ
-            && d->eq_run>=3 && d->last_h>0.0 && d->first_eq-d->last_h<=nominal*2.1
+            && rf_eq_train_ready(d) && d->last_h>0.0 && d->first_eq-d->last_h<=nominal*2.1
             && fabs(spacing-nominal*.5)<nominal*.12 && us>=13.0 && us<19.0) {
             d->have_short_broad=true;d->short_broad_start=start;d->short_broad_end=end;
         }
@@ -2323,18 +2385,43 @@ static void rf_commit_pulse_mode(gui_rf_decoder_t *d, double start, double end,
         d->status.h_locked=d->good_h>=20;
         d->eq_run=0; d->v_run=0;
     } else if (kind==RF_PULSE_EQ) {
-        if (d->last_kind==RF_PULSE_EQ && fabs(spacing-nominal*.5)<nominal*.12)
+        /* A tape whose line rate is off nominal (Tugs PAL tape: 63.95 us
+         * lines, 10-15 us short per field) catches up at the head switch, in
+         * one time step. When the playback deck switches inside the pre-EQ
+         * train (there: after its 3rd / 4th pulse, every field), only one or
+         * two equalizers follow on the new timing and the train never
+         * reached three, so every field was rejected for EQ cadence. The DdD
+         * PAL high-gain test tape steps 6-8 us before its last pre-EQ: 111
+         * of 400 fields over 8 s were rejected. One step of 0.12-0.25 line
+         * (8-16 us) per train, after at least two measured half-line
+         * equalizers, continues the count; the train then needs its full
+         * count (rf_eq_train_ready). k=2 covers a backward step whose first
+         * equalizer fell inside the ripple window above. first_eq stays on
+         * the pre-step grid, the same timing as last_h, so the EQ/H parity
+         * test is unaffected. LaserDisc has no head switch. */
+        double step=spacing-nominal*.5;
+        int stepped=0;
+        if (d->last_kind==RF_PULSE_EQ && !d->eq_stepped && !rf_laserdisc(d)) {
+            if (d->eq_run>=2 && spacing>=nominal*.35 && fabs(step)>=nominal*.12
+                && fabs(step)<nominal*.25)
+                stepped=1;
+            else if (d->eq_run>=3 && spacing-nominal>=-nominal*.25
+                     && spacing-nominal<-nominal*.12)
+                stepped=2;
+        }
+        if (d->last_kind==RF_PULSE_EQ && fabs(step)<nominal*.12)
             d->eq_run++;
-        else { d->eq_run=1; d->first_eq=start; }
+        else if (stepped) { d->eq_run+=stepped; d->eq_stepped=true; }
+        else { d->eq_run=1; d->first_eq=start; d->eq_stepped=false; }
         d->v_run=0;
     } else if (kind==RF_PULSE_V) {
         /* Broad pulses may confirm an intact preceding EQ train after a
          * fragmented first broad pulse. H or an isolated EQ invalidates that
          * origin: later broad pulses must not revive its stale first_eq. */
-        if (d->eq_run>=3 && d->last_kind==RF_PULSE_V
+        if (rf_eq_train_ready(d) && d->last_kind==RF_PULSE_V
             && fabs(spacing-nominal*.5)<nominal*.12)
             d->v_run++;
-        else if (d->last_kind==RF_PULSE_EQ && d->eq_run>=3
+        else if (d->last_kind==RF_PULSE_EQ && rf_eq_train_ready(d)
                  && fabs(spacing-nominal*.5)<nominal*.12) {
             d->v_run=1; d->first_v=start;
         } else d->v_run=0;
