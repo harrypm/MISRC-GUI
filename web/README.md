@@ -27,6 +27,11 @@ Command-line options go in the URL: `index.html?args=<options>`, for example
 `?args=--select-device%20Simulated%20--auto-capture%20--panel-view%20b:video`.
 Without `args` the page starts Test Gen capturing.
 
+Player mode: the "Open FLAC..." button (bottom left), or drag a FLAC onto a
+channel row. `index.html?file=<url>` fetches a file from the same site (a
+small bundled sample) and opens it as `misrc_gui <file>` does. Files are
+read into the tab's memory and never leave the computer.
+
 ## What differs from the desktop build
 
 - No USB or capture devices: hsdaoh is a zero-device stub
@@ -50,10 +55,12 @@ Without `args` the page starts Test Gen capturing.
 
 ## Open items
 
-- Player mode: a FLAC dropped on the canvas goes through the existing drop
-  handler (Emscripten's GLFW writes it into the in-memory file system), so the
-  whole file has to fit in memory. Large captures need a file picker that
-  reads on demand (WasmFS + OPFS, or a worker-side reader).
+- Player mode reads the whole file into memory (Emscripten's GLFW drop path
+  and `?file=` both use the in-memory file system), so a capture has to fit
+  in the 4 GB wasm32 memory with everything else; keep it to a few hundred
+  MB. Large captures need on-demand reads (WasmFS + OPFS, or a worker-side
+  reader). The GUI's own Browse button (zenity / kdialog on Linux) does not
+  work in the page yet; the "Open FLAC..." button stands in for it.
 - Settings persistence (IDBFS), audio output check, keyboard focus on mobile,
   touch input, Safari and Firefox checks.
 - Size: about 4.5 MB of wasm (1.8 MB gzipped) plus 0.5 MB of JS.
