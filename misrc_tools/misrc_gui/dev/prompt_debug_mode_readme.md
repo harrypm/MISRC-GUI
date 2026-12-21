@@ -50,6 +50,9 @@ Three things made a complete log hard to get:
   - With capture options the launch still becomes the capture CLI. It gets the stripped copy, so
     `MISRC.exe --debug -a out.flac ...` shows the CLI's output in a console on Windows, where the release
     has no separate `misrc_capture.exe`.
+  - `misrc_capture/misrc_capture.c`: built into the GUI (`-DMISRC_CAPTURE_EMBEDDED=1` in `meson.build`) its
+    `main` uses the command line it is given and leaves `file_init_utf8_argv()` out. See "Found on the
+    way" for why.
   - `[DEBUG] settings file: <path>` after the settings load (GUI and headless server). New accessor
     `gui_settings_file_path()` in `core/gui_settings.c`.
   - `gui_enable_debug_console()` leaves a stream alone when the launcher gave it a file or a pipe. This
@@ -81,6 +84,16 @@ Three things made a complete log hard to get:
   the same string twice there. So Windows keeps `argv` as it is, and the capture CLI gets a copy.
 - With no GLX at all (`Xvfb -extension GLX`) the software-rendering retry fails as well and the second
   instance ends with a segmentation fault inside raylib. The same happens without `--debug`. Not changed here.
+- Found by the Windows runner (Forgejo run #15, a2a47c7): `debug_cli` failed on "capture CLI launch: it
+  never sees --debug". The capture CLI built into the GUI began with its own `file_init_utf8_argv()`. On
+  Windows that call hands back the whole process command line, so the copy without the flags was dropped and
+  getopt stopped on `--debug`: `MISRC.exe --debug -a out.flac` would have ended with "unknown option --
+  debug". On POSIX the call changes nothing, which is why Linux and macOS passed.
+  - Fix: built into the GUI, that `main` uses the command line it is given (`MISRC_CAPTURE_EMBEDDED`). The
+    GUI's own `main` has converted it to UTF-8 already.
+  - The test's first version had a second check that could not fail: it looked for the unknown option's name
+    in all of stderr, and the header's command line always has it. Both checks now read only the CLI's own
+    complaint line.
 
 ## Tests
 
@@ -92,11 +105,15 @@ Three things made a complete log hard to get:
   another flag leaves stdout the version alone and puts the header first on stderr; with both streams
   sent to one file, as a shell does for `> log.txt 2>&1`, the header and the version are in it; `--debug-log` leaves
   both streams empty and the file complete; a relative name lands in the working folder; a restarted
-  instance continues the file; capture options still reach the capture CLI, which never sees `--debug`;
-  no file name exits 1; a file that cannot be opened does not stop the program.
+  instance continues the file; started with no stdout and no stderr at all the file still gets everything
+  (Windows: no console and no standard handles, the way a shortcut starts it; POSIX: both descriptors
+  closed, so the log's own descriptor is 1); capture options still reach the capture CLI, whose one
+  complaint is about its own unknown option and not about `--debug`, on the terminal and with `--debug-log`
+  in the file; no file name exits 1; a file that cannot be opened does not stop the program.
 - `ci_guard_tests.py`: new "debug mode contract" (the scan stands before the argument loop, the five
-  variables, AppRun, the meson entries, the guide and its index row, the CI test lines). AppRun's runtime
-  check launches with `--debug` and `--debug-log <file>` as well.
+  variables, AppRun, the meson entries, the built-in capture CLI's guarded `file_init_utf8_argv()`, the
+  guide and its index row, the CI test lines). AppRun's runtime check launches with `--debug` and
+  `--debug-log <file>` as well.
 - CI: both Windows jobs and the macOS build job now run `gui_debug` and `debug_cli`. The log file's
   Windows branch only runs there.
 - Local gate on Linux: 80/80 tests, guard tests 59 PASS (54 static).
@@ -112,8 +129,33 @@ Three things made a complete log hard to get:
   - Forced retry (`Xvfb -extension GLX`): the log shows the first header, GLFW's error, "retrying with
     software rendering" and the second header marked "continued".
 
+## On the runners
+
+Run numbers are Forgejo's own (`harrypm/MISRC-GUI-ci`). Run #14 (a299bbd) was cut off after 3 minutes by the
+push of a2a47c7.
+
+Run #15 (a2a47c7):
+
+- Windows x64 (windows-pc, MSYS2 UCRT64, Windows 10 build 19045): `gui_debug` passed, the first run of the
+  log file's Windows branch. `debug_cli` passed every check but one, the capture CLI launch (see "Found on
+  the way"). Passed there: `--debug` with pipes and with both streams sent to one file (the console leaves
+  them alone), `--debug-log` (streams empty, header first, a new run starts the file empty, a restarted
+  instance continues it), a relative name, no file name, a file that cannot be opened.
+- macOS Intel (macmini-intel) and Apple Silicon (mbp-m1): `gui_debug` and `debug_cli` passed on both.
+- Linux x86_64: 78 tests passed and 2 were skipped, the same two as before (`gui_polyline_ab`,
+  `thread_rtkit`). Linux arm64 and Android built. The guard-test jobs on Linux, macOS and Windows passed
+  with the new contract.
+- No compiler warning from a new or changed file on any system, and no `::warning` / `::error` line in any
+  log. Warning counts against run #13: Linux x86_64 225 and 225, Linux arm64 112 and 112. Android 45 and
+  49: the same soxr `_Bool` warnings; in the older log parallel compilers printed some of them on shared
+  lines.
+- Live on the run's Linux AppImage (`dev-2026-12-21-a2a47c7`, through AppRun, Ubuntu 22.04 container, Xvfb):
+  `--debug-log ../w/appimage-session.log` from `/tmp` with `tape_20msps.flac` wrote 205 lines in 10 s, and
+  the AppImage's own stdout and stderr stayed at 0 bytes.
+
 ## Not verified
 
-- Anything on real Windows or macOS before the CI run below: the Windows branches are compile-checked only.
 - macOS with the administrator restart and `--debug-log` (it needs a person at the password prompt).
-- Windows by hand: the console window from a shortcut, and `> log.txt 2>&1` in Command Prompt and PowerShell.
+- Windows by hand: the console window `--debug` opens from a shortcut, and `> log.txt 2>&1` typed in Command
+  Prompt and PowerShell (the tests hand the program pipes and a file the way those shells do).
+- Windows arm64: no local runner. It runs both tests for the first time in the GitHub release run.

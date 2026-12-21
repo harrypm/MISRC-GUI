@@ -13,8 +13,10 @@ Covers what the unit test (gui_debug_test.c) cannot see from the outside:
   streams the program was started with;
 - a relative log name ends up under the working folder (POSIX);
 - a new run starts the file empty, a restarted instance continues it;
+- started with no stdout and no stderr at all (a Windows shortcut; closed
+  descriptors on POSIX) the log file still gets everything;
 - with capture options the launch still becomes the capture CLI, which
-  never sees the two flags;
+  never sees the two flags, on the terminal and with a log file;
 - --debug-log without a file name fails with a clear message;
 - a log file that cannot be opened keeps the program running, with the
   reason and the debug output on stderr."""
@@ -51,6 +53,14 @@ def run(args, cwd, extra_env=None):
 
 def lines_of(text):
     return [line.rstrip("\r") for line in text.splitlines()]
+
+
+def option_complaints(lines):
+    """The lines in which the capture CLI's getopt says it does not know an
+    option: glibc "unrecognized option '--x'", macOS "unrecognized option
+    `--x'", MinGW "unknown option -- x". [DEBUG] lines are the GUI's own."""
+    words = ("unrecognized option", "unknown option", "invalid option", "illegal option")
+    return [line for line in lines if not line.startswith("[DEBUG]") and any(w in line for w in words)]
 
 
 def names_file(lines, path):
@@ -92,8 +102,7 @@ def main():
                   f"{args}: the header names the time and the system")
             check(any(l.startswith("[DEBUG] command: ") and "--debug" in l for l in err_lines),
                   f"{args}: the header shows the command line")
-            check("unrecognized option" not in err and "invalid option" not in err,
-                  f"{args}: --debug stays out of the capture CLI")
+            check(not option_complaints(err_lines), f"{args}: --debug stays out of the capture CLI")
 
         # --debug with both streams sent to one file, as a shell does for
         # "> log.txt 2>&1" (the runs above used pipes).
@@ -137,6 +146,23 @@ def main():
               f"a restarted instance continues the log ({headers!r})")
         check(text.count(version) == 2, "both runs' output is in the file")
 
+        # Started with no stdout and no stderr at all: the log file still
+        # gets everything.
+        bare_log = tmp / "bare.log"
+        if os.name == "nt":
+            # The way a shortcut starts it: no console, no standard handles.
+            res = subprocess.run([GUI, "--debug-log", str(bare_log), "--version"], cwd=str(tmp), env=env,
+                                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0x00000008), timeout=60)
+        else:
+            # Both descriptors closed, as some launchers leave them: the
+            # log's own descriptor is then 1 itself.
+            res = subprocess.run(["/bin/sh", "-c", 'exec "$0" "$@" >&- 2>&-', GUI, "--debug-log", str(bare_log),
+                                  "--version"], cwd=str(tmp), env=env, stdin=subprocess.DEVNULL, timeout=60)
+        text = lines_of(bare_log.read_text(encoding="utf-8", errors="replace")) if bare_log.is_file() else []
+        check(res.returncode == 0 and bool(text) and text[0] == f"{HEADER}{version} debug log" and version in text,
+              f"--debug-log without stdout and stderr: the header and the version are in the file "
+              f"(rc {res.returncode}, {text[:2]!r})")
+
         # A relative name is taken from the working folder.
         rc, out, err = run(["--debug-log", "relative.log", "--version"], tmp)
         rel = tmp / "relative.log"
@@ -147,12 +173,27 @@ def main():
                   "and the header shows its full path")
 
         # Capture options: the capture CLI runs, in debug mode, and is not
-        # handed --debug (it would stop on an option it does not know).
+        # handed --debug (it would stop on an option it does not know). Only
+        # its own lines count: the header's command line names every argument.
+        # On Windows the CLI used to read the process command line again and
+        # met --debug there.
         rc, out, err = run(["--debug", "--no-such-capture-option"], tmp)
+        complaints = option_complaints(lines_of(err))
         check(HEADER in err, "capture CLI launch: the debug header is printed")
-        check("no-such-capture-option" in err, f"capture CLI launch: it reports its own unknown option ({err[-300:]!r})")
-        check("--debug'" not in err and "-- debug" not in err and "`--debug" not in err,
-              "capture CLI launch: it never sees --debug")
+        check(len(complaints) == 1 and "no-such-capture-option" in complaints[0],
+              f"capture CLI launch: its one complaint is its own unknown option, not --debug ({complaints!r})")
+
+        # The same with a log file: the CLI's output is in the file, and it
+        # was handed neither --debug-log nor the file name.
+        cli_log = tmp / "cli.log"
+        rc, out, err = run(["--debug-log", str(cli_log), "--no-such-capture-option"], tmp)
+        text = lines_of(cli_log.read_text(encoding="utf-8", errors="replace")) if cli_log.is_file() else []
+        complaints = option_complaints(text)
+        check(out == "" and err == "",
+              f"capture CLI launch with --debug-log: nothing on the streams ({out[-200:]!r}, {err[-200:]!r})")
+        check(bool(text) and text[0] == f"{HEADER}{version} debug log", f"and the header is first in the file ({text[:1]!r})")
+        check(len(complaints) == 1 and "no-such-capture-option" in complaints[0],
+              f"and the CLI's one complaint is its own unknown option ({complaints!r})")
 
         # No file name: a clear error, not a file called after the next flag.
         for args in (["--debug-log"], ["--debug-log", "--version"]):

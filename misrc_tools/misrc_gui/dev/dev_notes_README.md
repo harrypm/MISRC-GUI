@@ -650,6 +650,10 @@ Recent capture regressions showed that small callback-gating changes can silentl
     also applies to `--debug-view`.
   - Windows hazard: `common/utf8_argv.c` frees every argument by index at exit. Never replace or move an
     `argv` entry there.
+  - Windows hazard: `file_init_utf8_argv()` hands back the whole process command line on every call. Code
+    that is given a shortened command line must not call it again. The capture CLI built into the GUI did,
+    and met `--debug` (found by the Windows runner in Forgejo run #15); it is now built with
+    `MISRC_CAPTURE_EMBEDDED` and uses the command line the GUI gives it.
   - Guide: `docs/DEBUGGING.md`. Prompt log: `prompt_debug_mode_readme.md`.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)

@@ -1398,6 +1398,20 @@ def check_debug_mode_contract(repo_root: Path) -> int:
     for snippet in ("'misrc_gui/core/gui_debug.c',", "test('gui_debug', gui_debug_test", "test('debug_cli', path_test_python,"):
         if snippet not in meson:
             return fail(f"meson.build: missing debug mode source or test: {snippet}")
+    # The capture CLI inside the GUI must use the command line it is handed
+    # (the copy without the two flags). On Windows file_init_utf8_argv() hands
+    # back the whole process command line, so a call in that main puts --debug
+    # in front of the CLI's getopt again (Forgejo run #15, Windows x64).
+    if "c_args: cflags + ['-Dmain=misrc_capture_main', '-DMISRC_CAPTURE_EMBEDDED=1'])" not in meson:
+        return fail("meson.build: the GUI's copy of misrc_capture.c must be built with -DMISRC_CAPTURE_EMBEDDED=1")
+    capture_c = read_text(repo_root / "misrc_tools/misrc_capture/misrc_capture.c")
+    capture_main_at = capture_c.find("int main(int argc, char **argv)")
+    guarded_init = ("#if !defined(MISRC_CAPTURE_EMBEDDED)\n"
+                    "    if (!file_init_utf8_argv(&argc, &argv)) return 1;\n"
+                    "#endif\n")
+    if (capture_main_at < 0 or capture_c.count("file_init_utf8_argv(&argc, &argv)") != 1
+            or guarded_init not in capture_c[capture_main_at:]):
+        return fail("misrc_capture.c: main() must call file_init_utf8_argv() only when it is not built into the GUI")
     # The log file's Windows and macOS branches only run on those runners.
     workflow = read_text(repo_root / ".github/workflows/build.yml")
     if workflow.count("--no-rebuild --print-errorlogs flac_writer_affinity gui_debug debug_cli") != 2:

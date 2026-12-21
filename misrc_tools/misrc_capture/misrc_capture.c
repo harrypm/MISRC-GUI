@@ -1212,7 +1212,13 @@ void print_level(char ch, uint16_t level) {
 
 int main(int argc, char **argv)
 {
+#if !defined(MISRC_CAPTURE_EMBEDDED)
     if (!file_init_utf8_argv(&argc, &argv)) return 1;
+#endif
+    /* Built into the GUI (misrc_capture_main) the caller's command line is
+     * used as it is: it is UTF-8 already, and it can be a shortened one (the
+     * GUI takes its --debug / --debug-log <file> out). On Windows a call to
+     * file_init_utf8_argv() here hands back the whole process command line. */
 //set pipe mode to binary in windows
 #if defined(_WIN32) || defined(_WIN64)
 	_setmode(_fileno(stdout), O_BINARY);

@@ -867,7 +867,7 @@ and 4.
   - Tested on windows-pc with a throwaway workflow on a temporary branch, since deleted. A stand-in
     `msys64` held `ping.exe` running from inside it, a read-only file and a partial download. The step
     cleared it on the first try.
-- Forgejo run #9 (b03e3ff): every core job passed, Windows x64 included. Its first MSYS2 attempt worked,
+- Forgejo run #10 (b03e3ff): every core job passed, Windows x64 included. Its first MSYS2 attempt worked,
   so the new steps were skipped. mbp-m1 fell asleep again in the macOS arm64 job.
 - Pushed main to GitHub: 8755ff1..b03e3ff. GitHub run 50530200590 on b03e3ff: every job passed, 8 min for the
   whole run.

@@ -961,6 +961,9 @@ if raylib_dep.found()
   # Headless CLI capture mode: compile misrc_capture.c into the GUI binary
   # (non-Android only) with main renamed to misrc_capture_main, so the GUI
   # binary can run as the full misrc_capture CLI when capture args are passed.
+  # MISRC_CAPTURE_EMBEDDED: that main takes the command line the GUI gives it
+  # (UTF-8 already, without the GUI's --debug / --debug-log <file>) and does
+  # not read the process's own again, which on Windows would bring them back.
   # The static lib's extern symbols (usage/list_devices/audio_file_writer/etc.)
   # are unique to this TU and don't collide with the GUI's; common symbols are
   # resolved from the GUI's own common/ objects at link time.
@@ -992,7 +995,7 @@ if raylib_dep.found()
                 version_target,
                 include_directories: include_directories('misrc_capture'),
                 dependencies: deps,
-                c_args: cflags + ['-Dmain=misrc_capture_main'])
+                c_args: cflags + ['-Dmain=misrc_capture_main', '-DMISRC_CAPTURE_EMBEDDED=1'])
     gui_extra_link_with += [ misrc_capture_cli_lib ]
   endif
 
