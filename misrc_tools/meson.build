@@ -961,7 +961,9 @@ if raylib_dep.found()
                     '-sSTACK_SIZE=2MB', '-sDEFAULT_PTHREAD_STACK_SIZE=2MB',
                     '-sPTHREAD_POOL_SIZE=24', '-sENVIRONMENT=web,worker',
                     '-sEXIT_RUNTIME=0', '-sFORCE_FILESYSTEM=1',
-                    '-sEXPORTED_RUNTIME_METHODS=FS,callMain',
+                    # HEAPF32: raylib's miniaudio reads Module.HEAPF32 in its Web
+                    # Audio callback (Audio Mon aborted without it).
+                    '-sEXPORTED_RUNTIME_METHODS=FS,callMain,HEAPF32',
                     '-sEXPORTED_FUNCTIONS=_main,_malloc,_free',
                     '--profiling-funcs', '-lm']
     sources_gui += 'misrc_capture/simple_capture/simple_capture_android.c'
