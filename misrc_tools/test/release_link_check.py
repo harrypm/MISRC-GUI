@@ -43,8 +43,10 @@ there (the raw CDN can lag minutes behind the push).
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -86,19 +88,43 @@ def run_curl(args, timeout=CURL_TIMEOUT_S + 10):
         return None
 
 
+# curl exit codes for network trouble on the runner, not a bad URL: could not
+# resolve proxy / host, could not connect, timeout, TLS handshake, empty
+# reply, send / receive error. Forgejo runs #19 and #21 (2026-12-21/22) each
+# failed on one "Could not resolve host" on decode-station while the same
+# asset resolved earlier in the job, so these are retried.
+CURL_NETWORK_RCS = {5, 6, 7, 28, 35, 52, 55, 56}
+HEAD_CHECK_ATTEMPTS = 3
+HEAD_CHECK_RETRY_S = 10
+
+
 def head_check_url(url: str) -> tuple:
-    """HEAD-check a URL following redirects. Returns (ok, detail)."""
-    proc = run_curl([
-        "curl", "-sSIL", "--max-time", str(CURL_TIMEOUT_S),
-        "-o", "/dev/null", "-w", "%{http_code}", url,
-    ])
-    if proc is None:
-        return False, "curl unavailable or timed out"
-    code = (proc.stdout or "").strip()
-    if proc.returncode != 0:
-        err = (proc.stderr or "").strip()[:160]
-        return False, f"HTTP {code or '?'} (curl rc={proc.returncode}) {err}"
-    return code == "200", f"HTTP {code}"
+    """HEAD-check a URL following redirects. Returns (ok, detail).
+
+    Network errors (CURL_NETWORK_RCS, or curl timing out) are retried up to
+    HEAD_CHECK_ATTEMPTS times; an HTTP answer, good or bad, is final."""
+    detail = "curl unavailable or timed out"
+    for attempt in range(1, HEAD_CHECK_ATTEMPTS + 1):
+        proc = run_curl([
+            "curl", "-sSIL", "--max-time", str(CURL_TIMEOUT_S),
+            "-o", "/dev/null", "-w", "%{http_code}", url,
+        ])
+        if proc is None:
+            detail = "curl unavailable or timed out"
+            retry = shutil.which("curl") is not None
+        else:
+            code = (proc.stdout or "").strip()
+            if proc.returncode == 0:
+                return code == "200", f"HTTP {code}"
+            err = (proc.stderr or "").strip()[:160]
+            detail = f"HTTP {code or '?'} (curl rc={proc.returncode}) {err}"
+            retry = proc.returncode in CURL_NETWORK_RCS
+        if not retry or attempt == HEAD_CHECK_ATTEMPTS:
+            break
+        print(f"retry {attempt}/{HEAD_CHECK_ATTEMPTS - 1} in {HEAD_CHECK_RETRY_S}s: {url}: {detail}",
+              file=sys.stderr)
+        time.sleep(HEAD_CHECK_RETRY_S)
+    return False, detail
 
 
 def extract_manifest_url_from_app() -> str:
