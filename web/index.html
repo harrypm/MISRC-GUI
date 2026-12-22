@@ -15,7 +15,8 @@
             justify-content: center; flex-direction: column; gap: 8px;
             pointer-events: none; text-align: center; padding: 16px; }
   #status.hidden { display: none; }
-  #status .err { color: #f88; max-width: 40em; }
+  #status .err { color: #f88; max-width: 40em; white-space: pre-wrap; text-align: left;
+                 background: rgba(0, 0, 0, 0.85); padding: 8px 12px; border-radius: 4px; }
   #open { position: fixed; left: 150px; bottom: 3px; padding: 1px 10px;
           font: 12px system-ui, sans-serif; color: #ddd; background: #2c2c34;
           border: 1px solid #555; border-radius: 4px; cursor: pointer; opacity: 0.85; }
@@ -101,7 +102,17 @@
     }
     e.target.value = '';
   });
-  window.addEventListener('error', (e) => showError(String(e.message || e)));
+  // Show where an uncaught error came from (file:line and the first stack
+  // lines), so a screenshot of the page is enough to report it.
+  function describeError(e) {
+    const err = e.error || e.reason;
+    let text = String((err && err.message) || e.message || err || e);
+    if (e.filename) text += '\n' + e.filename.split('/').pop() + ':' + e.lineno + ':' + e.colno;
+    if (err && err.stack) text += '\n' + String(err.stack).split('\n').slice(0, 8).join('\n');
+    return text;
+  }
+  window.addEventListener('error', (e) => showError(describeError(e)));
+  window.addEventListener('unhandledrejection', (e) => showError(describeError(e)));
   if (window.crossOriginIsolated) {
     const script = document.createElement('script');
     script.src = 'misrc_gui.js';
