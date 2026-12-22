@@ -3304,9 +3304,7 @@ void gui_waveform_panel_register(void) {
 void gui_waveform_apply_generator_defaults(gui_app_t *app) {
     if (!app) return;
 
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-        /* spin */
-    }
+    gui_panel_config_lock(app);
 
     const waveform_signal_type_t want[2] = { WAVE_SIGNAL_CVBS, WAVE_SIGNAL_FM_RF };
     channel_panel_config_t *configs[2] = { &app->panel_config_a, &app->panel_config_b };

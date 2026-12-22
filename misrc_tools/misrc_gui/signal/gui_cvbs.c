@@ -10922,9 +10922,7 @@ bool gui_video_apply_name_hints(gui_app_t *app, int channel, const char *path,
     int dec, sys, fam, mm8;
     if (!video_name_hint(path, &dec, &sys, &fam, &mm8)) return false;
     bool any = false;
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-        /* spin */
-    }
+    gui_panel_config_lock(app);
     channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
     for (int slot = 0; slot < panel_slot_count(cfg); slot++) {
         const panel_view_type_t view = panel_slot_view(cfg, slot);
@@ -12328,9 +12326,7 @@ void gui_video_follow_generator_system(gui_app_t *app, int system) {
     if (!app || system < 0 || system > 3) return;
 
     bool any = false;
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-        /* spin */
-    }
+    gui_panel_config_lock(app);
     channel_panel_config_t *configs[2] = { &app->panel_config_a,
                                            &app->panel_config_b };
     for (int ch = 0; ch < 2; ch++) {
@@ -12393,9 +12389,7 @@ int gui_video_testgen_rf(gui_app_t *app, int channel, int system, int gen_format
     else
         snprintf(spec, sizeof(spec), "rf:%s:%s", s_video_sys_names[system], fam_token[gen_format]);
     int changed = 0;
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-        /* spin */
-    }
+    gui_panel_config_lock(app);
     channel_panel_config_t *cfg = channel ? &app->panel_config_b : &app->panel_config_a;
     for (int slot = 0; slot < panel_slot_count(cfg); slot++) {
         if (panel_slot_view(cfg, slot) != PANEL_VIEW_CVBS) continue;

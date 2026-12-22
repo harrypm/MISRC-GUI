@@ -1222,8 +1222,7 @@ static void gui_rtl_default_layout(gui_app_t *app) {
     const bool rtl = app->selected_device >= 0 && app->selected_device < app->device_count &&
                      app->devices[app->selected_device].type == DEVICE_TYPE_RTLSDR;
     if (rtl && !was_rtl && s_rtl_layout_enabled && panel_view_type_available(PANEL_VIEW_DEMOD)) {
-        while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-        }
+        gui_panel_config_lock(app);
         panel_config_set_split(&app->panel_config_a, false);
         panel_config_set_left_view(&app->panel_config_a, PANEL_VIEW_DEMOD);
         atomic_flag_clear(&app->panel_config_lock);
@@ -1280,8 +1279,7 @@ static void gui_debug_view_switch(gui_app_t *app) {
     }
     if (GetTime() < at) return;
     state = 2;
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
-    }
+    gui_panel_config_lock(app);
     (void)gui_apply_panel_view_spec(app, spec, "MISRC_DEBUG_VIEW_SWITCH");
     atomic_flag_clear(&app->panel_config_lock);
 }
@@ -1579,7 +1577,7 @@ static void gui_panel_settings_capture(gui_app_t *app) {
         char *views = ch ? app->settings.panel_view_b : app->settings.panel_view_a;
         char *decs = ch ? app->settings.video_decoder_b : app->settings.video_decoder_a;
         const size_t vsz = sizeof(app->settings.panel_view_a), dsz = sizeof(app->settings.video_decoder_a);
-        while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+        gui_panel_config_lock(app);
         const int n = panel_slot_count(cfg);   /* 1 / 2 / 4: Single / Split / Quad */
         panel_view_type_t v[PANEL_SLOT_MAX];
         char d[PANEL_SLOT_MAX][48];

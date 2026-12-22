@@ -2501,7 +2501,7 @@ static void gui_record_open_session_log(gui_app_t *app, const gui_record_output_
 
     bool cvbs_preview_a = false;
     bool cvbs_preview_b = false;
-    while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+    gui_panel_config_lock(app);
     cvbs_preview_a = gui_record_cvbs_preview_enabled_locked(&app->panel_config_a);
     cvbs_preview_b = gui_record_cvbs_preview_enabled_locked(&app->panel_config_b);
     atomic_flag_clear(&app->panel_config_lock);

@@ -172,7 +172,7 @@ static bool handle_layout_dropdown(gui_app_t *app, int ch) {
         if (Clay_PointerOver(CLAY_IDI("LayoutOptSingle", ch))) {
             bool cvbs_before = false;
             bool cvbs_after = false;
-            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            gui_panel_config_lock(app);
             cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
             panel_config_set_layout(config, 0);
             cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
@@ -186,7 +186,7 @@ static bool handle_layout_dropdown(gui_app_t *app, int ch) {
         if (Clay_PointerOver(CLAY_IDI("LayoutOptSplit", ch))) {
             bool cvbs_before = false;
             bool cvbs_after = false;
-            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            gui_panel_config_lock(app);
             cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
             panel_config_set_layout(config, 1);
             cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
@@ -201,7 +201,7 @@ static bool handle_layout_dropdown(gui_app_t *app, int ch) {
         if (quad_full || Clay_PointerOver(CLAY_IDI("LayoutOptQuad", ch))) {
             bool cvbs_before = false;
             bool cvbs_after = false;
-            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            gui_panel_config_lock(app);
             cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
             panel_config_set_layout(config, quad_full ? 3 : 2);
             cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
@@ -232,7 +232,7 @@ static bool handle_left_view_dropdown(gui_app_t *app, int ch) {
             if (Clay_PointerOver(CLAY_IDI("LeftViewOpt", ch * 32 + vt))) {
                 bool cvbs_before = false;
                 bool cvbs_after = false;
-                while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+                gui_panel_config_lock(app);
                 cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
                 panel_config_set_left_view(config, (panel_view_type_t)vt);
                 cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
@@ -267,7 +267,7 @@ static bool handle_right_view_dropdown(gui_app_t *app, int ch) {
             if (Clay_PointerOver(CLAY_IDI("RightViewOpt", ch * 32 + vt))) {
                 bool cvbs_before = false;
                 bool cvbs_after = false;
-                while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+                gui_panel_config_lock(app);
                 cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
                 panel_config_set_right_view(config, (panel_view_type_t)vt);
                 cvbs_after = cvbs_preview_enabled_for_channel_locked(config);
@@ -299,7 +299,7 @@ static bool handle_bottom_view_dropdown(gui_app_t *app, int ch, int slot) {
         if (!panel_view_type_available((panel_view_type_t)vt)) continue;
         if (Clay_PointerOver(slot == 2 ? CLAY_IDI("BlViewOpt", ch * 32 + vt)
                                        : CLAY_IDI("BrViewOpt", ch * 32 + vt))) {
-            while (atomic_flag_test_and_set(&app->panel_config_lock)) {}
+            gui_panel_config_lock(app);
             const bool cvbs_before = cvbs_preview_enabled_for_channel_locked(config);
             panel_config_set_slot_view(config, slot, (panel_view_type_t)vt);
             const bool cvbs_after = cvbs_preview_enabled_for_channel_locked(config);

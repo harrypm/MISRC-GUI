@@ -8,6 +8,9 @@
 #include <stddef.h>
 #include <time.h>
 #include "raylib.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
+#endif
 #include "../../common/buffer_manager.h"
 #include "gui_step_sync.h"
 #include "../../common/file_utils.h"
@@ -816,6 +819,18 @@ typedef struct gui_app {
     char net_status[160];
     double net_status_time;  // unused placeholder (mirrors status_message pattern)
 } gui_app_t;
+
+// Take app->panel_config_lock (release it with atomic_flag_clear). In the
+// browser a worker that holds the lock may be waiting on the main thread,
+// where its console and file writes run, so the waiting thread runs those
+// queued calls instead of spinning on them. Elsewhere it is a plain spin.
+static inline void gui_panel_config_lock(gui_app_t *app) {
+    while (atomic_flag_test_and_set(&app->panel_config_lock)) {
+#ifdef __EMSCRIPTEN__
+        emscripten_current_thread_process_queued_calls();
+#endif
+    }
+}
 
 static inline void gui_app_count_parser_errors(gui_app_t *app, uint32_t count) {
     if (!app || count == 0) return;
