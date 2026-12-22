@@ -1,5 +1,43 @@
 # MISRC GUI development notes
 
+## 2026-12-22 Stop callout: recording stops (with their reason) to other capture apps; Follow external stop (UX signed off by harrypm; NOT yet user-verified on hardware)
+
+- harrypm 2026-12-22: "make a stop callout feature so that other capture and control apps can key it to
+  stop i.g vrecord QT6 so it can have a 'stop with MISRC GUI level stop'". Choices (asked): every stop
+  sends, the receiving app selects which triggers it follows; both ways, "needs a icon for this in
+  timer/auto stop control"; this machine only; both apps in this pass. Prompt log:
+  `prompt_stop_callout_readme.md`.
+- `net/gui_stop_callout.c/.h`: TCP 127.0.0.1:28092 (MISRC_STOP_CALLOUT_PORT overrides, 0 = off). The
+  first MISRC GUI listens (hub), a second one connects as a client and takes over when the hub exits.
+  The hub relays each line to its other clients. Text protocol v1 (`hello app= proto=1`,
+  `stop app= reason=`), documented for other apps in `docs/STOP_CALLOUT.md`. One worker thread per
+  endpoint; announce() only queues; shutdown waits up to 0.5 s so the exit stop still goes out.
+- Reasons: `gui_record_stop_for(app, reason)` (gui_record_stop() = manual) announces once the stop is
+  committed and writes `Recording stopped (reason: X)` to the capture log. Every call site passes its
+  reason (level, dropout via gui_record_set_next_stop_reason before the capture stop, timer, remote,
+  external, capture, disk, error, exit).
+- Follow: `stop_callout_follow` (settings file, default false, machine-local: not in the Monitor &
+  Remote sync table). misrc_poll_stop_callout() in both main loops (GUI and headless server).
+- UI: Record Control window: an icon-only chain-link button (new CUSTOM_LAYOUT_ELEMENT_TYPE_LINK_ICON,
+  34x34, lit = Follow external stop ON) at the right end of the top row after Arm / Disarm (harrypm
+  2026-12-22 picked this place over a row of its own under Level autostop); at the bottom a status line
+  (linked apps / port busy) and `Last: <app> stopped (<reason>)`. Window max height 420 -> 520.
+- Port 8092 (first pick) was taken on this machine by a web/serve.py run, so the default moved to 28092
+  (outside the usual dev ports, below the Linux / Windows / macOS ephemeral ranges).
+- Bug found by the new test: the hello deadline used `now - connected_ms` with `now` read before the
+  connect, so a millisecond tick in between underflowed and dropped the link as PORT_BUSY.
+- Tests: `gui_stop_callout` (hub/client, relay, takeover, exit stop, sanitising, port busy, raw text
+  protocol; 25 serial + 16 parallel runs clean); meson 81/81 + the new test; ci_guard_tests both modes
+  (the raw-direct stop contract now reads gui_record_stop_for); mingw64 compile of the module + test
+  with and without -D_POSIX_C_SOURCE=200809L. End to end: headless server + simulated device with a
+  scripted client (remote, external, exit; follow on and off) and with vrecord-qt6 --cli --test-signal
+  (vrecord timer -> MISRC follows; MISRC remote -> vrecord follows or not by its "other" box).
+- Commit 886cc6b pushed to GitHub main on harrypm's word before Forgejo run #26 finished (at push:
+  Windows guard tests passed, the other jobs were waiting for runners); the run's result is checked
+  after the push.
+- vrecord-qt6 side (harrypm/vrecord e6abfdf, qt6/src/MisrcStopLink.cpp): Config > MISRC GUI page, settings
+  MISRC_STOP_LINK_CHOICE + MISRC_STOP_ON_LEVEL/DROPOUT/TIMER/MANUAL/OTHER, self-test checks.
+
 ## 2026-12-04 Missed frames beside vrecord: ntfs-3g output drive + 4 KB writes (glibc setvbuf); FLAC output queue; core policy + rtkit priority (NOT yet user-verified)
 
 - harrypm 2026-12-04: missed-frame dropouts while vrecord recorded; "MISRC GUI should use 4-8 cores in
