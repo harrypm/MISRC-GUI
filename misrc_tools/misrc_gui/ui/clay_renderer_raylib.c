@@ -325,6 +325,30 @@ void Clay_Raylib_Render(Clay_RenderCommandArray renderCommands, Font* fonts)
                                      (Vector2){cx - hw, T}, COLOR_TEXT);
                         break;
                     }
+                    case CUSTOM_LAYOUT_ELEMENT_TYPE_LINK_ICON: {
+                        // Two interlocked chain links (stop callout: this
+                        // recording follows other apps' stops). Each link
+                        // is a pill outline: two half rings joined by two
+                        // runs; they overlap in the middle.
+                        CustomLayoutElement_LinkIcon *li = &customElement->customData.link_icon;
+                        float s = (boundingBox.width < boundingBox.height ? boundingBox.width : boundingBox.height);
+                        float cx = boundingBox.x + boundingBox.width * 0.5f;
+                        float cy = boundingBox.y + boundingBox.height * 0.5f;
+                        float t = fmaxf(1.5f, s * 0.12f);           // stroke
+                        float r = s * 0.17f;                         // end radius (centre line)
+                        float run = s * 0.16f;                       // straight part
+                        float off = s * 0.15f;                       // each link's shift from centre
+                        Color col = li->color;
+                        for (int k = -1; k <= 1; k += 2) {
+                            float lx = cx + (float)k * off;
+                            float l = lx - run * 0.5f, rr = lx + run * 0.5f;
+                            DrawRing((Vector2){l, cy}, r - t * 0.5f, r + t * 0.5f, 90.0f, 270.0f, 12, col);
+                            DrawRing((Vector2){rr, cy}, r - t * 0.5f, r + t * 0.5f, -90.0f, 90.0f, 12, col);
+                            DrawLineEx((Vector2){l, cy - r}, (Vector2){rr, cy - r}, t, col);
+                            DrawLineEx((Vector2){l, cy + r}, (Vector2){rr, cy + r}, t, col);
+                        }
+                        break;
+                    }
                     case CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON: {
                         // Filled up / down triangle for the CXADC DC: and
                         // Gain: step buttons (harrypm 2026-12-15: replaces

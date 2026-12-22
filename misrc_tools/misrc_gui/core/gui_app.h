@@ -1,6 +1,7 @@
 #ifndef GUI_APP_H
 #define GUI_APP_H
 
+#include "../net/gui_stop_callout.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -365,6 +366,11 @@ typedef struct {
     // configurable percentage for a configurable duration (tape-end detection).
     // Independent from the digital dropout (frame error/missed frame) logic above.
     bool level_autostop_enabled;               // Enable/disable the level-based autostop
+    // Stop callout (net/gui_stop_callout.h): stop this recording when another
+    // capture app on this machine announces its stop. MISRC GUI's own stops
+    // are always announced; this only decides whether it follows others.
+    // Machine-local: not part of the Monitor & Remote settings sync.
+    bool stop_callout_follow;
     // Level threshold as a normalized 0.X string (range 0.1-0.8). Historically
     // an integer percent string (e.g. "33"); loaded values are migrated to 0.X
     // on settings load (see gui_settings.c backward-compat path).
@@ -875,6 +881,9 @@ void gui_app_finish_capture_transitions(gui_app_t *app);
 void gui_app_stop_capture(gui_app_t *app);
 int gui_app_start_recording(gui_app_t *app);
 void gui_app_stop_recording(gui_app_t *app);
+// Same, saying why (gui_stop_reason_t): logged and sent to the other
+// capture apps on this machine by the stop callout (net/gui_stop_callout.h).
+void gui_app_stop_recording_for(gui_app_t *app, gui_stop_reason_t reason);
 
 // Update functions (called each frame)
 void gui_app_update_vu_meters(gui_app_t *app, float dt);

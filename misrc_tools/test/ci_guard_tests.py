@@ -2890,7 +2890,8 @@ def check_raw_direct_passthrough_contract(repo_root: Path) -> int:
 
     # UI closes producer admission without joining. The finalizer waits for
     # accepted pushes and the RF tail before publishing writer drain.
-    stop_body = func_body_from(record_c, "void gui_record_stop(gui_app_t *app)")
+    # gui_record_stop() is a wrapper; the stop itself (with its reason) is here.
+    stop_body = func_body_from(record_c, "void gui_record_stop_for(gui_app_t *app, gui_stop_reason_t reason)")
     finalizer = func_body_from(record_c, "static void gui_record_finalize_stop_sync")
     tap_disable_pos = stop_body.find("gui_record_direct_tap_disable")
     extract_stop_pos = stop_body.find("gui_extract_request_record_stop")

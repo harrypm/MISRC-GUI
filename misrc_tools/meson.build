@@ -667,6 +667,8 @@ if raylib_dep.found()
     # Server/Client networking (cxadc_vhs_server-style peer mode)
     'misrc_gui/net/gui_net.c',
     'misrc_gui/net/gui_net_fanout.c',
+    # Stop callout: local stop link with other capture apps (127.0.0.1:28092)
+    'misrc_gui/net/gui_stop_callout.c',
     'misrc_gui/net/gui_monitor_transport.c',
     'misrc_gui/net/gui_monitor_audio.c',
     'misrc_gui/net/gui_monitor_settings.c',
@@ -1637,6 +1639,17 @@ net_fanout_test = executable('gui_net_fanout_test',
   ['test/gui_net_fanout_test.c', 'misrc_gui/net/gui_net_fanout.c', 'common/file_utils.c'],
   dependencies: [dependency('threads')], c_args: cflags, link_args: ldflags)
 test('gui_net_fanout', net_fanout_test, args: [meson.current_build_dir()], timeout: 120)
+# Stop callout: hub / client roles on a test port, stops with their reasons
+# to every linked app, relay, hub takeover, the exit stop sent at shutdown,
+# a port held by another program, and the raw text protocol (POSIX).
+stop_callout_test_ldflags = ldflags
+if host_system == 'windows'
+  stop_callout_test_ldflags += ['-lws2_32']
+endif
+stop_callout_test = executable('gui_stop_callout_test',
+  ['test/gui_stop_callout_test.c', 'misrc_gui/net/gui_stop_callout.c'],
+  dependencies: [dependency('threads')], c_args: cflags, link_args: stop_callout_test_ldflags)
+test('gui_stop_callout', stop_callout_test, timeout: 60)
 rf_pressure_test = executable('gui_rf_preview_pressure_test',
   ['test/gui_rf_preview_pressure_test.c', 'misrc_gui/processing/gui_rf_preview_pressure.c'],
   c_args: cflags)

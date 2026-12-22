@@ -598,6 +598,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     // Vpp defaults to 2.0 (hsdaoh/CXADC/DdD); FX3 overrides to 1.0 on device
     // change. level_autostop_vpp_hsdaoh remembers the hsdaoh 1/2 Vpp jumper.
     settings->level_autostop_enabled = false;
+    settings->stop_callout_follow = false;    // follow other apps' stops: opt-in
     strcpy(settings->level_autostop_level_str, "0.2");
     strcpy(settings->level_autostop_duration_str, "30");
     settings->level_autostop_vpp = 2.0f;
@@ -768,6 +769,7 @@ void gui_settings_save(const gui_settings_t *settings) {
     fprintf(f, "  \"misrc_v15_v25_ab_swap\": %s,\n", settings->misrc_v15_v25_ab_swap ? "true" : "false");
     fprintf(f, "  \"stop_on_dropout\": %s,\n", settings->stop_on_dropout ? "true" : "false");
     fprintf(f, "  \"level_autostop_enabled\": %s,\n", settings->level_autostop_enabled ? "true" : "false");
+    fprintf(f, "  \"stop_callout_follow\": %s,\n", settings->stop_callout_follow ? "true" : "false");
     gui_settings_write_string(f, "level_autostop_level_str", settings->level_autostop_level_str, true);
     gui_settings_write_string(f, "level_autostop_duration_str", settings->level_autostop_duration_str, true);
     fprintf(f, "  \"level_autostop_vpp\": %.3f,\n", settings->level_autostop_vpp);
@@ -1552,6 +1554,9 @@ void gui_settings_load(gui_settings_t *settings) {
     }
     if ((value = find_value(content, "level_autostop_enabled")) != NULL) {
         settings->level_autostop_enabled = (strcmp(value, "true") == 0);
+    }
+    if ((value = find_value(content, "stop_callout_follow")) != NULL) {
+        settings->stop_callout_follow = (strcmp(value, "true") == 0);
     }
     if ((value = find_value(content, "level_autostop_level_str")) != NULL) {
         gui_settings_load_string(settings->level_autostop_level_str, sizeof(settings->level_autostop_level_str), value);

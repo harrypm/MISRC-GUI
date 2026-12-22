@@ -1371,6 +1371,10 @@ void gui_app_init(gui_app_t *app) {
     atomic_init(&app->net_device_catalogue_generation, 0u);
 #endif
     gui_net_init_globals();
+    // Stop callout: tell the other capture apps on this machine when a
+    // recording stops (and hear theirs). 127.0.0.1 only; a no-op on Android
+    // and in the browser build.
+    gui_stop_callout_app_start();
     // Stock loadup is always Local (net_mode is a per-session setting, NOT
     // resumed from saved settings) so a restart never auto-resumes a
     // server/client state that may be stale or broken. The user re-enables
@@ -1403,11 +1407,13 @@ void gui_app_cleanup(gui_app_t *app) {
     // Local Save sends its last writes, closes and COMMIT on the server connection.
     // Keep that connection alive until the recording finalizer has finished.
     if (gui_monitor_local_save_recording()) {
-        if (app->is_recording) gui_app_stop_recording(app);
+        if (app->is_recording) gui_app_stop_recording_for(app, GUI_STOP_REASON_EXIT);
         gui_record_wait_for_finalize();
     }
 
     gui_net_stop(app);
+    // After every recording stop above, so a stop (reason exit) still goes out.
+    gui_stop_callout_app_shutdown();
     gui_net_cleanup_globals();
 
     if (app->is_capturing) {
@@ -2881,7 +2887,7 @@ void gui_app_finish_capture_transitions(gui_app_t *app)
     gui_net_join_transition();
     atomic_store(&app->net_reenumerate_pending, false);
     gui_record_cancel_capture_confirmation(app);
-    if (app->is_recording) gui_app_stop_recording(app);
+    if (app->is_recording) gui_app_stop_recording_for(app, GUI_STOP_REASON_EXIT);
 #ifdef ENABLE_RTLSDR
     /* Exit stops the backend that owns the USB handle even if the UI
      * selection or network mode no longer describes that backend. */
@@ -3004,7 +3010,7 @@ static void android_stop_capture_async(gui_app_t *app, const char *status, bool 
     } else if (app->is_capturing) {
         /* Recording control belongs to the main thread. Complete its stop
          * handoff before the capture worker can start tearing the backend down. */
-        if (app->is_recording) gui_app_stop_recording(app);
+        if (app->is_recording) gui_app_stop_recording_for(app, GUI_STOP_REASON_CAPTURE);
         s_capture_stop_status = status;
         (void)android_spawn_capture_worker(app, capture_stop_thread,
                                           status ? status : "Stopping capture...");
@@ -3199,7 +3205,7 @@ static void gui_app_stop_capture_impl(gui_app_t *app) {
     proc_set_priority(PROC_PRIORITY_NORMAL);
 
     if (app->is_recording) {
-        gui_app_stop_recording(app);
+        gui_app_stop_recording_for(app, GUI_STOP_REASON_CAPTURE);
     }
     gui_capture_release_power_assertions();
 
@@ -3384,6 +3390,10 @@ int gui_app_start_recording(gui_app_t *app) {
 void gui_app_stop_recording(gui_app_t *app) {
     // Client mode: stop local recording (not the remote server's).
     gui_record_stop(app);
+}
+
+void gui_app_stop_recording_for(gui_app_t *app, gui_stop_reason_t reason) {
+    gui_record_stop_for(app, reason);
 }
 
 // --- Level autostop helpers (device-aware level scaling) ---

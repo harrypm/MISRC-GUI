@@ -2495,7 +2495,7 @@ static void gui_record_limit_runtime_tick(gui_app_t *app)
         gui_record_log_capture_event(app, "INFO", "Record timer reached deadline; stopping recording",
                                      GUI_ERROR_CLASS_NONE, 0);
         gui_app_set_status(app, "Record time limit reached");
-        gui_app_stop_recording(app);
+        gui_app_stop_recording_for(app, GUI_STOP_REASON_TIMER);
         s_record_limit_deadline_active = false;
         s_record_limit_deadline_s = 0.0;
         s_record_limit_session_seen = false;
@@ -4012,6 +4012,9 @@ void gui_ui_publish_caption_layout(void)
                                  (int)lroundf(btn.boundingBox.x * scale));
 }
 static CustomLayoutElement s_record_limit_icon_element;
+static CustomLayoutElement s_stop_link_icon_element;   // Follow external stop toggle
+static char s_stop_link_status[96];
+static char s_stop_link_last[112];
 static CustomLayoutElement s_version_icon_element;
 static CustomLayoutElement s_metadata_icon_element;
 
@@ -5105,7 +5108,7 @@ static void render_record_limit_window(gui_app_t *app)
 
     // Fixed narrow width: window stays compact and can't scroll sideways.
     int record_limit_width = gui_ui_modal_max_extent(gui_ui_get_layout_width(), 340);
-    int record_limit_max_height = gui_ui_modal_max_extent(gui_ui_get_layout_height(), 420);
+    int record_limit_max_height = gui_ui_modal_max_extent(gui_ui_get_layout_height(), 520);
     int record_limit_min_height = gui_ui_clamp_int(record_limit_max_height, 1, 200);
 
     uint32_t parsed_seconds = 0;
@@ -5226,6 +5229,29 @@ static void render_record_limit_window(gui_app_t *app)
 
             CLAY_TEXT(make_string(record_limit_state_display),
                 CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_NORMAL, .textColor = to_clay_color(COLOR_TEXT) }));
+
+            // Follow external stop (stop callout, net/gui_stop_callout.h):
+            // MISRC GUI always tells the other capture apps on this machine
+            // when its recording stops, and why; this button (lit = ON) makes
+            // it follow theirs, e.g. vrecord-qt6's Stop. Icon only, at the
+            // right end of the top row (harrypm 2026-12-22); the link's state
+            // lines are at the bottom of the window.
+            CLAY(CLAY_ID("RecordLimitArmRowSpacer"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
+            s_stop_link_icon_element.type = CUSTOM_LAYOUT_ELEMENT_TYPE_LINK_ICON;
+            s_stop_link_icon_element.customData.link_icon.color = COLOR_TEXT;
+            CLAY(CLAY_ID("StopLinkToggle"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_FIXED(34), CLAY_SIZING_FIXED(34) },
+                    .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = to_clay_color(app->settings.stop_callout_follow ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON),
+                .cornerRadius = CLAY_CORNER_RADIUS(4)
+            }) {
+                CLAY(CLAY_ID("StopLinkIcon"), {
+                    .layout = { .sizing = { CLAY_SIZING_FIXED(20), CLAY_SIZING_FIXED(20) } },
+                    .custom = { .customData = &s_stop_link_icon_element }
+                }) {}
+            }
         }
 
         CLAY_TEXT(CLAY_STRING("Timecode (HH:MM:SS):"),
@@ -5465,6 +5491,49 @@ static void render_record_limit_window(gui_app_t *app)
                 }
             }
             CLAY(CLAY_ID("LevelAutostopBoxesPadRight"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) { }
+        }
+
+        // Stop callout (net/gui_stop_callout.h) state lines; the Follow
+        // external stop button itself is at the right end of the top row.
+        int sc_peers = 0;
+        gui_stop_callout_role_t sc_role = gui_stop_callout_app_role(&sc_peers);
+        char sc_names[96];
+        gui_stop_callout_app_peer_names(sc_names, sizeof(sc_names));
+        switch (sc_role) {
+            case GUI_STOP_CALLOUT_OFF:
+                snprintf(s_stop_link_status, sizeof(s_stop_link_status), "Stop link off on this system");
+                break;
+            case GUI_STOP_CALLOUT_SEARCHING:
+                snprintf(s_stop_link_status, sizeof(s_stop_link_status), "Stop link starting...");
+                break;
+            case GUI_STOP_CALLOUT_PORT_BUSY:
+                snprintf(s_stop_link_status, sizeof(s_stop_link_status), "Port %u is used by another program",
+                         (unsigned)gui_stop_callout_app_port());
+                break;
+            case GUI_STOP_CALLOUT_CLIENT:
+                snprintf(s_stop_link_status, sizeof(s_stop_link_status), "Linked through another MISRC GUI");
+                break;
+            case GUI_STOP_CALLOUT_HUB:
+            default:
+                if (sc_peers <= 0) snprintf(s_stop_link_status, sizeof(s_stop_link_status), "No other app linked");
+                else snprintf(s_stop_link_status, sizeof(s_stop_link_status), "Linked: %s",
+                              sc_names[0] ? sc_names : "1 app");
+                break;
+        }
+        char last_app[GUI_STOP_CALLOUT_WORD], last_reason[GUI_STOP_CALLOUT_WORD];
+        bool last_followed = false;
+        bool have_last = gui_stop_callout_app_last(last_app, last_reason, &last_followed);
+        if (have_last) {
+            snprintf(s_stop_link_last, sizeof(s_stop_link_last), "Last: %s stopped (%s)%s",
+                     last_app, last_reason, last_followed ? ", followed" : "");
+        }
+
+        CLAY_TEXT(make_string(s_stop_link_status),
+            CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(
+                sc_role == GUI_STOP_CALLOUT_PORT_BUSY ? COLOR_METER_YELLOW : COLOR_TEXT_DIM) }));
+        if (have_last) {
+            CLAY_TEXT(make_string(s_stop_link_last),
+                CLAY_TEXT_CONFIG({ .fontSize = FONT_SIZE_STATS, .textColor = to_clay_color(COLOR_TEXT_DIM) }));
         }
     }
 }
@@ -11801,6 +11870,15 @@ void gui_handle_interactions(gui_app_t *app) {
                 gui_app_set_status(app, app->settings.level_autostop_channel == 1
                     ? "Level autostop triggers on CH B"
                     : "Level autostop triggers on CH A");
+                gui_ui_set_click_consumed();
+                return;
+            }
+            if (Clay_PointerOver(CLAY_ID("StopLinkToggle"))) {
+                app->settings.stop_callout_follow = !app->settings.stop_callout_follow;
+                gui_settings_save(&app->settings);
+                gui_app_set_status(app, app->settings.stop_callout_follow
+                    ? "Follow external stop: on (other apps' stops end this recording)"
+                    : "Follow external stop: off");
                 gui_ui_set_click_consumed();
                 return;
             }

@@ -34,7 +34,8 @@ typedef enum {
     CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_MAX,     //   maximise
     CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_RESTORE, //   restore (window maximised)
     CUSTOM_LAYOUT_ELEMENT_TYPE_CAPTION_CLOSE,   //   close
-    CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON  // Step button glyph: filled up / down triangle (CXADC DC, Gain)
+    CUSTOM_LAYOUT_ELEMENT_TYPE_STEP_ARROW_ICON, // Step button glyph: filled up / down triangle (CXADC DC, Gain)
+    CUSTOM_LAYOUT_ELEMENT_TYPE_LINK_ICON        // Stop callout glyph: two chain links (Follow external stop)
 } CustomLayoutElementType;
 
 //-----------------------------------------------------------------------------
@@ -75,6 +76,10 @@ typedef struct {
 } CustomLayoutElement_StepArrowIcon;
 
 typedef struct {
+    Color color;  // the toggle's text colour
+} CustomLayoutElement_LinkIcon;
+
+typedef struct {
     CustomLayoutElementType type;
     union {
         CustomLayoutElement_ChannelPanel channel_panel;
@@ -82,6 +87,7 @@ typedef struct {
         CustomLayoutElement_VersionIcon version_icon;
         CustomLayoutElement_CutMarkerIcon cut_marker_icon;
         CustomLayoutElement_StepArrowIcon step_arrow_icon;
+        CustomLayoutElement_LinkIcon link_icon;
     } customData;
 } CustomLayoutElement;
 

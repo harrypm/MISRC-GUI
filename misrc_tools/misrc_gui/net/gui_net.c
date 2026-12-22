@@ -2538,7 +2538,7 @@ static void client_finish_recording(gui_app_t *app, bool interrupted) {
     gui_record_cancel_capture_confirmation(app);
     if (app->is_recording) {
         if (interrupted) gui_record_mark_source_loss();
-        gui_app_stop_recording(app);
+        gui_app_stop_recording_for(app, interrupted ? GUI_STOP_REASON_ERROR : GUI_STOP_REASON_REMOTE);
     }
 }
 
@@ -3477,7 +3477,7 @@ void gui_net_poll_commands(gui_app_t *app) {
                 gui_record_cancel_capture_confirmation(app);
                 if(app->is_recording){
                     fprintf(stderr,"[M-SERVER] executing /monitor/record off\n");
-                    gui_app_stop_recording(app);
+                    gui_app_stop_recording_for(app, GUI_STOP_REASON_REMOTE);
                 }
             }else if(!app->is_capturing){
                 result=1;
@@ -3544,7 +3544,7 @@ void gui_net_poll_commands(gui_app_t *app) {
             gui_record_cancel_capture_confirmation(app);
             if (app->is_recording) {
                 fprintf(stderr, "[NET] server: executing /record off\n");
-                gui_app_stop_recording(app);
+                gui_app_stop_recording_for(app, GUI_STOP_REASON_REMOTE);
             }
         }
 #ifndef __ANDROID__

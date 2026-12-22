@@ -3043,7 +3043,11 @@ static bool gui_record_capture_ready(const gui_app_t *app) {
 }
 
 // Start recording - checks for file existence first
+/* gui_record_set_next_stop_reason(); -1 = none. */
+static atomic_int s_next_stop_reason = -1;
+
 int gui_record_start(gui_app_t *app) {
+    atomic_store(&s_next_stop_reason, -1);
 #if defined(__APPLE__)
     bool native_clockgen=gui_cxadc_macos_clockgen_active();
     bool native_audio=app->settings.enable_audio_4ch || app->settings.enable_audio_2ch_12 ||
@@ -3145,12 +3149,12 @@ void gui_record_check_popup(gui_app_t *app) {
         gui_record_check_disk_space_guard(app, 0, NULL, 0)) {
         atomic_store(&app->dropout_stop_reason, GUI_DROPOUT_DISK_SPACE);
         atomic_store(&app->dropout_stop_requested, true);
-        gui_record_stop(app);
+        gui_record_stop_for(app, GUI_STOP_REASON_DISK);
     }
     if (app->is_recording && atomic_load(&s_rtlsdr_hifi_interrupted)) {
         gui_record_log_capture_event(app, "ERROR", "RTL-SDR Hi-Fi RF input interrupted",
                                      GUI_ERROR_CLASS_SYSTEM, 1);
-        gui_record_stop(app);
+        gui_record_stop_for(app, GUI_STOP_REASON_ERROR);
     }
     if (!s_overwrite_pending) {
         return;
@@ -4138,7 +4142,17 @@ static int gui_record_finalize_thread(void *arg) {
     return 0;
 }
 
+void gui_record_set_next_stop_reason(gui_stop_reason_t reason) {
+    atomic_store(&s_next_stop_reason, (int)reason);
+}
+
 void gui_record_stop(gui_app_t *app) {
+    gui_record_stop_for(app, GUI_STOP_REASON_MANUAL);
+}
+
+void gui_record_stop_for(gui_app_t *app, gui_stop_reason_t reason) {
+    int pending = atomic_exchange(&s_next_stop_reason, -1);
+    if (pending >= 0 && pending < GUI_STOP_REASON_COUNT) reason = (gui_stop_reason_t)pending;
     if (!app->is_recording) {
         return;
     }
@@ -4162,6 +4176,14 @@ void gui_record_stop(gui_app_t *app) {
     app->is_recording = false;
     gui_audio_request_record_stop(app);
     gui_record_check_source_tracking(app);
+
+    // Tell the other capture apps on this machine (stop callout), and log why.
+    gui_stop_callout_app_announce(reason);
+    {
+        char why[96];
+        snprintf(why, sizeof(why), "Recording stopped (reason: %s)", gui_stop_reason_name(reason));
+        gui_record_log_capture_event(app, "INFO", why, GUI_ERROR_CLASS_NONE, 0);
+    }
 
     // Restore normal process priority
     proc_set_priority(PROC_PRIORITY_NORMAL);

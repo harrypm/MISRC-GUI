@@ -103,6 +103,26 @@ static void rescue_forward_signal(int sig)
 #include <math.h>
 #include <ctype.h>
 #include <limits.h>
+
+/* Stop callout: another capture app on this machine stopped its recording.
+ * With "Follow external stop" on, this recording stops too (reason
+ * external). A stop while not recording is only noted for the timer window. */
+static void misrc_poll_stop_callout(gui_app_t *app) {
+    char who[GUI_STOP_CALLOUT_WORD], why[GUI_STOP_CALLOUT_WORD];
+    if (!gui_stop_callout_app_take_stop(who, why)) return;
+    bool follow = app->settings.stop_callout_follow && app->is_recording;
+    gui_stop_callout_app_set_last(who, why, follow);
+    fprintf(stderr, "[STOP-CALLOUT] %s stopped (reason %s)%s\n", who, why,
+            follow ? ": stopping recording" : (app->is_recording ? ": not followed (Follow external stop is off)" : ""));
+    if (!follow) return;
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Stop callout: %s stopped (reason %s); stopping recording", who, why);
+    gui_record_log_capture_event(app, "INFO", msg, GUI_ERROR_CLASS_NONE, 0);
+    gui_app_stop_recording_for(app, GUI_STOP_REASON_EXTERNAL);
+    snprintf(msg, sizeof(msg), "Recording stopped with %s (%s)", who, why);
+    gui_app_set_status(app, msg);
+}
+
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <signal.h>
 #endif
@@ -976,6 +996,7 @@ static volatile sig_atomic_t s_headless_stop = 0;
 static void gui_headless_signal(int signo) { (void)signo; s_headless_stop = 1; }
 
 /* One headless listener serves both RF and MISRC-M/2 monitor clients. */
+
 static int gui_run_role_headless_server(const char *config_path,
                                         const char *selector, bool debug_view) {
     s_headless_stop = 0;
@@ -1017,6 +1038,7 @@ static int gui_run_role_headless_server(const char *config_path,
     while (!s_headless_stop && !atomic_load(&do_exit)) {
         gui_record_check_popup(&app);
         gui_net_poll_commands(&app);
+        misrc_poll_stop_callout(&app);
         if (app.is_capturing) started_once = true;
         gui_app_poll_capture_start(&app);
         gui_capture_poll_hsdaoh_status(&app);
@@ -1056,7 +1078,7 @@ static int gui_run_role_headless_server(const char *config_path,
         thrd_sleep_ms(50);
     }
     fprintf(stderr, "[HEADLESS] Stopping unified server\n");
-    if (app.is_recording) gui_app_stop_recording(&app);
+    if (app.is_recording) gui_app_stop_recording_for(&app, GUI_STOP_REASON_EXIT);
     if (app.is_capturing) gui_app_stop_capture(&app);
     gui_app_cleanup(&app);
     gui_runtime_set_headless(false);
@@ -3006,7 +3028,7 @@ int main(int argc, char **argv) {
                     auto_rec_failed = true;
                     auto_rec_phase = AUTO_REC_FINALIZING;
                 } else if (auto_now >= auto_rec_deadline) {
-                    gui_app_stop_recording(&app);
+                    gui_app_stop_recording_for(&app, GUI_STOP_REASON_TIMER);
                     fprintf(stderr, "[AUTO] recording stopped after %d s\n", auto_record_seconds);
                     auto_rec_phase = AUTO_REC_FINALIZING;
                 }
@@ -3063,6 +3085,7 @@ int main(int argc, char **argv) {
         // are no-ops when net_mode == Local.
         gui_net_poll_commands(&app);
         gui_net_poll_mirror(&app);
+        misrc_poll_stop_callout(&app);
         // A queued remote Record Off can cancel an unconsumed overwrite result.
         gui_record_check_popup(&app);
 #ifndef __ANDROID__
@@ -3080,6 +3103,9 @@ int main(int argc, char **argv) {
             app.is_capturing && atomic_exchange(&app.dropout_stop_requested, false)) {
             gui_dropout_reason_t reason =
                 (gui_dropout_reason_t)atomic_exchange(&app.dropout_stop_reason, GUI_DROPOUT_NONE);
+            // The recording stops inside the capture stop: say why there.
+            gui_record_set_next_stop_reason(reason == GUI_DROPOUT_DISK_SPACE ? GUI_STOP_REASON_DISK
+                                                                             : GUI_STOP_REASON_DROPOUT);
 #ifdef __ANDROID__
             gui_app_stop_capture_on_dropout_async(&app, gui_dropout_reason_status(reason));
 #else
@@ -3147,7 +3173,7 @@ int main(int argc, char **argv) {
                             trig_b ? "Level autostop: sustained low signal on CH B (tape end); stopping recording"
                                    : "Level autostop: sustained low signal on CH A (tape end); stopping recording",
                             GUI_ERROR_CLASS_NONE, 0);
-                        gui_app_stop_recording(&app);
+                        gui_app_stop_recording_for(&app, GUI_STOP_REASON_LEVEL);
                         app.low_signal_time = 0.0f;
                         app.low_signal_armed = false;
                         gui_app_set_status(&app, gui_dropout_reason_status(GUI_DROPOUT_LOW_SIGNAL));
@@ -3416,7 +3442,7 @@ int main(int argc, char **argv) {
     gui_app_finish_capture_transitions(&app);
 #endif
     if (app.is_recording) {
-        gui_app_stop_recording(&app);
+        gui_app_stop_recording_for(&app, GUI_STOP_REASON_EXIT);
     }
     if (app.is_capturing
 #ifdef __ANDROID__

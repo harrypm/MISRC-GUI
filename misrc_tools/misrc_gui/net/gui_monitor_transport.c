@@ -1665,7 +1665,7 @@ void gui_monitor_server_poll_settings(gui_app_t *app){
     if(gui_monitor_local_save_recording() && gui_monitor_local_save_failed() && app->is_recording){
         gui_app_set_status(app,"Local Save failed during recording");
         fprintf(stderr,"[M-LOCAL] Receiver disconnected/disk failure: stopping recording\n");
-        gui_app_stop_recording(app);
+        gui_app_stop_recording_for(app, GUI_STOP_REASON_ERROR);
     }
     char pending[MON_REMOTE_PATH]={0};bool changed=false;
     fs_lock();
