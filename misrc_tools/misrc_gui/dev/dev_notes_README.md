@@ -684,6 +684,11 @@ Recent capture regressions showed that small callback-gating changes can silentl
   - Forgejo run #19 (f3be71c): every build and test job passed. Release download link check failed once on
     a runner DNS lookup (`release-assets.githubusercontent.com`), the same asset resolved earlier in the
     job and from here. Windows arm64 has no runner there.
+  - Run #21 failed the same check the same way (`Could not resolve host: github.com`, decode-station again).
+    `release_link_check.py` now retries curl network errors 3 times, 10 s apart (0f58ec0); an HTTP answer
+    is still final. Run #22 (0f58ec0): all 13 jobs passed, the link check included.
+  - The browser build (`web/`, merge bf0ad30) passed on every platform in run #21: native code only gained
+    `__EMSCRIPTEN__` / `is_web` guards. Its own build (`web/build-web.sh`) is not in CI yet.
 - 2026-12-21, RF Preview on a PAL VHS tape that gave no picture, then black and white (harrypm: "figure out
   why misrc GUI VHS FM PAL decoder is not playing nice with this sample no decode or B/W"; capture
   `LMC000084_PAL_UK_TUGS_VOL_05_..._VIDEO_RF_12-bit_20msps.flac`, 16.8 s). Fixed in 222a18d (NOT yet
