@@ -684,6 +684,32 @@ Recent capture regressions showed that small callback-gating changes can silentl
   - Forgejo run #19 (f3be71c): every build and test job passed. Release download link check failed once on
     a runner DNS lookup (`release-assets.githubusercontent.com`), the same asset resolved earlier in the
     job and from here. Windows arm64 has no runner there.
+- 2026-12-21, RF Preview on a PAL VHS tape that gave no picture, then black and white (harrypm: "figure out
+  why misrc GUI VHS FM PAL decoder is not playing nice with this sample no decode or B/W"; capture
+  `LMC000084_PAL_UK_TUGS_VOL_05_..._VIDEO_RF_12-bit_20msps.flac`, 16.8 s). Fixed in 222a18d (NOT yet
+  user-verified in the GUI):
+  - No picture: the tape plays 63.95 us lines, so each field ends 10-15 us early and the head switch takes
+    it back in one step. That step falls after the 3rd / 4th pre-EQ pulse, every field, so only 1-2
+    equalizers followed on the new timing and every field failed the 3-EQ cadence test. One 8-16 us step
+    per train now continues the count. A stepped train needs the full count (`rf_eq_train_ready`): without
+    that, a dropout on the first EQ on the DdD tape gave a wrong-parity field, and the next field was
+    rejected as well.
+  - Black and white: the colour-under is 133 Hz above 40.125 fH (about 30 ppm at 4.43 MHz: the recorder's
+    chroma crystal was not locked to the source burst), ~3 degrees per line. Every burst was there but the
+    field coherence was 0.07-0.11 (0.40 needed). Each field now takes the per-line drift that maximises its
+    burst coherence (+-10 degrees, zero included). Dropped first try: a slope from bursts two lines apart.
+    On the Teletext Italy tape, which has no offset, it was biased 0.1-0.8 degrees per line and mean
+    coherence fell 0.67 -> 0.56.
+  - Offline (`gui_rf_preview_file`, base vs fix): Tugs 0 -> 418 frames, colour locked; DdD PAL high-gain
+    rejects 111 -> 3 per 8 s. The same or better: India and Tape_03 headswitch tests, NTSC LP TV example (+8 fields),
+    NTSC Tape_22, MESECAM tape275, 630B Tomas, Teletext Italy, Vmux0. Spiderman NTSC, the 40 MSPS NTSC SP
+    file and both Hi8 captures gave no sync on either build. All 80 meson tests and the guard tests pass.
+  - Cost: about 0.12 M instructions per field for the drift search. callgrind can't measure it on this
+    harness: two runs of the same base build gave 6.48 G and 7.14 G instructions.
+  - Forgejo run #21 (222a18d): every build and test job passed, macOS arm64 / universal included. The
+    release download link check failed on one URL with `Could not resolve host: github.com` (curl rc 6,
+    the other 5 resolved; HTTP 200 from here), the same runner DNS flake as run #19. Windows arm64 has no
+    runner there.
 
 ## 2026-09-02 Status bar dynamic scaling/spacing regression (OPEN)
 
