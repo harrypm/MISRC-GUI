@@ -689,6 +689,22 @@ Recent capture regressions showed that small callback-gating changes can silentl
     is still final. Run #22 (0f58ec0): all 13 jobs passed, the link check included.
   - The browser build (`web/`, merge bf0ad30) passed on every platform in run #21: native code only gained
     `__EMSCRIPTEN__` / `is_web` guards. Its own build (`web/build-web.sh`) is not in CI yet.
+- 2026-12-22, browser build on the local Forgejo pages (`https://git.mediamadness.org/_pages/harrypm/misrc-gui/`,
+  behind the Forgejo sign-in; server setup is in the FUTO Forgejo note). Three fixes found there:
+  - The page froze about 1 s after Test Gen started, every time: the UI thread spun on `panel_config_lock`
+    (in `gui_video_testgen_rf()`) while the display thread held it inside `panel_process_all()` and waited
+    on the main thread to print a log line. Worker printf / FS calls are proxied to the main browser
+    thread, so a bare spin there deadlocks. `gui_panel_config_lock()` (gui_app.h) runs the queued calls
+    while it waits; natively it is the same spin (735c865, 14 UI-thread sites). Do not add a new bare
+    `while (atomic_flag_test_and_set(&app->panel_config_lock)) {}` on the UI thread. Symptom: the console
+    stops after "[SIM] PAL VHS: regenerated" with one "[FFT] Resized to 4096" instead of two.
+  - Audio Mon aborted the page: raylib's miniaudio reads `Module.HEAPF32` in its Web Audio callback;
+    `HEAPF32` added to EXPORTED_RUNTIME_METHODS (d27d3b9).
+  - The page's error box shows file:line and the first stack lines of an uncaught error (38b5dc5), so a
+    screenshot is enough to report a browser failure. A Firefox `NS_ERROR_OUT_OF_MEMORY` with a white
+    Video panel (harrypm's Firefox 159, once, before these fixes) is not reproduced and still open.
+  - Forgejo run #25 (d27d3b9, all three): every job passed (Windows arm64 has no runner). Run #23 had
+    failed only because mbp-m1 went offline seconds into the macOS guard job.
 - 2026-12-21, RF Preview on a PAL VHS tape that gave no picture, then black and white (harrypm: "figure out
   why misrc GUI VHS FM PAL decoder is not playing nice with this sample no decode or B/W"; capture
   `LMC000084_PAL_UK_TUGS_VOL_05_..._VIDEO_RF_12-bit_20msps.flac`, 16.8 s). Fixed in 222a18d (NOT yet
