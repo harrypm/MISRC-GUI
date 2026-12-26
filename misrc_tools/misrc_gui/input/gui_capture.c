@@ -25,6 +25,7 @@
 #include "../visualization/gui_fft.h"
 #include "gui_simulated.h"
 #include "gui_device_sim_standin.h"
+#include "gui_hsdaoh_field.h"
 #include "gui_playback.h"
 #include "gui_cxadc.h"
 #include "gui_cxadc_macos.h"
@@ -139,6 +140,7 @@ static capture_handler_ctx_t s_capture_handler;
 static uint16_t *s_upstream_chb_buf = NULL;     // allocated on first stream_id=1
 static size_t    s_upstream_chb_count = 0;      // samples buffered
 static bool      s_upstream_chb_ready = false;  // true = buffer holds valid B frame
+static uint16_t  s_upstream_chb_mask = 0x0FFF;  // field mask of the buffered A (gui_hsdaoh_field.h)
 static bool      s_upstream_dual_detected = false; // latched on first stream_id=1
 
 #define UPSTREAM_AUDIO_QUEUE_DEPTH 8
@@ -1881,10 +1883,13 @@ static void gui_capture_upstream_callback(hsdaoh_data_info_t *data_info) //
             }
 
             uint32_t *packed = (uint32_t *)out;
-            // bits[11:0] = A, bits[31:20] = B (matches MISRC extract masks)
+            // bits[11:0] = A, bits[31:20] = B (matches MISRC extract masks),
+            // each stored as 2047 - sample like every other backend.
+            const uint16_t mask_a = s_upstream_chb_mask;
+            const uint16_t mask_b = gui_hsdaoh_field_mask(data_info->is_signed);
             for (size_t i = 0; i < sample_count; i++) {
-                uint32_t a = (i < a_count) ? (uint32_t)(s_upstream_chb_buf[i] & 0x0FFF) : 0;
-                uint32_t b = (i < b_count) ? (uint32_t)(samples_b[i] & 0x0FFF) : 0;
+                uint32_t a = (i < a_count) ? gui_hsdaoh_field(s_upstream_chb_buf[i], mask_a) : 0;
+                uint32_t b = (i < b_count) ? gui_hsdaoh_field(samples_b[i], mask_b) : 0;
                 packed[i] = a | (b << 20);
             }
 
@@ -1919,6 +1924,7 @@ static void gui_capture_upstream_callback(hsdaoh_data_info_t *data_info) //
             }
             memcpy(s_upstream_chb_buf, samples, sample_count * sizeof(uint16_t));
             s_upstream_chb_count = sample_count;
+            s_upstream_chb_mask = gui_hsdaoh_field_mask(data_info->is_signed);
             s_upstream_chb_ready = true;
 
             if (data_info->srate > 0) {
@@ -1960,9 +1966,10 @@ static void gui_capture_upstream_callback(hsdaoh_data_info_t *data_info) //
         }
 
         uint32_t *packed = (uint32_t *)out;
+        // Stored as 2047 - sample like every other backend (gui_hsdaoh_field.h).
+        const uint16_t mask = gui_hsdaoh_field_mask(data_info->is_signed);
         for (size_t i = 0; i < sample_count; i++) {
-            uint16_t a = samples[i] & 0x0FFF;
-            packed[i] = (uint32_t)a;
+            packed[i] = gui_hsdaoh_field(samples[i], mask);
         }
 
         bufmgr_write_end(&app->buffers, BUF_CAPTURE_RF, packed_bytes);

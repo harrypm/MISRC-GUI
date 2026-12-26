@@ -1771,6 +1771,19 @@ ddd_async_policy_test = executable('gui_ddd_async_policy_test',
 )
 test('gui_ddd_async_policy', ddd_async_policy_test)
 
+# HSDAOH mode: libhsdaoh's codes go into the capture ring so the GUI's own
+# extraction (SIMD where the GUI uses it) shows them upright, as DdD does.
+hsdaoh_field_sources = ['test/gui_hsdaoh_field_test.c', 'common/extract.c']
+if host_cpu_family == 'x86_64'
+  hsdaoh_field_sources += nasm_genb
+endif
+hsdaoh_field_test = executable('gui_hsdaoh_field_test',
+  hsdaoh_field_sources,
+  dependencies: [],
+  c_args: cflags,
+)
+test('gui_hsdaoh_field', hsdaoh_field_test)
+
 ringbuffer_test_deps = []
 if host_system == 'windows'
   ringbuffer_test_deps += [meson.get_compiler('c').find_library('onecore')]
