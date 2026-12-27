@@ -62,7 +62,21 @@ RF after demodulation, but CVBS shows its sync tips at the top.
   old 0.0551-0.0559, new 0.0558-0.0565. About +0.0007 ns per sample, roughly 0.03 ms of CPU per
   second at 40 MSPS, smaller than the run-to-run scatter.
 
+## 2026-12-27: test build
+
+- harrypm: "commit and push to GH run a test build I'll link to users for testing"; build on the local
+  runners (picked over GitHub runners), result as a public GitHub pre-release.
+- Forgejo run #27 (83e7a67): Windows x64 link failed, `ld: cannot find -latomic`. MSYS2 gcc 16.2.0-9
+  moved libatomic.a to the optional `mingw-w64-ucrt-x86_64-libatomic`; fixed in 0f4387b (build.yml).
+- Forgejo run #28 (0f4387b): every job with a runner passed. Linux `meson test` 80 OK, 2 skipped,
+  `gui_hsdaoh_field` OK; Windows smoke tests pass. No macOS arm64 / Windows arm64 runner.
+- Pre-release `dev-2026-12-27-0f4387b` on GitHub: Windows x86, Linux x86 + arm64, Android arm64.
+  SHA-256:
+  - `4900ac40...6b5622aa` Windows_MISRC_GUI_dev-2026-12-27-0f4387b_x86.zip
+  - `a1ec3434...044ee8b3` Linux_MISRC_GUI_dev-2026-12-27-0f4387b_x86.zip
+  - `be75e1c6...b9a16f` Linux_MISRC_GUI_dev-2026-12-27-0f4387b_arm64.zip
+  - `f0777c58...8e25c1c` Android_MISRC_GUI_dev-2026-12-27-0f4387b_arm64.apk
+
 ## Status
 
-Not yet run on the Forgejo runners: Docker on Numbers-Server was down on 2026-12-26 at 23:2x.
-Not yet confirmed in the GUI on real hardware.
+Not yet confirmed in the GUI on real hardware (the test build is for that).

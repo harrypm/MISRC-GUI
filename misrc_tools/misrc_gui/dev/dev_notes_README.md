@@ -1,5 +1,29 @@
 # MISRC GUI development notes
 
+## 2026-12-27 HSDAOH mode stored samples upside down; CI Windows x64 libatomic (NOT yet user-verified on hardware)
+
+- harrypm 2026-12-26: "Critical bug HSDAOH mode inverting waveform with CVBS on MISRC GUI", "It is
+  reported on the latest release"; board: RP2350 / AD9226. Prompt log: `prompt_hsdaoh_polarity_readme.md`.
+- Cause: `gui_capture_upstream_callback` (HSDAOH mode = upstream libhsdaoh backend) wrote the ADC code
+  into the capture ring unchanged. extract.c decodes `2047 - field`, and every other backend stores
+  `2047 - sample`, so HSDAOH readings came out negated (display, decoders, recordings). Present since the
+  first import (9f592e5). The `--simulate-device` HSDAOH stand-in runs the raw-parser path, so it never
+  reached this code.
+- Fix 83e7a67: `input/gui_hsdaoh_field.h` (`(code ^ mask) & 0xFFF`, mask 0xFFF offset binary / 0x7FF when
+  libhsdaoh reports is_signed) in the single-ADC loop and the dual-ADC merge. Test `gui_hsdaoh_field`
+  (all 4096 codes, both lanes, extract_AB_C and the GUI-picked SIMD function, signed path, DdD equivalence).
+  Packing loop +~0.0007 ns/sample.
+- CI 0f4387b: Forgejo run #27 failed the Windows x64 link (`ld: cannot find -latomic`, static FFmpeg .pc
+  lists it). MSYS2 gcc 16.2.0-9 no longer carries libatomic.a (16.2.0-7 in run #26 did); added
+  `mingw-w64-ucrt-x86_64-libatomic` to both UCRT64 install lists.
+- Forgejo run #28 (MISRC-GUI-ci, 0f4387b, workflow_dispatch): guard tests, FFmpeg smoke, cross-platform
+  guards ubuntu + windows, Linux AppImage x86_64 + arm64, Android APK, Windows EXE x86_64 (smoke tests
+  pass), macOS APP x86_64: all success. Linux `meson test` 80 OK, 2 skipped, `gui_hsdaoh_field` OK. Not run:
+  macOS arm64 / universal and its guard job (mbp-m1 asleep), Windows arm64 (no runner).
+- Test build `dev-2026-12-27-0f4387b`: GitHub pre-release (not Latest; the updater reads releases/latest)
+  with the run #28 Windows x86, Linux x86 + arm64 and Android files. No macOS file: the x86_64 job only
+  uploads the staged .app for the universal job.
+
 ## 2026-12-22 Stop callout: recording stops (with their reason) to other capture apps; Follow external stop (UX signed off by harrypm; NOT yet user-verified on hardware)
 
 - harrypm 2026-12-22: "make a stop callout feature so that other capture and control apps can key it to
