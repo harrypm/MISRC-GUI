@@ -8,10 +8,10 @@ This works the same on Windows, macOS and Linux. Android and the browser build d
 
 ## In MISRC GUI
 
-Open the timer button (clock icon) on the toolbar. The **Record Control** window has, under Level autostop:
+Open the timer button (clock icon) on the toolbar. In the **Record Control** window:
 
-- **Follow external stop** (chain-link button, ON / OFF): when ON, a stop from another app ends this recording. Off by default. The setting is saved (`stop_callout_follow` in the settings file).
-- A status line: `No other app linked`, `Linked: vrecord-qt6`, `Linked through another MISRC GUI` (a second MISRC GUI on the same computer), or `Port 28092 is used by another program`.
+- **Follow external stop** is the chain-link button at the right end of the top row (after Arm / Disarm and the timer state), lit when ON. When ON, a stop from another app ends this recording. Off by default. The setting is saved (`stop_callout_follow` in the settings file).
+- At the bottom of the window, a status line: `No other app linked`, `Linked: vrecord-qt6`, `Linked through another MISRC GUI` (a second MISRC GUI on the same computer), or `Port 28092 is used by another program`.
 - `Last: <app> stopped (<reason>)`: the last stop another app sent, and `followed` when it stopped this recording.
 
 MISRC GUI always sends its own stops; there is nothing to switch on for that. It does not depend on the network mode (Local, Server, Client).
