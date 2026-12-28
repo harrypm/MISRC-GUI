@@ -77,6 +77,14 @@ RF after demodulation, but CVBS shows its sync tips at the top.
   - `be75e1c6...b9a16f` Linux_MISRC_GUI_dev-2026-12-27-0f4387b_arm64.zip
   - `f0777c58...8e25c1c` Android_MISRC_GUI_dev-2026-12-27-0f4387b_arm64.apk
 
+## 2026-12-28: confirmed
+
+- harrypm: "Fix is good, kill pre-release cleanup make dev notes and lets get a new release cut", then
+  "No lets hold off on release actually sync trigger update is meant to be merged before next update".
+- Pre-release `dev-2026-12-27-0f4387b` and its tag deleted (body backed up first); `releases/latest`
+  still v1.3.1. Forgejo runs #27/#28 cancelled, CI branch deleted.
+
 ## Status
 
-Not yet confirmed in the GUI on real hardware (the test build is for that).
+Fixed and confirmed by harrypm on 2026-12-28. Ships with the next release, which waits for the sync
+trigger update.

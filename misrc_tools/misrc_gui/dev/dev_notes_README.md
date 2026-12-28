@@ -1,6 +1,6 @@
 # MISRC GUI development notes
 
-## 2026-12-27 HSDAOH mode stored samples upside down; CI Windows x64 libatomic (NOT yet user-verified on hardware)
+## 2026-12-27 HSDAOH mode stored samples upside down; CI Windows x64 libatomic (user-verified by harrypm 2026-12-28)
 
 - harrypm 2026-12-26: "Critical bug HSDAOH mode inverting waveform with CVBS on MISRC GUI", "It is
   reported on the latest release"; board: RP2350 / AD9226. Prompt log: `prompt_hsdaoh_polarity_readme.md`.
@@ -23,6 +23,14 @@
 - Test build `dev-2026-12-27-0f4387b`: GitHub pre-release (not Latest; the updater reads releases/latest)
   with the run #28 Windows x86, Linux x86 + arm64 and Android files. No macOS file: the x86_64 job only
   uploads the staged .app for the universal job.
+- harrypm 2026-12-28: "Fix is good". The pre-release and its tag were deleted from GitHub (v1.3.1 stays
+  Latest), Forgejo runs #27/#28 cancelled (their macOS arm64 / Windows arm64 jobs were still queued) and
+  the CI copy's `fix/hsdaoh-polarity` branch deleted.
+- Next release: on hold. harrypm 2026-12-28: "sync trigger update is meant to be merged before next
+  update". No GitHub branch or PR of that name existed on 2026-12-28.
+- Before the next release on GitHub runners: the Windows arm64 (clang) install lists still lack
+  libatomic; if its link asks for -latomic as x86_64 did, add `mingw-w64-clang-aarch64-libatomic` (or the
+  package pacman names) there.
 
 ## 2026-12-22 Stop callout: recording stops (with their reason) to other capture apps; Follow external stop (UX signed off by harrypm; NOT yet user-verified on hardware)
 
