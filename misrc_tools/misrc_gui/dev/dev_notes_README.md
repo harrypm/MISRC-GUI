@@ -67,8 +67,24 @@
 - Commit 886cc6b pushed to GitHub main on harrypm's word before Forgejo run #26 finished (at push:
   Windows guard tests passed, the other jobs were waiting for runners); the run's result is checked
   after the push.
+- Forgejo run #26 result (run id 561): every core job passed (preflight, codec smoke, guard tests ubuntu +
+  windows, Linux AppImage x86_64 + arm64, Android APK, Windows EXE x86_64, macOS APP x86_64). Both
+  mbp-m1 jobs failed from the runner's sleep, not a fault: the macos-15 guard log stops after Python setup
+  (18:49:38, failed 19:00:59), the arm64 build log stops at [146/147] gui_ui.c (19:36:29, failed
+  19:50:59), no error line in either. Universal stayed blocked and Windows arm64 had no runner; the run
+  was cancelled by hand. Run warnings: code 1 only (permissions notice). macOS arm64 / universal get
+  their first check with the next GitHub release run.
 - vrecord-qt6 side (harrypm/vrecord e6abfdf, qt6/src/MisrcStopLink.cpp): Config > MISRC GUI page, settings
   MISRC_STOP_LINK_CHOICE + MISRC_STOP_ON_LEVEL/DROPOUT/TIMER/MANUAL/OTHER, self-test checks.
+- vrecord GitHub run 51139102570 (e6abfdf): the stop link compiled and its self-test checks passed on
+  macOS x86_64 ("Build and self-test the Qt6 frontend" success); the job was then cancelled at GitHub's
+  2 h limit during the artifact upload, after a 1 h 49 min Homebrew install (Homebrew no longer supports
+  Intel Macs, so it builds from source). Linux and Windows failed in their FFmpeg build before any
+  vrecord code: newer Vulkan headers (Homebrew, MSYS2) dropped VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
+  that libavutil/hwcontext_vulkan.c uses. Both were fixed on vrecord main by another session (f0541ba
+  vendored FFmpeg patch for Vulkan-Headers 1.4.370 + prebuilt Qt on Intel Macs; 59d38b0 one brew install,
+  150 min limit). Run 51508998661 (59d38b0, 2026-12-24): Linux and Windows pass with the stop link in;
+  macOS fails in its ffmpeg-ma step on "libajantv2 did not build" (the AJA input work, not the stop link).
 
 ## 2026-12-04 Missed frames beside vrecord: ntfs-3g output drive + 4 KB writes (glibc setvbuf); FLAC output queue; core policy + rtkit priority (NOT yet user-verified)
 
