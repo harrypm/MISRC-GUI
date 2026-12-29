@@ -64,6 +64,8 @@ int main(void) {
     before.cxadc_level_card[0] = 0;
     before.cxadc_level_card[1] = 31;
     before.cxadc_sixdb_card[0] = 1;
+    CHECK(before.flac_blocksize == 65535);
+    before.flac_blocksize = 8192;
 #ifdef ENABLE_DDD
     CHECK(!before.ddd_use_winusb);
     CHECK(!before.ddd_libusb_raw_io);
@@ -92,6 +94,7 @@ int main(void) {
     CHECK(!strcmp(before.rtlsdr_hifi_rf_tag, after.rtlsdr_hifi_rf_tag));
     CHECK(after.cxadc_level_card[0] == 0 && after.cxadc_level_card[1] == 31);
     CHECK(after.cxadc_sixdb_card[0] == 1 && after.cxadc_sixdb_card[1] == -1);
+    CHECK(after.flac_blocksize == 8192);
 #ifdef ENABLE_DDD
     CHECK(after.ddd_use_winusb);
     CHECK(after.ddd_libusb_raw_io);

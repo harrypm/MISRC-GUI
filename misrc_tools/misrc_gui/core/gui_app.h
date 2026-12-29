@@ -333,6 +333,7 @@ typedef struct {
     bool use_flac;
     bool flac_12bit;                           // Legacy (kept for backward-compatible load)
     int flac_level;                            // 0-8
+    int flac_blocksize;                        // 16-65535, settings file only
     bool flac_verification;                    // Verify encoder output
     int flac_threads;                          // Number of threads
     bool flac_affinity_enabled;                // Pin FLAC work on Linux and supported Windows builds

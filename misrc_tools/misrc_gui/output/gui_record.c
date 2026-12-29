@@ -2656,8 +2656,9 @@ static void gui_record_open_session_log(gui_app_t *app, const gui_record_output_
         gui_record_log_write_line_locked("INFO", msg);
     }
     if (hifi ? targets->rtl_hifi_flac : app->settings.use_flac) {
-        snprintf(msg, sizeof(msg), "FLAC settings: level=%d verify=%s threads=%d",
+        snprintf(msg, sizeof(msg), "FLAC settings: level=%d blocksize=%d verify=%s threads=%d",
                  app->settings.flac_level,
+                 app->settings.flac_blocksize,
                  app->settings.flac_verification ? "on" : "off",
                  app->settings.flac_threads);
         gui_record_log_write_line_locked("INFO", msg);
@@ -3203,6 +3204,7 @@ static flac_writer_config_t gui_record_flac_config(const gui_app_t *app) {
     flac_writer_config_t config = flac_writer_default_config();
     config.bits_per_sample = 16;
     config.compression_level = app->settings.flac_level;
+    config.blocksize = (uint32_t)app->settings.flac_blocksize;
     config.verify = app->settings.flac_verification;
     // Auto resolves to parallel encoding so level 8 keeps up without relying on spill.
     config.num_threads = gui_record_resolve_flac_threads(app->settings.flac_threads);
