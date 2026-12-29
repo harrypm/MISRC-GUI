@@ -1,5 +1,47 @@
 # MISRC GUI development notes
 
+## 2026-12-29 v1.3.2 released; GitHub had no Mac for the universal dmg: scripts/release-fallback.py (NOT yet user-verified)
+
+- v1.3.2 = b26a7f3 (stop callout 886cc6b, HSDAOH fix 83e7a67, CI 0f4387b, RF Preview 222a18d, Test Gen /
+  Waveform 302d7bf 2c8748a f3be71c, FLAC-Chop playhead 70e863a). harrypm 2026-12-29: "git this pushed out".
+- The tag push started no GitHub run: b26a7f3's message carries `[skip ci]`, which GitHub also applies to
+  tag pushes. Release run started by dispatch instead: `gh workflow run build.yml --ref v1.3.2 -f
+  create_release=true -f release_tag=v1.3.2` (GitHub run 52433927722). Next time tag a commit without
+  `[skip ci]`, or dispatch the same way.
+- Run 52433927722: all 12 build / guard jobs passed, including macOS APP x86_64 (macos-15-intel, acquired
+  this time) and arm64, and Windows arm64: its clang link did not ask for libatomic, so the item above
+  ("Before the next release ... Windows arm64") needs nothing. "macOS APP build (universal)" (macos-15)
+  ended "The job was not acquired by Runner of type hosted even after multiple attempts" (plus GitHub's
+  notice about macOS arm64 capacity) after 15 min; "Publish release assets" was skipped, no release.
+- Local checks of the same commit: Forgejo MISRC-GUI-ci run #29 (id 665): all 8 jobs that have a local
+  runner passed (preflight, codec smoke, guards ubuntu + windows, Linux AppImage x86_64 + arm64, Android,
+  Windows x64, macOS APP x86_64 on macmini-intel); macOS arm64 / universal / its guard job wait for mbp-m1
+  (offline), Windows arm64 has no runner. linux-distro-harness `misrc-1.3.2-run665` (run #29's AppImage):
+  24/24 distros PASS.
+- `scripts/release-fallback.py <tag>` (python3 stdlib + gh + git, run on decode-station) finishes such a
+  release: it refuses when any job failed in a step; takes the run's artifacts; runs the tag's own
+  "Merge universal app and package DMG" step on a Mac (`--mac user@host` over ssh, or by hand with the
+  bundle it writes, then `--dmg <file>`); takes any other missing build from a Forgejo run of the same
+  commit whose job passed (only tag-named files count, so a branch run does not qualify); then runs the
+  release job's "Assert release assets are tag-named", "Build release summary" (plus one line saying what
+  was done locally), creates the release with the step's title and files plus GitHub's generated notes,
+  runs "Verify release download links" and compares GitHub's sha256 of each file. `--dry-run`, `--keep`,
+  `--reuse`, `--watch` (failed tag runs of the last 14 days). An existing release keeps its notes.
+- v1.3.2 through it: the merge ran on macmini-intel (macOS 15.8.2): verify-macos-app.py, codesign
+  --verify --deep --strict, lipo archs x86_64 + arm64, verify-rtlsdr-build.sh on both thin slices,
+  `--smoke-test` and the `-h` checks all passed; dmg 28,034,822 bytes, sha256 46abe5e2...3943442. Release
+  created 03:37 with the 6 files, link check passed, GitHub digests match, releases/latest = v1.3.2. Notes
+  replaced with the hand-written v1.3.2 notes (v1.3.1 style).
+- macOS minimum: MISRC, misrc_capture and misrc_extract carry LC_BUILD_VERSION minos 15.0 in both slices
+  (built on macos-15 runners with no deployment target set; package-macos-app.sh says
+  LSMinimumSystemVersion 10.15; bundled dylibs 13.0-15.0). harrypm 2026-12-29: "Minimum is 14+"; the v1.3.2
+  notes say macOS 14+ as asked. Running on macOS 14 needs `MACOSX_DEPLOYMENT_TARGET=14.0` (or
+  CMAKE_OSX_DEPLOYMENT_TARGET) in the macOS build, and Homebrew dependencies built for 14. Open question
+  to harrypm.
+- Not automatic yet: decode-station cannot ssh to the Mac mini (no host key, key not authorized), so the
+  v1.3.2 bundle and dmg were relayed by hand. A decode timer (`--watch --mac harry@192.168.8.107`) needs
+  that access first.
+
 ## 2026-12-27 HSDAOH mode stored samples upside down; CI Windows x64 libatomic (user-verified by harrypm 2026-12-28)
 
 - harrypm 2026-12-26: "Critical bug HSDAOH mode inverting waveform with CVBS on MISRC GUI", "It is
