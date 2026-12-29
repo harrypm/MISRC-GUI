@@ -238,7 +238,8 @@ Other semantics:
 
 With the GUI closed, set `flac_blocksize` in `misrc_gui_settings.json` or in a
 `--config` file (16-65535 samples, default 65535 as in `local-capture.sh`).
-Use 4096 for players that need the FLAC streamable subset.
+Some audio players cannot open FLAC files with blocks this large. Set 4096 if
+you need the files to work in one of them.
 
 ## Automated local load + capture testing (CLI -> GUI)
 
