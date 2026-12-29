@@ -551,6 +551,7 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     settings->use_flac = true;
     settings->flac_12bit = false;
     settings->flac_level = 8;             // Max compression (best ratio for archival RF)
+    settings->flac_blocksize = 65535;
     settings->flac_verification = false;  // Faster
     // Stock FLAC encoder threads: min(8, available CPU cores). An 8+-core
     // system gets 8 (the recommended discrete count for archival RF); a
@@ -811,6 +812,7 @@ void gui_settings_save(const gui_settings_t *settings) {
     fprintf(f, "  \"use_flac\": %s,\n", settings->use_flac ? "true" : "false");
     fprintf(f, "  \"flac_12bit\": %s,\n", settings->flac_12bit ? "true" : "false");
     fprintf(f, "  \"flac_level\": %d,\n", settings->flac_level);
+    fprintf(f, "  \"flac_blocksize\": %d,\n", settings->flac_blocksize);
     fprintf(f, "  \"flac_verification\": %s,\n", settings->flac_verification ? "true" : "false");
     fprintf(f, "  \"flac_threads\": %d,\n", settings->flac_threads);
     fprintf(f, "  \"flac_affinity_enabled\": %s,\n", settings->flac_affinity_enabled ? "true" : "false");
@@ -1357,6 +1359,11 @@ void gui_settings_load(gui_settings_t *settings) {
 
     if ((value = find_value(content, "flac_level")) != NULL) {
         settings->flac_level = atoi(value);
+    }
+
+    if ((value = find_value(content, "flac_blocksize")) != NULL) {
+        int blocksize = atoi(value);
+        if (blocksize >= 16 && blocksize <= 65535) settings->flac_blocksize = blocksize;
     }
 
     if ((value = find_value(content, "enable_resample_a")) != NULL) {

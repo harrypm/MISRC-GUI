@@ -57,6 +57,7 @@ typedef struct {
     uint32_t sample_rate;            // Sample rate in Hz (default: 40000)
     uint8_t bits_per_sample;         // 8, 12, or 16 (default: 16)
     uint8_t compression_level;       // 0-8 (default: 1)
+    uint32_t blocksize;              // 16-65535 (default: 0 = libFLAC's choice)
     bool verify;                     // Enable verification (default: false)
 
     // Multi-threading (FLAC API v14+, requires libflac >= 1.5.0)

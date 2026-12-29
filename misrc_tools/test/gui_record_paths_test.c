@@ -874,8 +874,10 @@ static void check_output_queue_sizing(void) {
     gui_app_t *queue_app = calloc(1, sizeof(*queue_app));  /* large: not on the stack */
     CHECK(queue_app != NULL);
     queue_app->settings.memory_budget_gb = 8;
+    queue_app->settings.flac_blocksize = 8192;
     flac_writer_config_t config = gui_record_flac_config(queue_app);
     CHECK(config.async_output_bytes >= 2 * FLAC_WRITER_OUTPUT_CHUNK_BYTES);
+    CHECK(config.blocksize == 8192);
     free(queue_app);
 }
 

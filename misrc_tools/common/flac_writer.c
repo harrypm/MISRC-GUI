@@ -1007,6 +1007,9 @@ static flac_writer_error_t configure_encoder(flac_writer_t *writer) {
     ok &= FLAC__stream_encoder_set_bits_per_sample(enc, writer->config.bits_per_sample);
     ok &= FLAC__stream_encoder_set_sample_rate(enc, writer->config.sample_rate);
     ok &= FLAC__stream_encoder_set_total_samples_estimate(enc, 0);  // Unknown length
+    ok &= FLAC__stream_encoder_set_blocksize(enc, writer->config.blocksize);
+    ok &= FLAC__stream_encoder_set_streamable_subset(enc,
+        FLAC__format_blocksize_is_subset(writer->config.blocksize, writer->config.sample_rate));
 
     if (!ok) {
         report_error(writer, FLAC_WRITER_ERR_CONFIG, "Failed to configure FLAC encoder parameters");

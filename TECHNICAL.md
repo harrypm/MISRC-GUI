@@ -234,6 +234,12 @@ Other semantics:
   (file 126.0 / 126.1 vs card 126.0 — a mislabeled-converted file would
   read ~254 at this DC, i.e. `b-128` wrapped).
 
+## RF FLAC block size
+
+With the GUI closed, set `flac_blocksize` in `misrc_gui_settings.json` or in a
+`--config` file (16-65535 samples, default 65535 as in `local-capture.sh`).
+Use 4096 for players that need the FLAC streamable subset.
+
 ## Automated local load + capture testing (CLI -> GUI)
 
 The GUI runs unattended from a terminal for local automated load/capture

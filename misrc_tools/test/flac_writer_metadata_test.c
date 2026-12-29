@@ -66,6 +66,7 @@ static bool encode(const char *path, size_t async_bytes, int mode) {
     config.sample_rate = 40000;
     config.bits_per_sample = 12;
     config.compression_level = 1;
+    config.blocksize = 65535;
     config.num_threads = 1;
     config.async_output_bytes = async_bytes;
     flac_writer_t *writer = flac_writer_create_stream(out, &config);
@@ -135,6 +136,7 @@ static void run(size_t async_bytes) {
     CHECK(FLAC__metadata_get_streaminfo(edited, &info));
     CHECK(info.data.stream_info.total_samples == 1500u);
     CHECK(info.data.stream_info.sample_rate == 10000u);
+    CHECK(info.data.stream_info.max_blocksize == 65535u);
     FLAC__StreamMetadata *tags = NULL;
     CHECK(FLAC__metadata_get_tags(edited, &tags) && tags);
     CHECK(FLAC__metadata_object_vorbiscomment_find_entry_from(tags, 0, "RF_TOTAL_SAMPLES") >= 0);
