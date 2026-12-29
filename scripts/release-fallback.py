@@ -29,6 +29,8 @@ For one release tag it:
   release-fallback.py v1.3.2                          no Mac reachable: writes the Mac bundle and
   release-fallback.py v1.3.2 --reuse --dmg FILE        says how to run it; then this
   release-fallback.py --watch --mac HOST              every failed tag run of the last 14 days
+                                                      (decode-station: misrc-release-fallback.timer)
+  release-fallback.py v1.3.2 --dry-run --force --mac HOST   the whole path on a complete release
 
 Needs gh (logged in, push rights), git, bash, a clone of the repository (--src) and a Forgejo
 token file. A release that already exists keeps its notes; only missing files are added.
@@ -89,6 +91,8 @@ def log(msg):
 
 
 def run(cmd, **kw):
+    if "input" not in kw:
+        kw.setdefault("stdin", subprocess.DEVNULL)  # ssh would otherwise read the caller's stdin
     kw.setdefault("check", True)
     kw.setdefault("text", True)
     kw.setdefault("capture_output", True)
@@ -357,7 +361,7 @@ def finish(args, tag, fj):
     except RuntimeError as e:
         if "not found" not in str(e).lower():
             raise
-    if rel is not None:
+    if rel is not None and not args.force:
         names = {a["name"] for a in rel["assets"]}
         if all(n.format(tag=tag) in names for n in EXPECTED):
             raise Stop(f"{tag}: the release already has every file")
@@ -514,6 +518,8 @@ def main():
     ap.add_argument("--forgejo-token-file", default="~/.config/forgejo-local/claude-token")
     ap.add_argument("--workdir", default="~/.cache/misrc-release-fallback")
     ap.add_argument("--dry-run", action="store_true", help="change nothing on GitHub")
+    ap.add_argument("--force", action="store_true",
+                    help="with --dry-run: go on although the release has every file (tests the whole path)")
     ap.add_argument("--keep", action="store_true", help="keep the downloaded files")
     ap.add_argument("--reuse", action="store_true", help="use artifacts already downloaded by an earlier run")
     ap.add_argument("--watch", action="store_true", help="every failed tag run of the last --days")
@@ -521,6 +527,8 @@ def main():
     args = ap.parse_args()
     if bool(args.tag) == args.watch:
         ap.error("give a tag or --watch")
+    if args.force and not args.dry_run:
+        ap.error("--force only with --dry-run")
 
     os.makedirs(os.path.expanduser(args.workdir), exist_ok=True)
     lock = open(os.path.join(os.path.expanduser(args.workdir), ".lock"), "w")

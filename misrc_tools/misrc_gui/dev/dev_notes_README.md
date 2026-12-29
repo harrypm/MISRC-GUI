@@ -34,13 +34,19 @@
   replaced with the hand-written v1.3.2 notes (v1.3.1 style).
 - macOS minimum: MISRC, misrc_capture and misrc_extract carry LC_BUILD_VERSION minos 15.0 in both slices
   (built on macos-15 runners with no deployment target set; package-macos-app.sh says
-  LSMinimumSystemVersion 10.15; bundled dylibs 13.0-15.0). harrypm 2026-12-29: "Minimum is 14+"; the v1.3.2
-  notes say macOS 14+ as asked. Running on macOS 14 needs `MACOSX_DEPLOYMENT_TARGET=14.0` (or
-  CMAKE_OSX_DEPLOYMENT_TARGET) in the macOS build, and Homebrew dependencies built for 14. Open question
-  to harrypm.
-- Not automatic yet: decode-station cannot ssh to the Mac mini (no host key, key not authorized), so the
-  v1.3.2 bundle and dmg were relayed by hand. A decode timer (`--watch --mac harry@192.168.8.107`) needs
-  that access first.
+  LSMinimumSystemVersion 10.15; bundled dylibs 13.0-15.0). harrypm first said "Minimum is 14+"; shown the
+  data, chose "Notes 15+ only": the v1.3.2 notes say macOS 15+, the build is left as it is. (Running on
+  macOS 14 would need `MACOSX_DEPLOYMENT_TARGET=14.0` / CMAKE_OSX_DEPLOYMENT_TARGET in the macOS build and
+  Homebrew dependencies built for 14.) The release job's generated body still prints "macOS 11+"; the
+  hand-written notes replace it.
+- Automatic since 2026-12-29 03:55 (harrypm: "Yes, decode -> Mac mini SSH + timer"): decode-station's
+  key is in the Mac mini's ~/.ssh/authorized_keys with `from="192.168.8.245"` (backup
+  authorized_keys.bak-2026-12-29), the Mac's host key (SHA256:kARN4w...Bvc, checked against the Mac's own
+  file) is in decode's known_hosts, and decode's user timer `misrc-release-fallback.timer` runs
+  `scripts/release-fallback.py --watch --mac harry@192.168.8.107` every 20 min. v1.3.2 itself was relayed
+  by hand before that. Tested after: `v1.3.2 --dry-run --force --mac harry@192.168.8.107` (download,
+  merge on the Mac over ssh in 13 s, dmg back, assert + summary steps) and `--watch --dry-run` (quiet,
+  rc 0). `--force` (with --dry-run only) runs the whole path on a complete release.
 
 ## 2026-12-27 HSDAOH mode stored samples upside down; CI Windows x64 libatomic (user-verified by harrypm 2026-12-28)
 
