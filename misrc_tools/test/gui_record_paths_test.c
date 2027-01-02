@@ -1421,6 +1421,19 @@ int main(void) {
     app->settings.capture_a = app->settings.capture_b = true;
     app->settings.use_flac = true;
     app->settings.rf_bits_a = app->settings.rf_bits_b = 16;
+    // An empty RF tag puts the channel name where a tag would go: after the base name.
+    strcpy(app->settings.output_base_name, "tape");
+    app->settings.enable_resample_a = true;
+    app->settings.resample_rate_a = 20000.0f;
+    CHECK(gui_record_apply_auto_names(app));
+    CHECK(strcmp(app->settings.output_filename_a, "tape_rfA_16-bit_20msps.flac") == 0);
+    CHECK(strcmp(app->settings.output_filename_b, "tape_rfB_16-bit.flac") == 0);
+    app->settings.use_flac = false;
+    CHECK(gui_record_apply_auto_names(app));
+    CHECK(strcmp(app->settings.output_filename_a, "tape_rfA_16-bit_20msps.s16") == 0);
+    CHECK(strcmp(app->settings.output_filename_b, "tape_rfB_16-bit.s16") == 0);
+    app->settings.use_flac = true;
+    app->settings.enable_resample_a = false;
     strcpy(app->settings.output_base_name, "\xe4\xb8\xad\xe6\x96\x87-\xe3\x80\x8c\xe3\x83\xbb\xe3\x80\x8d");
     strcpy(app->settings.rf_channel_tags[0], "\xe6\x97\xa5\xe6\x9c\xac");
     CHECK(gui_record_apply_auto_names(app));

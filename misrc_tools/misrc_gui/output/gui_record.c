@@ -2816,25 +2816,19 @@ static bool gui_record_apply_auto_names(gui_app_t *app) {
         if (app->settings.enable_resample_a) format_msps_from_khz(rate_tag_a, sizeof(rate_tag_a), app->settings.resample_rate_a);
         if (app->settings.enable_resample_b) format_msps_from_khz(rate_tag_b, sizeof(rate_tag_b), app->settings.resample_rate_b);
         sanitize_tag(rf_tag_a, sizeof(rf_tag_a), app->settings.rf_channel_tags[0]);
+        if (!rf_tag_a[0]) strcpy(rf_tag_a, "rfA");
         sanitize_tag(rf_tag_b, sizeof(rf_tag_b), app->settings.rf_channel_tags[1]);
+        if (!rf_tag_b[0]) strcpy(rf_tag_b, "rfB");
 
-        if (rf_tag_a[0] && rate_tag_a[0]) {
+        if (rate_tag_a[0]) {
             if (!gui_record_format_name(app->settings.output_filename_a, "%s_%s_%u-bit_%s.flac", base, rf_tag_a, (unsigned)bits_a, rate_tag_a) && app->settings.capture_a) return false;
-        } else if (rf_tag_a[0]) {
+        } else {
             if (!gui_record_format_name(app->settings.output_filename_a, "%s_%s_%u-bit.flac", base, rf_tag_a, (unsigned)bits_a) && app->settings.capture_a) return false;
-        } else if (rate_tag_a[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_a, "rfA_%s_%u-bit_%s.flac", base, (unsigned)bits_a, rate_tag_a) && app->settings.capture_a) return false;
-        } else {
-            if (!gui_record_format_name(app->settings.output_filename_a, "rfA_%s_%u-bit.flac", base, (unsigned)bits_a) && app->settings.capture_a) return false;
         }
-        if (rf_tag_b[0] && rate_tag_b[0]) {
+        if (rate_tag_b[0]) {
             if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit_%s.flac", base, rf_tag_b, (unsigned)bits_b, rate_tag_b) && app->settings.capture_b) return false;
-        } else if (rf_tag_b[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit.flac", base, rf_tag_b, (unsigned)bits_b) && app->settings.capture_b) return false;
-        } else if (rate_tag_b[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_b, "rfB_%s_%u-bit_%s.flac", base, (unsigned)bits_b, rate_tag_b) && app->settings.capture_b) return false;
         } else {
-            if (!gui_record_format_name(app->settings.output_filename_b, "rfB_%s_%u-bit.flac", base, (unsigned)bits_b) && app->settings.capture_b) return false;
+            if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit.flac", base, rf_tag_b, (unsigned)bits_b) && app->settings.capture_b) return false;
         }
     } else {
         // RAW: 8/16 only. Extension is per-channel and named by content:
@@ -2855,25 +2849,19 @@ static bool gui_record_apply_auto_names(gui_app_t *app) {
         if (app->settings.enable_resample_a) format_msps_from_khz(rate_tag_a, sizeof(rate_tag_a), app->settings.resample_rate_a);
         if (app->settings.enable_resample_b) format_msps_from_khz(rate_tag_b, sizeof(rate_tag_b), app->settings.resample_rate_b);
         sanitize_tag(rf_tag_a, sizeof(rf_tag_a), app->settings.rf_channel_tags[0]);
+        if (!rf_tag_a[0]) strcpy(rf_tag_a, "rfA");
         sanitize_tag(rf_tag_b, sizeof(rf_tag_b), app->settings.rf_channel_tags[1]);
+        if (!rf_tag_b[0]) strcpy(rf_tag_b, "rfB");
 
-        if (rf_tag_a[0] && rate_tag_a[0]) {
+        if (rate_tag_a[0]) {
             if (!gui_record_format_name(app->settings.output_filename_a, "%s_%s_%u-bit_%s.%s", base, rf_tag_a, (unsigned)bits_a, rate_tag_a, ext_a) && app->settings.capture_a) return false;
-        } else if (rf_tag_a[0]) {
+        } else {
             if (!gui_record_format_name(app->settings.output_filename_a, "%s_%s_%u-bit.%s", base, rf_tag_a, (unsigned)bits_a, ext_a) && app->settings.capture_a) return false;
-        } else if (rate_tag_a[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_a, "rfA_%s_%u-bit_%s.%s", base, (unsigned)bits_a, rate_tag_a, ext_a) && app->settings.capture_a) return false;
-        } else {
-            if (!gui_record_format_name(app->settings.output_filename_a, "rfA_%s_%u-bit.%s", base, (unsigned)bits_a, ext_a) && app->settings.capture_a) return false;
         }
-        if (rf_tag_b[0] && rate_tag_b[0]) {
+        if (rate_tag_b[0]) {
             if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit_%s.%s", base, rf_tag_b, (unsigned)bits_b, rate_tag_b, ext_b) && app->settings.capture_b) return false;
-        } else if (rf_tag_b[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit.%s", base, rf_tag_b, (unsigned)bits_b, ext_b) && app->settings.capture_b) return false;
-        } else if (rate_tag_b[0]) {
-            if (!gui_record_format_name(app->settings.output_filename_b, "rfB_%s_%u-bit_%s.%s", base, (unsigned)bits_b, rate_tag_b, ext_b) && app->settings.capture_b) return false;
         } else {
-            if (!gui_record_format_name(app->settings.output_filename_b, "rfB_%s_%u-bit.%s", base, (unsigned)bits_b, ext_b) && app->settings.capture_b) return false;
+            if (!gui_record_format_name(app->settings.output_filename_b, "%s_%s_%u-bit.%s", base, rf_tag_b, (unsigned)bits_b, ext_b) && app->settings.capture_b) return false;
         }
     }
 

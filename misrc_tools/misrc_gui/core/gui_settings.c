@@ -346,25 +346,19 @@ static void gui_settings_refresh_auto_names(gui_settings_t *settings) {
         if (settings->enable_resample_a) format_msps_from_khz(rate_tag_a, sizeof(rate_tag_a), settings->resample_rate_a);
         if (settings->enable_resample_b) format_msps_from_khz(rate_tag_b, sizeof(rate_tag_b), settings->resample_rate_b);
         sanitize_tag(rf_tag_a, sizeof(rf_tag_a), settings->rf_channel_tags[0]);
+        if (!rf_tag_a[0]) strcpy(rf_tag_a, "rfA");
         sanitize_tag(rf_tag_b, sizeof(rf_tag_b), settings->rf_channel_tags[1]);
+        if (!rf_tag_b[0]) strcpy(rf_tag_b, "rfB");
 
-        if (rf_tag_a[0] && rate_tag_a[0]) {
+        if (rate_tag_a[0]) {
             gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "%s_%s_%u-bit_%s.flac", base, rf_tag_a, (unsigned)bits_a, rate_tag_a);
-        } else if (rf_tag_a[0]) {
+        } else {
             gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "%s_%s_%u-bit.flac", base, rf_tag_a, (unsigned)bits_a);
-        } else if (rate_tag_a[0]) {
-            gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "rfA_%s_%u-bit_%s.flac", base, (unsigned)bits_a, rate_tag_a);
-        } else {
-            gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "rfA_%s_%u-bit.flac", base, (unsigned)bits_a);
         }
-        if (rf_tag_b[0] && rate_tag_b[0]) {
+        if (rate_tag_b[0]) {
             gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit_%s.flac", base, rf_tag_b, (unsigned)bits_b, rate_tag_b);
-        } else if (rf_tag_b[0]) {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit.flac", base, rf_tag_b, (unsigned)bits_b);
-        } else if (rate_tag_b[0]) {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "rfB_%s_%u-bit_%s.flac", base, (unsigned)bits_b, rate_tag_b);
         } else {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "rfB_%s_%u-bit.flac", base, (unsigned)bits_b);
+            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit.flac", base, rf_tag_b, (unsigned)bits_b);
         }
     } else {
         // RAW: 8/16 only. Extension is per-channel (.u8 / .u16) so the
@@ -380,25 +374,19 @@ static void gui_settings_refresh_auto_names(gui_settings_t *settings) {
         if (settings->enable_resample_a) format_msps_from_khz(rate_tag_a, sizeof(rate_tag_a), settings->resample_rate_a);
         if (settings->enable_resample_b) format_msps_from_khz(rate_tag_b, sizeof(rate_tag_b), settings->resample_rate_b);
         sanitize_tag(rf_tag_a, sizeof(rf_tag_a), settings->rf_channel_tags[0]);
+        if (!rf_tag_a[0]) strcpy(rf_tag_a, "rfA");
         sanitize_tag(rf_tag_b, sizeof(rf_tag_b), settings->rf_channel_tags[1]);
+        if (!rf_tag_b[0]) strcpy(rf_tag_b, "rfB");
 
-        if (rf_tag_a[0] && rate_tag_a[0]) {
+        if (rate_tag_a[0]) {
             gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "%s_%s_%u-bit_%s.%s", base, rf_tag_a, (unsigned)bits_a, rate_tag_a, ext_a);
-        } else if (rf_tag_a[0]) {
+        } else {
             gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "%s_%s_%u-bit.%s", base, rf_tag_a, (unsigned)bits_a, ext_a);
-        } else if (rate_tag_a[0]) {
-            gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "rfA_%s_%u-bit_%s.%s", base, (unsigned)bits_a, rate_tag_a, ext_a);
-        } else {
-            gui_settings_format(settings->output_filename_a, MAX_FILENAME_LEN, "rfA_%s_%u-bit.%s", base, (unsigned)bits_a, ext_a);
         }
-        if (rf_tag_b[0] && rate_tag_b[0]) {
+        if (rate_tag_b[0]) {
             gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit_%s.%s", base, rf_tag_b, (unsigned)bits_b, rate_tag_b, ext_b);
-        } else if (rf_tag_b[0]) {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit.%s", base, rf_tag_b, (unsigned)bits_b, ext_b);
-        } else if (rate_tag_b[0]) {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "rfB_%s_%u-bit_%s.%s", base, (unsigned)bits_b, rate_tag_b, ext_b);
         } else {
-            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "rfB_%s_%u-bit.%s", base, (unsigned)bits_b, ext_b);
+            gui_settings_format(settings->output_filename_b, MAX_FILENAME_LEN, "%s_%s_%u-bit.%s", base, rf_tag_b, (unsigned)bits_b, ext_b);
         }
     }
 
@@ -462,8 +450,8 @@ void gui_settings_init_defaults(gui_settings_t *settings) {
     settings->record_limit_seconds = 0;
 
     // Default filenames (used when auto naming is disabled)
-    strcpy(settings->output_filename_a, "rfA_capture.flac");
-    strcpy(settings->output_filename_b, "rfB_capture.flac");
+    strcpy(settings->output_filename_a, "capture_rfA.flac");
+    strcpy(settings->output_filename_b, "capture_rfB.flac");
     strcpy(settings->aux_filename, "aux_data.bin");
     strcpy(settings->raw_filename, "raw_data.bin");
     strcpy(settings->audio_4ch_filename, "quad_4ch.wav");
@@ -1779,7 +1767,7 @@ void gui_settings_load(gui_settings_t *settings) {
         strcpy(settings->output_base_name, "capture");
     }
 
-    // Keep auto-derived names in sync on startup (RF prefixes are conditional on empty RF tags).
+    // Keep auto-derived names in sync on startup (an empty RF tag becomes rfA / rfB).
     gui_settings_refresh_auto_names(settings);
     gui_monitor_settings_copy(&s_monitor_local_profile,settings);
     s_monitor_local_profile_valid=true;

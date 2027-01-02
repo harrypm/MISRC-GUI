@@ -366,8 +366,8 @@ Log Example:
 [2026-07-31 03:00:26] [INFO] Ingest metadata notes: (empty)
 [2026-07-31 03:00:26] [INFO] FLAC settings: level=8 verify=off threads=8
 [2026-07-31 03:00:26] [INFO] FLAC affinity: enabled=off cpu_list=(none) support=unsupported
-[2026-07-31 03:00:26] [INFO] FILE_PATH_A: C:\Users\Harry\Desktop/rfA_Test_Capture_2026.07.31_03.00.26_8-bit_20msps.flac
-[2026-07-31 03:00:26] [INFO] FILE_PATH_B: C:\Users\Harry\Desktop/rfB_Test_Capture_2026.07.31_03.00.26_8-bit_10msps.flac
+[2026-07-31 03:00:26] [INFO] FILE_PATH_A: C:\Users\Harry\Desktop/Test_Capture_2026.07.31_03.00.26_rfA_8-bit_20msps.flac
+[2026-07-31 03:00:26] [INFO] FILE_PATH_B: C:\Users\Harry\Desktop/Test_Capture_2026.07.31_03.00.26_rfB_8-bit_10msps.flac
 [2026-07-31 03:00:26] [INFO] Audio outputs: 4ch=off 2ch12=on 2ch34=off
 [2026-07-31 03:00:26] [INFO] AUDIO_2CH_12_FILE_PATH: C:\Users\Harry\Desktop/Test_Capture_2026.07.31_03.00.26_Baseband_stereo_ch1_ch2.wav
 [2026-07-31 03:00:32] [INFO] Recording stopped: duration=5.33s (00.00.05) rawA=394.00 MB (413138944 bytes) rawB=394.00 MB (413138944 bytes) waits=0 drops=0
